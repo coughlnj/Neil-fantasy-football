@@ -1,0 +1,208 @@
+"""The hybrid simulator: each player's range keeps the projection's mean, floor and ceiling
+but takes its shape, above all its tails, from real outcomes; players are linked by
+correlations measured from real games, not set by hand.
+
+Both pieces come from a profile fitted to past player-games (fit_profile), each with the
+projection a player had going in and what he scored:
+
+- Shape. For each position and projection level, where real scores landed relative to the
+  floor and ceiling: v = (score - floor) / (ceiling - floor), so v = 0 at the floor and 1 at
+  the ceiling. Its quantiles are stored on a grid of normal scores. A player's simulated
+  range is his floor plus his floor-to-ceiling width times that shape, shifted so its average
+  is his projection. Beyond the ceiling, outcomes follow what real players did, not a
+  normal curve.
+- Links. Every player in a game gets a role (QB, RB1, RB2, RB3+, WR1 ... WR4+, TE1, TE2+,
+  DST by projection within his team). For each pair of roles, same team or opposing, the
+  correlation of real outcomes across games, measured on the normal scale of each player's
+  own range. Pairs seen in fewer games borrow the figure for their two positions.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+from scipy.special import ndtr, ndtri
+
+from .simulate import _nearest_valid
+
+Z_GRID = np.round(np.arange(-3.5, 3.7501, 0.05), 4)    # normal scores where each shape is tabulated
+DEPTH = {"QB": 1, "RB": 3, "WR": 4, "TE": 2, "DST": 1}  # deeper players share the last role (WR4 = WR4+)
+_QUAD = ndtri((np.arange(4000) + 0.5) / 4000)           # for averages over a range
+
+
+def roles(players: pd.DataFrame) -> np.ndarray:
+    """QB, RB1, RB2, RB3, WR1..WR4, TE1, TE2, DST: rank by projection within team and
+    position, deeper players sharing the last label."""
+    rank = players.groupby(["team", "position"])["mean"].rank(ascending=False, method="first").astype(int)
+    depth = np.minimum(rank, players["position"].map(DEPTH).fillna(1).astype(int))
+    return np.where(players["position"].isin(["QB", "DST"]), players["position"],
+                    players["position"] + depth.astype(str)).astype(object)
+
+
+def pair_key(same_team: bool, a: str, b: str) -> str:
+    first, second = sorted([a, b])
+    return f"{'same' if same_team else 'opp'}:{first}-{second}"
+
+
+def position_of(role: str) -> str:
+    return role.rstrip("0123456789")
+
+
+@dataclass
+class Profile:
+    edges: dict                        # position -> projection levels splitting it into bands
+    shapes: dict                       # "POS:band" -> v at each Z_GRID point
+    corr: dict = field(default_factory=dict)    # pair_key -> correlation
+    games: dict = field(default_factory=dict)   # pair_key -> games it was measured on
+    pooled: dict = field(default_factory=dict)  # "same:QB-WR" -> correlation over all such roles
+    source: str = ""
+
+    def band(self, position: str, mean: np.ndarray) -> np.ndarray:
+        return np.searchsorted(self.edges[position], mean)
+
+    def shape(self, position: str, band: int) -> np.ndarray:
+        return np.asarray(self.shapes[f"{position}:{band}"])
+
+    def correlation(self, same_team: bool, a: str, b: str) -> float:
+        key = pair_key(same_team, a, b)
+        if key in self.corr:
+            return self.corr[key]
+        pooled = pair_key(same_team, position_of(a), position_of(b))
+        return self.pooled.get(pooled, 0.0)
+
+    def save(self, path: str) -> None:
+        with open(path, "w") as fh:
+            json.dump({"z_grid": Z_GRID.tolist(), "edges": {k: list(v) for k, v in self.edges.items()},
+                       "shapes": {k: [round(float(x), 5) for x in v] for k, v in self.shapes.items()},
+                       "corr": self.corr, "games": self.games, "pooled": self.pooled, "source": self.source}, fh, indent=1)
+
+    @classmethod
+    def load(cls, path: str) -> "Profile":
+        with open(path) as fh:
+            d = json.load(fh)
+        if not np.allclose(d["z_grid"], Z_GRID):
+            raise ValueError(f"{path} was written on a different grid; refit it")
+        return cls(d["edges"], d["shapes"], d["corr"], d["games"], d["pooled"], d.get("source", ""))
+
+
+def _width(floor: np.ndarray, ceiling: np.ndarray) -> np.ndarray:
+    return np.maximum(ceiling - floor, 1.0)
+
+
+def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "") -> Profile:
+    """Fit shapes and links from past player-games. `rows` needs game (one id per game),
+    team, position, mean, floor, ceiling and actual; roles are worked out per game. A pair
+    of roles needs `min_games` games for its own correlation, otherwise it uses the
+    figure for its two positions."""
+    rows = rows.dropna(subset=["actual", "mean", "floor", "ceiling"]).copy()
+    rows["role"] = pd.concat([pd.Series(roles(part), index=part.index) for _, part in rows.groupby("game", sort=False)])
+    rows["v"] = (rows["actual"] - rows["floor"]) / _width(rows["floor"].to_numpy(), rows["ceiling"].to_numpy())
+    levels = ndtr(Z_GRID)
+    edges, shapes = {}, {}
+    rows["band"] = 0
+    for pos, part in rows.groupby("position"):
+        cut = np.quantile(part["mean"], [1 / 3, 2 / 3]).tolist()
+        edges[pos] = cut
+        band = np.searchsorted(cut, part["mean"].to_numpy())
+        rows.loc[part.index, "band"] = band
+        for b in range(len(cut) + 1):
+            shapes[f"{pos}:{b}"] = np.quantile(part["v"].to_numpy()[band == b], levels)
+    # Each real outcome on the normal scale of its own position and band (ties share a rank).
+    rows["z"] = rows.groupby(["position", "band"])["v"].transform(
+        lambda v: pd.Series(ndtri((v.rank(method="average").to_numpy() - 0.5) / len(v)), index=v.index))
+
+    # Correlations of z between every pair of players in a game, by role pair.
+    sums: dict = {}
+    for _, game in rows.groupby("game", sort=False):
+        team, role, z = game["team"].to_numpy(), game["role"].to_numpy(), game["z"].to_numpy()
+        n = len(game)
+        for i in range(n):
+            for j in range(i + 1, n):
+                for key in (pair_key(team[i] == team[j], role[i], role[j]),
+                            "pos|" + pair_key(team[i] == team[j], position_of(role[i]), position_of(role[j]))):
+                    s = sums.setdefault(key, np.zeros(6))
+                    s += (1, z[i], z[j], z[i] * z[i], z[j] * z[j], z[i] * z[j])
+    corr, games, pooled = {}, {}, {}
+    for key, (n, a, b, aa, bb, ab) in sums.items():
+        if n < 30:
+            continue
+        cov = ab / n - (a / n) * (b / n)
+        r = cov / np.sqrt(max(aa / n - (a / n) ** 2, 1e-9) * max(bb / n - (b / n) ** 2, 1e-9))
+        if key.startswith("pos|"):
+            pooled[key[4:]] = round(float(r), 4)
+        elif n >= min_games:
+            corr[key], games[key] = round(float(r), 4), int(n)
+    return Profile(edges, {k: np.asarray(v) for k, v in shapes.items()}, corr, games, pooled, source)
+
+
+def _ranges(players: pd.DataFrame, profile: Profile, settings: dict):
+    """Each player's floor, width and shape, with missing or inconsistent floors and
+    ceilings replaced by typical ratios (as the default simulator does)."""
+    mean = players["mean"].to_numpy(float)
+    floor = players["floor"].to_numpy(float) if "floor" in players else np.full(len(players), np.nan)
+    ceil = players["ceiling"].to_numpy(float) if "ceiling" in players else np.full(len(players), np.nan)
+    spread = np.maximum(np.abs(mean), 1.0)
+    bad = np.isnan(floor) | np.isnan(ceil) | (floor >= mean) | (ceil <= mean)
+    floor = np.where(bad, mean - (1 - settings["fallback_floor_ratio"]) * spread, floor)
+    ceil = np.where(bad, mean + (settings["fallback_ceiling_ratio"] - 1) * spread, ceil)
+    pos = players["position"].to_numpy()
+    shape = np.zeros((len(players), len(Z_GRID)))
+    for p in np.unique(pos):
+        on = pos == p
+        band = profile.band(p, mean[on])
+        shape[on] = np.vstack([profile.shape(p, int(b)) for b in band])
+    lb = players["position"].map(settings["lower_bound"]).to_numpy(float)
+    return mean, floor, _width(floor, ceil), shape, lb
+
+
+def _quantiles(z: np.ndarray, shape: np.ndarray) -> np.ndarray:
+    """v at normal scores z (rows of z paired with rows of shape), linear between grid
+    points and continuing the last slope beyond them."""
+    step = Z_GRID[1] - Z_GRID[0]
+    pos = np.clip((z - Z_GRID[0]) / step, 0, len(Z_GRID) - 1.000001)
+    lo = pos.astype(int)
+    frac = pos - lo
+    rows = np.arange(shape.shape[0])[:, None]
+    v = shape[rows, lo] * (1 - frac) + shape[rows, lo + 1] * frac
+    below, above = z < Z_GRID[0], z > Z_GRID[-1]
+    slope_lo = (shape[:, 1] - shape[:, 0])[:, None] / step
+    slope_hi = (shape[:, -1] - shape[:, -2])[:, None] / step
+    v = np.where(below, shape[:, :1] + slope_lo * (z - Z_GRID[0]), v)
+    return np.where(above, shape[:, -1:] + slope_hi * (z - Z_GRID[-1]), v)
+
+
+def marginal_scores(players: pd.DataFrame, profile: Profile, settings: dict, z: np.ndarray) -> np.ndarray:
+    """Turn standard-normal draws (players x sims) into fantasy points: floor + width x shape,
+    shifted so each player's average is his projection, never below the lowest possible score."""
+    mean, floor, width, shape, lb = _ranges(players, profile, settings)
+    base = floor[:, None] + width[:, None] * _quantiles(np.broadcast_to(_QUAD, (len(players), len(_QUAD))), shape)
+    shift = np.zeros(len(players))
+    for _ in range(20):          # the shift that keeps the average right once the lower bound applies
+        avg = np.maximum(base + shift[:, None], lb[:, None]).mean(axis=1)
+        shift += mean - avg
+    return np.maximum(floor[:, None] + width[:, None] * _quantiles(z, shape) + shift[:, None], lb[:, None])
+
+
+def game_correlation(game: pd.DataFrame, profile: Profile) -> np.ndarray:
+    role = roles(game)
+    team = game["team"].to_numpy()
+    n = len(game)
+    m = np.eye(n)
+    for i in range(n):
+        for j in range(i + 1, n):
+            m[i, j] = m[j, i] = profile.correlation(team[i] == team[j], role[i], role[j])
+    return _nearest_valid(m)
+
+
+def simulate_hybrid(players: pd.DataFrame, profile: Profile, settings: dict, n_sims: int,
+                    seed: int | None = None) -> np.ndarray:
+    """Scores of shape (players, n_sims), in the order of `players` (which needs a game column)."""
+    rng = np.random.default_rng(seed)
+    z = np.empty((len(players), n_sims))
+    players = players.reset_index(drop=True)
+    for _, game in players.groupby("game", sort=False):
+        chol = np.linalg.cholesky(game_correlation(game, profile))
+        z[game.index.to_numpy()] = chol @ rng.standard_normal((len(game), n_sims))
+    return marginal_scores(players, profile, settings, z).astype(np.float32)

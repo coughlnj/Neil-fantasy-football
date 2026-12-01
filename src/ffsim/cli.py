@@ -22,6 +22,9 @@ from .standings import read_standings, showdown_report, standings_report
 from .simulate import fit_report, load_simulation, save_simulation, simulate_slate
 
 
+HYBRID_PROFILE = "data/fitted/hybrid_profile.json"
+
+
 def cmd_simulate(args) -> None:
     settings = load_settings(args.config)
     dk_players = read_dk_entries(args.dk)[1] if args.dk else None
@@ -39,6 +42,24 @@ def cmd_simulate(args) -> None:
         print(f"Played {args.sims:,} slates snap by snap: {len(players)} players, {players['game'].nunique()} games.")
         print(f"Before anchoring, the simulator's own averages for players projected 5+ were within "
               f"{gap.mean():.1f} points of the projections on average (largest gap {gap.max():.1f}).")
+        print(f"Saved to {args.out}/simulation.npz and {args.out}/simulation_report.csv")
+        return
+    if args.engine == "hybrid":
+        from .hybrid import Profile, simulate_hybrid
+
+        if not os.path.exists(args.profile):
+            raise SystemExit(f"No hybrid profile at {args.profile}: run `ffsim fit-hybrid` first.")
+        profile = Profile.load(args.profile)
+        scores = simulate_hybrid(players, profile, settings, args.sims, args.seed)
+        save_simulation(os.path.join(args.out, "simulation.npz"), players, scores)
+        lo, hi = 100 * settings["floor_percentile"], 100 * settings["ceiling_percentile"]
+        report = players[["name", "position", "team", "salary", "mean", "floor", "ceiling"]].assign(
+            sim_mean=scores.mean(axis=1), sim_floor=np.percentile(scores, lo, axis=1),
+            sim_ceiling=np.percentile(scores, hi, axis=1), sim_p99=np.percentile(scores, 99, axis=1)).round(2)
+        report.to_csv(os.path.join(args.out, "simulation_report.csv"), index=False)
+        print(f"Simulated {args.sims:,} slates with the hybrid simulator ({profile.source}): {len(players)} players, "
+              f"{players['game'].nunique()} games.")
+        print(f"Largest gap between simulated and projected mean: {(report['sim_mean'] - report['mean']).abs().max():.2f} points")
         print(f"Saved to {args.out}/simulation.npz and {args.out}/simulation_report.csv")
         return
     scores, fit = simulate_slate(players, settings, args.sims, args.seed)
@@ -579,17 +600,20 @@ def cmd_week(args) -> None:
             print(moved.round(2).to_string(index=False) if len(moved) else f"No projection moved by {args.min_change} points or more.")
             note(f"{len(moved)} players' projections moved by {args.min_change:g}+ points since the previous file.")
 
-        engines = ["classic", "pbp"] if args.engine == "both" else [args.engine]
+        engines = {"both": ["classic", "pbp"], "all": ["classic", "pbp", "hybrid"]}.get(args.engine, [args.engine])
         if "pbp" in engines and not os.path.isdir(args.pbp_data):
             engines.remove("pbp")
             note(f"Skipping the play-by-play simulator: no data in {args.pbp_data} (run scripts/fetch_pbp.py).")
+        if "hybrid" in engines and not os.path.exists(args.profile):
+            engines.remove("hybrid")
+            note(f"Skipping the hybrid simulator: no profile at {args.profile} (run ffsim fit-hybrid).")
         common = (["--config", args.config] if args.config else []) + (["--seed", str(args.seed)] if args.seed is not None else [])
-        names = {"classic": "default simulator", "pbp": "play-by-play simulator"}
+        names = {"classic": "default simulator", "pbp": "play-by-play simulator", "hybrid": "hybrid simulator"}
         for engine in engines:
             folder = os.path.join(args.out_dir, engine)
             sim = os.path.join(folder, "simulation.npz")
             step(f"Simulating the slate ({names[engine]})")
-            main(["simulate", projections, "--engine", engine, "--pbp-data", args.pbp_data, "--sims", str(args.sims), "--out", folder]
+            main(["simulate", projections, "--engine", engine, "--pbp-data", args.pbp_data, "--profile", args.profile, "--sims", str(args.sims), "--out", folder]
                  + (["--dk", args.entries] if args.entries else []) + (["--ownership", ownership] if ownership else []) + common)
             step(f"Building the portfolio ({names[engine]})")
             build = ["lineups", sim, "--contest", args.contest, "--show", "0", "--out", os.path.join(folder, "lineups.csv"),
@@ -613,7 +637,7 @@ def cmd_week(args) -> None:
             step(f"Simulating fresh slates for an honest grade ({names[engine]})")
             fresh_dir = os.path.join(folder, "fresh")
             fresh_seed = [] if args.seed is None else ["--seed", str(args.seed + 1000)]
-            main(["simulate", projections, "--engine", engine, "--pbp-data", args.pbp_data, "--sims", str(args.sims), "--out", fresh_dir]
+            main(["simulate", projections, "--engine", engine, "--pbp-data", args.pbp_data, "--profile", args.profile, "--sims", str(args.sims), "--out", fresh_dir]
                  + (["--dk", args.entries] if args.entries else []) + (["--ownership", ownership] if ownership else [])
                  + (["--config", args.config] if args.config else []) + fresh_seed)
             fresh = os.path.join(fresh_dir, "simulation.npz")
@@ -638,6 +662,28 @@ def cmd_week(args) -> None:
     with open(os.path.join(args.out_dir, "summary.txt"), "w") as fh:
         fh.write("\n".join(summary) + "\n")
     print(f"\nSummary saved to {os.path.join(args.out_dir, 'summary.txt')}; full output in {log_path}")
+
+
+def cmd_fit_hybrid(args) -> None:
+    from .history import History
+    from .hybrid import fit_profile
+    from .pbp.data import load_pbp
+    from .walkforward import FIRST_TRAINING_SEASON, past_slates
+
+    seasons = list(range(FIRST_TRAINING_SEASON, args.last_season + 1))
+    plays = load_pbp(args.data, list(range(FIRST_TRAINING_SEASON - 1, args.last_season + 1)))
+    history = History(args.nflverse, plays, sorted(plays["season"].unique()))
+    rows = past_slates(history, seasons, log=print)
+    played = rows.dropna(subset=["actual"])
+    last = played[played["season"] == played["season"].max()]["week"].max()
+    source = f"fitted on {played['game'].nunique():,} games, {seasons[0]} to {played['season'].max()} week {last}"
+    profile = fit_profile(rows, source=source)
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    profile.save(args.out)
+    print(f"Hybrid profile {source}: {len(profile.corr)} role pairs measured directly, "
+          f"{len(profile.pooled)} position pairs for the rest. Saved to {args.out}")
+    for key in ("same:QB-WR1", "same:QB-TE1", "same:WR1-WR2", "opp:QB-QB", "opp:DST-QB"):
+        print(f"  {key}: {profile.corr.get(key, float('nan')):+.3f} ({profile.games.get(key, 0):,} games)")
 
 
 def cmd_walkforward(args) -> None:
@@ -683,9 +729,11 @@ def main(argv=None) -> None:
     p = sub.add_parser("simulate", help="simulate a slate from a projections file")
     p.add_argument("projections")
     p.add_argument("--ownership", help="name of the ownership column to use, if the file has several")
-    p.add_argument("--engine", choices=["classic", "pbp"], default="classic",
-                   help="classic: projection-based; pbp: games played snap by snap (needs play-by-play data)")
+    p.add_argument("--engine", choices=["classic", "pbp", "hybrid"], default="classic",
+                   help="classic: projection-based; pbp: games played snap by snap (needs play-by-play data); "
+                        "hybrid: projection-based with ranges and links fitted to past games (needs a profile)")
     p.add_argument("--pbp-data", default="data/raw/pbp", help="folder of play-by-play files, for --engine pbp")
+    p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile, for --engine hybrid (see fit-hybrid)")
     p.add_argument("--dk", help="DraftKings entries export; supplies salaries, games and player IDs")
     p.add_argument("--sims", type=int, default=50000)
     p.add_argument("--out", default="out")
@@ -777,12 +825,19 @@ def main(argv=None) -> None:
     p.add_argument("--out", help="save the report table to this CSV")
     p.set_defaults(func=cmd_contest_report)
 
+    p = sub.add_parser("fit-hybrid", help="fit the hybrid simulator's profile (ranges and links) to past seasons")
+    p.add_argument("--last-season", type=int, default=2026)
+    p.add_argument("--out", default=HYBRID_PROFILE)
+    p.add_argument("--nflverse", default="data/raw/nflverse")
+    p.add_argument("--data", default="data/raw/pbp", help="play-by-play folder")
+    p.set_defaults(func=cmd_fit_hybrid)
+
     p = sub.add_parser("walkforward", help="test the simulators on past NFL weeks rebuilt from earlier games, "
                                           "against what actually happened")
     p.add_argument("--seasons", type=int, nargs="+", default=[2023, 2025], help="first and last season to test")
     p.add_argument("--weeks", type=int, nargs="+", default=[1, 18], help="first and last week of each season")
     p.add_argument("--sims", type=int, default=3000)
-    p.add_argument("--engines", nargs="+", default=["default", "pbp"], choices=["default", "pbp"])
+    p.add_argument("--engines", nargs="+", default=["default", "pbp"], choices=["default", "pbp", "hybrid"])
     p.add_argument("--out", default="out/walkforward")
     p.add_argument("--also", nargs="*", help="other output folders to include in the report")
     p.add_argument("--report-only", action="store_true", help="summarise what is already in --out")
@@ -803,7 +858,9 @@ def main(argv=None) -> None:
     p.add_argument("projections")
     p.add_argument("--entries", help="DraftKings entries export for the slate (salaries, player IDs, upload file)")
     p.add_argument("--my-lineups", action="append", help="a lineup file of yours to grade; repeatable")
-    p.add_argument("--engine", choices=["both", "classic", "pbp"], default="both")
+    p.add_argument("--engine", choices=["both", "classic", "pbp", "hybrid", "all"], default="both",
+                   help="both: default and play-by-play; all: those and the hybrid")
+    p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile for the hybrid simulator")
     p.add_argument("--ownership", default="Large Field", help="ownership column to use when the file has it")
     p.add_argument("--exposure", action="append", metavar="NAME=SHARE", help="exposure limit for one player; repeatable")
     p.add_argument("--max-exposure", type=float, default=0.5)

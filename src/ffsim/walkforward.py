@@ -24,7 +24,8 @@ from scipy.special import ndtri
 from .history import History
 from .simulate import simulate_slate
 
-ENGINES = ("default", "pbp")
+ENGINES = ("default", "pbp", "hybrid")
+FIRST_TRAINING_SEASON = 2017     # the first season with an earlier one to calibrate its projections
 # Pairs of roles in one game; a leading "o" means the opposing team.
 PAIRS = [("QB", "WR1"), ("QB", "WR2"), ("QB", "TE1"), ("QB", "RB1"), ("WR1", "WR2"), ("WR1", "TE1"),
          ("RB1", "WR1"), ("RB1", "RB2"), ("QB", "DST"), ("RB1", "DST"),
@@ -100,8 +101,24 @@ def score_week(slate: pd.DataFrame, actual: pd.Series, scores: np.ndarray, engin
     return players, pd.DataFrame(pairs), pd.DataFrame(stacks)
 
 
+def past_slates(history: History, seasons: list[int], log=lambda m: None) -> pd.DataFrame:
+    """Every week of the given seasons rebuilt as a slate, with what each player scored:
+    the rows the hybrid simulator's profile is fitted to."""
+    frames = []
+    for season in seasons:
+        calib = history.calibration(season)
+        for week in range(1, 19):
+            slate, actual = history.slate(season, week, calib)
+            if slate.empty:
+                continue
+            frames.append(slate.assign(actual=actual.to_numpy(), season=season, week=week,
+                                       game=f"{season}-{week:02d} " + slate["game"]))
+        log(f"{season}: rebuilt as past slates for fitting.")
+    return pd.concat(frames, ignore_index=True)
+
+
 def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict, n_sims: int = 3000,
-        nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=ENGINES, seed: int = 1,
+        nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=("default", "pbp"), seed: int = 1,
         log=print) -> None:
     """Simulate every week in the range with each engine and write results to out_dir.
     Weeks already in out_dir are skipped. Each test season's simulators see only data from
@@ -116,12 +133,20 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
     first = min(seasons) - 1 - 8          # the play-by-play model learns from up to eight earlier seasons
     plays = load_pbp(pbp_dir, list(range(first, max(seasons) + 1)))
     available = sorted(plays["season"].unique())
-    history = History(nflverse_dir, plays, [s for s in available if s >= min(seasons) - 4])
+    earliest = min(seasons) - 4 if "hybrid" not in engines else min(FIRST_TRAINING_SEASON - 1, min(seasons) - 4)
+    history = History(nflverse_dir, plays, [s for s in available if s >= earliest])
+    training = None
+    if "hybrid" in engines:
+        from .hybrid import fit_profile
+        training = past_slates(history, list(range(FIRST_TRAINING_SEASON, max(seasons))), log)
     for season in seasons:
         calib = history.calibration(season)
         log(f"{season}: projections follow the implied total with elasticity {calib['elasticity']:.1f}, "
             f"level {calib['level']:.2f}.")
-        model = None
+        model, profile = None, None
+        if training is not None:
+            profile = fit_profile(training[training["season"] < season], source=f"seasons before {season}")
+            log(f"{season}: hybrid profile fitted on {training[training['season'] < season]['game'].nunique()} earlier games.")
         for week in range(weeks[0], weeks[1] + 1):
             if (season, week) in done:
                 continue
@@ -133,6 +158,9 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
             if "default" in engines:
                 scores, _ = simulate_slate(slate, settings, n_sims, seed=seed + week)
                 results["default"] = scores
+            if "hybrid" in engines:
+                from .hybrid import simulate_hybrid
+                results["hybrid"] = simulate_hybrid(slate, profile, settings, n_sims, seed=seed + week)
             if "pbp" in engines:
                 if model is None:
                     model = fit_game_model(plays[plays["season"] < season])
