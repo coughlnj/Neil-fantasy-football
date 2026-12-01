@@ -197,12 +197,20 @@ def game_correlation(game: pd.DataFrame, profile: Profile) -> np.ndarray:
 
 
 def simulate_hybrid(players: pd.DataFrame, profile: Profile, settings: dict, n_sims: int,
-                    seed: int | None = None) -> np.ndarray:
-    """Scores of shape (players, n_sims), in the order of `players` (which needs a game column)."""
+                    seed: int | None = None, ranges: str = "hybrid", links: str = "hybrid") -> np.ndarray:
+    """Scores of shape (players, n_sims), in the order of `players` (which needs a game column).
+
+    ranges and links can each be switched to the default simulator's ("default": two-piece
+    normal ranges, the hand-set correlation table), to see which half makes a difference."""
+    from .distributions import fit_players, scores_from_normals
+    from .simulate import game_correlation as default_correlation
+
     rng = np.random.default_rng(seed)
     z = np.empty((len(players), n_sims))
     players = players.reset_index(drop=True)
     for _, game in players.groupby("game", sort=False):
-        chol = np.linalg.cholesky(game_correlation(game, profile))
-        z[game.index.to_numpy()] = chol @ rng.standard_normal((len(game), n_sims))
+        m = game_correlation(game, profile) if links == "hybrid" else default_correlation(game, settings["correlation"])
+        z[game.index.to_numpy()] = np.linalg.cholesky(m) @ rng.standard_normal((len(game), n_sims))
+    if ranges == "default":
+        return scores_from_normals(fit_players(players, settings), z).astype(np.float32)
     return marginal_scores(players, profile, settings, z).astype(np.float32)

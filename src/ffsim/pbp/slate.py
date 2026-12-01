@@ -1,6 +1,8 @@
 """Simulate a whole slate play by play, anchored to the supplied projections."""
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
 
@@ -23,8 +25,28 @@ def team_pass_lean(plays: pd.DataFrame, model: M.GameModel, season: int | None =
     return (lean["mean"] * lean["size"] / (lean["size"] + shrink) / 0.24).rename("pass_shift")
 
 
+def attach_ids(players: pd.DataFrame, season: int, nflverse_dir: str = "data/raw/nflverse", log=lambda m: None) -> pd.DataFrame:
+    """Add each player's NFL player ID (gsis_id) from the season's latest weekly roster, if
+    that file has been downloaded (scripts/fetch_nflverse.py) and the slate has no IDs yet."""
+    if "gsis_id" in players and players["gsis_id"].notna().any():
+        return players
+    path = os.path.join(nflverse_dir, f"roster_weekly_{season}.csv")
+    if not os.path.exists(path):
+        log(f"No roster file {path}: players are matched to their history by name.")
+        return players
+    from ..ids import match_players
+
+    roster = pd.read_csv(path, low_memory=False)
+    roster = roster[roster["week"] == roster["week"].max()]
+    matched = match_players(players, roster)
+    skill = players["position"] != "DST"
+    log(f"Matched {int(matched['gsis_id'][skill].notna().sum())} of {int(skill.sum())} players to NFL player IDs.")
+    return players.assign(gsis_id=matched["gsis_id"])
+
+
 def simulate_slate_pbp(players: pd.DataFrame, plays: pd.DataFrame, settings: dict, n_sims: int,
-                       seed: int | None = None, log=lambda message: None, model: M.GameModel | None = None):
+                       seed: int | None = None, log=lambda message: None, model: M.GameModel | None = None,
+                       nflverse_dir: str = "data/raw/nflverse"):
     """Play every game on the slate n_sims times.
 
     Returns (scores, report). scores has shape (players, n_sims), in the order of
@@ -34,6 +56,7 @@ def simulate_slate_pbp(players: pd.DataFrame, plays: pd.DataFrame, settings: dic
     model already fitted (by default one is fitted to `plays`)."""
     rng = np.random.default_rng(seed)
     model = M.fit_game_model(plays) if model is None else model
+    players = attach_ids(players, int(plays["season"].max()), nflverse_dir, log)
     usage = usage_history(plays)
     lean = team_pass_lean(plays, model)
     scores = np.zeros((len(players), n_sims), dtype=np.float32)

@@ -20,7 +20,7 @@ AIR_EDGES = [2, 12]              # targets: behind or near the line, intermediat
 N_AIR = 3
 N_ZONE = 2                       # carries: outside the 5, inside the 5
 PLAYER_STATS = ["pass_yards", "pass_td", "interceptions", "rush_yards", "rush_td", "receptions", "rec_yards", "rec_td",
-                "fumbles_lost"]
+                "fumbles_lost", "targets", "carries"]
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX"}
 # Starting weights for a player with no history, per game: targets by depth, carries by zone.
 DEFAULT_USAGE = {"WR": ([0.3, 1.5, 1.0], [0.05, 0.0]), "TE": ([0.4, 1.2, 0.4], [0.0, 0.0]),
@@ -46,7 +46,8 @@ def usage_history(plays: pd.DataFrame, season: int | None = None, half_life: flo
     """Per-game target and carry weights for every player, by team, from one season.
     A game `half_life` games back counts half as much as the latest one.
 
-    Columns: team, key, name, t0..t2 (targets by depth), r0, r1 (carries by zone), dropbacks."""
+    Columns: team, id (the NFL player ID), key, name, t0..t2 (targets by depth), r0, r1
+    (carries by zone), dropbacks."""
     season = int(plays["season"].max()) if season is None else season
     p = plays[(plays["season"] == season) & plays["kind"].isin(["dropback", "rush"]) & plays["down"].between(1, 4)].copy()
     p["team"] = p["posteam"].replace(TEAM_ALIASES)
@@ -55,21 +56,28 @@ def usage_history(plays: pd.DataFrame, season: int | None = None, half_life: flo
     p["w"] = 0.5 ** ((games_played - 1 - order) / half_life)
     total = p.drop_duplicates(["team", "game_id"]).groupby("team")["w"].sum()
 
+    # Players are identified by their NFL player ID; plays without one fall back to the name.
+    for role in ("receiver", "rusher", "passer"):
+        ids = p[f"{role}_player_id"] if f"{role}_player_id" in p else pd.Series(np.nan, index=p.index, dtype=object)
+        p[f"{role}_who"] = ids.fillna("name:" + p[f"{role}_player_name"].astype(str))
     target = (p["pass_attempt"] == 1) & (p["sack"] != 1) & (p["qb_scramble"] != 1) & p["receiver_player_name"].notna()
     carry = (p["kind"] == "rush") & p["rusher_player_name"].notna()
     air = np.searchsorted(AIR_EDGES, p["air_yards"].fillna(0).to_numpy(), side="left")
     zone = (p["yardline_100"] <= 5).to_numpy(int)
-    rows = []
-    for mask, who, bucket, label in ((target, "receiver_player_name", air, "t"), (carry, "rusher_player_name", zone, "r")):
-        part = p[mask].assign(bucket=bucket[mask.to_numpy()], name=p.loc[mask, who])
-        rows.append(part.groupby(["team", "name", "bucket"])["w"].sum().unstack(fill_value=0.0).add_prefix(label))
-    passer = p[(p["kind"] == "dropback") & p["passer_player_name"].notna()]
-    rows.append(passer.groupby(["team", passer["passer_player_name"].rename("name")])["w"].sum().rename("dropbacks").to_frame())
+    rows, names = [], []
+    for mask, role, bucket, label in ((target, "receiver", air, "t"), (carry, "rusher", zone, "r")):
+        part = p[mask].assign(bucket=bucket[mask.to_numpy()], id=p.loc[mask, f"{role}_who"])
+        rows.append(part.groupby(["team", "id", "bucket"])["w"].sum().unstack(fill_value=0.0).add_prefix(label))
+        names.append(part[["id", f"{role}_player_name"]].set_axis(["id", "name"], axis=1))
+    passer = p[(p["kind"] == "dropback") & p["passer_player_name"].notna()].assign(id=lambda d: d["passer_who"])
+    rows.append(passer.groupby(["team", "id"])["w"].sum().rename("dropbacks").to_frame())
+    names.append(passer[["id", "passer_player_name"]].set_axis(["id", "name"], axis=1))
     usage = pd.concat(rows, axis=1).fillna(0.0)
     for col in [f"t{i}" for i in range(N_AIR)] + [f"r{i}" for i in range(N_ZONE)] + ["dropbacks"]:
         if col not in usage:
             usage[col] = 0.0
     usage = usage.div(total, level="team", axis=0).reset_index()
+    usage["name"] = usage["id"].map(pd.concat(names).drop_duplicates("id").set_index("id")["name"])
     usage["key"] = usage["name"].map(player_key)
     return usage
 
@@ -107,19 +115,33 @@ class Matchup:
         mean = players["mean"].to_numpy(float)
         self.is_dst = pos == "DST"
         self.target_mean = mean
-        hist = usage.set_index(["team", "key"])
-        hist = hist[~hist.index.duplicated()]
+        volume = usage[[f"t{b}" for b in range(N_AIR)] + [f"r{z}" for z in range(N_ZONE)]].sum(axis=1)
+        ranked = usage.assign(volume=volume).sort_values("volume", ascending=False)
+        # Without an ID, a name key two players share goes to the one with more of the ball.
+        by_name = ranked.drop_duplicates(["team", "key"]).set_index(["team", "key"])
+        by_id = usage.set_index(["team", "id"])
+        # A player who changed teams keeps his usage from the team he played for most.
+        anywhere = ranked.drop_duplicates("id").set_index("id")
+        ids = players["gsis_id"] if "gsis_id" in players else pd.Series(np.nan, index=players.index)
         n = len(players)
         self.target_w = np.zeros((n, N_AIR))
         self.rush_w = np.zeros((n, N_ZONE))
         self.passer = [-1, -1]
         self.has_history = np.zeros(n, dtype=bool)
-        for i, (name, team) in enumerate(zip(players["name"], players["team"])):
+
+        def history(name, team, gsis):
+            if isinstance(gsis, str) and gsis:
+                if (team, gsis) in by_id.index:
+                    return by_id.loc[(team, gsis)]
+                return anywhere.loc[gsis] if gsis in anywhere.index else None
+            key = (team, player_key(name))
+            return by_name.loc[key] if key in by_name.index else None
+
+        for i, (name, team, gsis) in enumerate(zip(players["name"], players["team"], ids)):
             if self.is_dst[i] or mean[i] < min_projection:
                 continue
-            key = (team, player_key(name))
-            if key in hist.index and pos[i] != "QB":
-                row = hist.loc[key]
+            row = history(name, team, gsis)
+            if row is not None and pos[i] != "QB":
                 self.target_w[i] = [row[f"t{b}"] for b in range(N_AIR)]
                 self.rush_w[i] = [row[f"r{z}"] for z in range(N_ZONE)]
                 self.has_history[i] = self.target_w[i].sum() + self.rush_w[i].sum() > 0.5
@@ -127,8 +149,7 @@ class Matchup:
                 tgt, run = DEFAULT_USAGE[pos[i]]
                 scale = 0.25 if pos[i] != "QB" else 1.0
                 self.target_w[i], self.rush_w[i] = np.array(tgt) * scale, np.array(run) * scale
-            if pos[i] == "QB" and key in hist.index:
-                row = hist.loc[key]
+            if pos[i] == "QB" and row is not None:
                 self.rush_w[i] = [row[f"r{z}"] for z in range(N_ZONE)]
                 self.has_history[i] = True
         for side in (0, 1):
@@ -205,6 +226,7 @@ class Matchup:
                 t = np.flatnonzero(target)
                 depth = np.searchsorted(AIR_EDGES, col["air_yards"][row[t]], side="left")
                 receiver = choose(tgt[offence[t], depth], u[t], games[t], offence[t])
+                np.add.at(stats["targets"], (receiver, games[t]), 1)
                 second = half[t] >= 2
                 np.add.at(stats["touches_h1"], (receiver[~second], games[t][~second]), 1)
                 np.add.at(stats["touches_h2"], (receiver[second], games[t][second]), 1)
@@ -224,6 +246,7 @@ class Matchup:
                 zone = (yardline[r] <= 5).astype(int)
                 back = np.where(scramble[r], qb[r], choose(run[offence[r], zone], u[r], games[r], offence[r]))
                 designed = ~scramble[r]
+                np.add.at(stats["carries"], (back[designed], games[r][designed]), 1)
                 second = half[r] >= 2
                 np.add.at(stats["touches_h1"], (back[designed & ~second], games[r][designed & ~second]), 1)
                 np.add.at(stats["touches_h2"], (back[designed & second], games[r][designed & second]), 1)
