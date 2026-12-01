@@ -38,16 +38,20 @@ class LineupSampler:
         self.unspent = np.array(unspent, dtype=float) if unspent else None
         self.fade = 150.0 if unspent else np.inf
         self.catcher = np.isin(pos, ["WR", "TE"])
+        # Planned stack types, for samplers that set them (our own candidate search). The
+        # opponent field instead uses stacking weights (see _draw) and plans none.
         if "stack_classes" in self.cfg:
             c = self.cfg["stack_classes"]
             self.class_target = np.array(
                 [c["none"], c["single"], c["single_bringback"], c["double"], c["double_bringback"]], dtype=float
             )
-        else:
+        elif "stack_mix" in self.cfg:
             mix, bb = self.cfg["stack_mix"], self.cfg["bringback_rate"]
             self.class_target = np.array(
                 [mix["none"], mix["single"] * (1 - bb), mix["single"] * bb, mix["double"] * (1 - bb), mix["double"] * bb]
             )
+        else:
+            self.class_target = np.array([1.0, 0.0, 0.0, 0.0, 0.0])
         self.class_target = self.class_target / self.class_target.sum()
         self.flex_bonus = {p: np.log(self.cfg["flex_weight"][p]) for p in ("RB", "WR", "TE")}
         # How entrants build around games (weights multiply a player's chance; 1 = no effect).
@@ -55,9 +59,21 @@ class LineupSampler:
                    "third_pass_catcher": 1.0, **(self.cfg.get("pairing") or {})}
         self.pair_log = {k: float(np.log(max(v, 1e-12))) for k, v in pairing.items()}
 
-    def _draw(self, logw: np.ndarray, kind: np.ndarray, rng: np.random.Generator):
-        """Draw one lineup per entry of `kind` (the stack type to aim for). Returns the
-        lineups, their salaries, and a mask of those that came out as the aimed type."""
+    def _draw(self, logw: np.ndarray, kind: np.ndarray, rng: np.random.Generator,
+              stacking: dict | None = None):
+        """Draw one lineup per entry of `kind`. Returns the lineups, their salaries, a mask
+        of the usable ones, and the salary of each lineup before its flex.
+
+        With `stacking` ({"first_teammate": w, "more_teammates": w, "opponent": w}), stacks
+        are not planned: once the quarterback is drawn, his own pass catchers' chances are
+        multiplied by the teammate weights and the opposing team's by the opponent weight,
+        and every pick is then drawn as usual. How often lineups end up single- or double-stacked, with or without a
+        bring-back, then follows from the slate: cheap, popular teammates get doubled up,
+        a lone expensive one does not. `kind` only sets the batch size in that case.
+
+        Without it, `kind` is the stack type to aim for (0 none, 1 single, 2 single +
+        bring-back, 3 double, 4 double + bring-back) and the mask keeps the lineups that
+        came out as aimed."""
         batch = len(kind)
 
         def keys(position: str) -> np.ndarray:
@@ -66,23 +82,34 @@ class LineupSampler:
 
         qb = self.idx["QB"][keys("QB").argmax(axis=1)]
         q_team, q_opp = self.team[qb][:, None], self.opp[qb][:, None]
-        # Stack types: 0 none, 1 single, 2 single + bring-back, 3 double, 4 double +
-        # bring-back. Chosen pass catchers are forced in; others are shut out where the
-        # type calls for it (no teammates, exactly one teammate, no opposing catcher).
         c_idx = self.idx["catcher"]
-        rows = np.arange(batch)[:, None]
         mate = self.team[c_idx][None, :] == q_team
         foe = self.team[c_idx][None, :] == q_opp
-        base = logw[c_idx][None, :] + rng.gumbel(size=(batch, len(c_idx)))
-        mate_order = np.argsort(-np.where(mate, base, -np.inf), axis=1)[:, :2]
-        foe_pick = np.where(foe, base, -np.inf).argmax(axis=1)[:, None]
         adjust = np.zeros((batch, len(logw)))
-        block = (mate & (kind <= 2)[:, None]) | (foe & np.isin(kind, [1, 3])[:, None])
-        adjust[:, c_idx] = np.where(block, -np.inf, 0.0)
-        force = lambda who, col: adjust.__setitem__((np.flatnonzero(who), c_idx[col[who]]), 1e6)
-        force(kind >= 1, mate_order[:, 0])
-        force(kind >= 3, mate_order[:, 1])
-        force(np.isin(kind, [2, 4]), foe_pick[:, 0])
+        if stacking is not None:
+            # Each entrant has a favourite among the quarterback's pass catchers (drawn by
+            # the usual weights): he gets the first-teammate weight, the quarterback's other
+            # pass catchers the weaker more-teammates weight.
+            lean = lambda w: float(np.log(max(w, 1e-12)))
+            fancy = np.where(mate, logw[c_idx][None, :] + rng.gumbel(size=(batch, len(c_idx))), -np.inf)
+            favourite = np.zeros_like(mate)
+            has_mate = mate.any(axis=1)
+            favourite[np.flatnonzero(has_mate), fancy[has_mate].argmax(axis=1)] = True
+            adjust[:, c_idx] = (np.where(favourite, lean(stacking["first_teammate"]), 0.0)
+                                + np.where(mate & ~favourite, lean(stacking["more_teammates"]), 0.0)
+                                + np.where(foe, lean(stacking["opponent"]), 0.0))
+        else:
+            # Chosen pass catchers are forced in; others are shut out where the type calls
+            # for it (no teammates, exactly one teammate, no opposing catcher).
+            base = logw[c_idx][None, :] + rng.gumbel(size=(batch, len(c_idx)))
+            mate_order = np.argsort(-np.where(mate, base, -np.inf), axis=1)[:, :2]
+            foe_pick = np.where(foe, base, -np.inf).argmax(axis=1)[:, None]
+            block = (mate & (kind <= 2)[:, None]) | (foe & np.isin(kind, [1, 3])[:, None])
+            adjust[:, c_idx] = np.where(block, -np.inf, 0.0)
+            force = lambda who, col: adjust.__setitem__((np.flatnonzero(who), c_idx[col[who]]), 1e6)
+            force(kind >= 1, mate_order[:, 0])
+            force(kind >= 3, mate_order[:, 1])
+            force(np.isin(kind, [2, 4]), foe_pick[:, 0])
 
         # Defense first, so the flex can be chosen to fit the salary that is left.
         dst_idx = self.idx["DST"]
@@ -102,7 +129,8 @@ class LineupSampler:
         adjust[:, rb] += (np.where(rb_team == d_team, pl["rb_with_own_dst"], 0.0)
                                       + np.where(rb_team == q_team, pl["rb_with_qb"], 0.0)
                                       + np.where(rb_team == q_opp, pl["rb_facing_qb"], 0.0))
-        adjust[:, c_idx] += np.where(mate & (kind >= 3)[:, None], pl["third_pass_catcher"], 0.0)
+        if stacking is None:
+            adjust[:, c_idx] += np.where(mate & (kind >= 3)[:, None], pl["third_pass_catcher"], 0.0)
 
         picks, pools = [qb[:, None]], []
         for position, count in (("RB", 2), ("WR", 3), ("TE", 1)):
@@ -126,6 +154,8 @@ class LineupSampler:
         fits = np.isfinite(k[np.arange(batch), choice])
         lineups = np.concatenate([core[:, :-1], flex_idx[choice][:, None], core[:, -1:]], axis=1)
 
+        if stacking is not None:
+            return lineups, self.salary[lineups].sum(axis=1), fits, base
         catcher = self.catcher[lineups]
         mates = (catcher & (self.team[lineups] == q_team)).sum(axis=1)
         bring = (catcher & (self.team[lineups] == q_opp)).any(axis=1)
@@ -133,10 +163,11 @@ class LineupSampler:
         return lineups, self.salary[lineups].sum(axis=1), fits & (got == kind), base
 
     def salary_tilt(self, logw: np.ndarray, rng: np.random.Generator, classes: np.ndarray | None = None,
-                    around: float | None = None) -> np.ndarray:
+                    around: float | None = None, stacking: dict | None = None) -> np.ndarray:
         """Lean the weights toward cheaper or dearer players so that, before the flex is
         chosen, a typical lineup has about one typical flex salary left. Returns the weights;
-        the lean found is kept in self.last_tilt. `around` (a previous lean) narrows the search."""
+        the lean found is kept in self.last_tilt. `around` (a previous lean) narrows the search.
+        `classes` or `stacking` are as in sample()."""
         flex = np.concatenate([self.idx[p] for p in ("RB", "WR", "TE")])
         weight = np.exp(logw[flex] - logw[flex].max())
         room = float((weight * self.salary[flex]).sum() / weight.sum())
@@ -148,8 +179,11 @@ class LineupSampler:
             lo, hi, steps = max(around - 0.4, -3.0), min(around + 0.4, 3.0), 5
         for _ in range(steps):
             mid = (lo + hi) / 2
-            kind = rng.choice(5, size=4000, p=self.class_target if classes is None else classes)
-            base = self._draw(logw + mid * self.salary / 1000, kind, rng)[3]
+            if stacking is not None:
+                kind = np.zeros(4000, dtype=int)
+            else:
+                kind = rng.choice(5, size=4000, p=self.class_target if classes is None else classes)
+            base = self._draw(logw + mid * self.salary / 1000, kind, rng, stacking)[3]
             lo, hi = (mid, hi) if np.median(base) < self.cap - room else (lo, mid)
         self.last_tilt = (lo + hi) / 2
         return logw + self.last_tilt * self.salary / 1000
@@ -162,14 +196,19 @@ class LineupSampler:
         classes: np.ndarray | None = None,
         best_of: float = 1.0,
         value: np.ndarray | None = None,
+        stacking: dict | None = None,
     ) -> np.ndarray:
         """Return n lineups as sorted player indices, shape (n, 9), with stack types in
-        the given proportions (default: the configured ones).
+        the given proportions (default: the configured ones). With `stacking` (see _draw)
+        stack types are not set in advance and `classes` is ignored.
 
         best_of models how hard entrants optimise: each lineup is the highest-valued of
         that many draws (value is per player, e.g. projected points). 2.5 means half the
         lineups are the best of 2 and half the best of 3; 1 means no selection."""
-        classes = self.class_target if classes is None else np.asarray(classes, dtype=float) / np.sum(classes)
+        if stacking is not None:
+            classes = np.array([1.0, 0.0, 0.0, 0.0, 0.0])  # one pool: every usable lineup counts
+        else:
+            classes = self.class_target if classes is None else np.asarray(classes, dtype=float) / np.sum(classes)
         if value is None or best_of <= 1:
             best_of = 1.0
         draws = int(np.ceil(best_of))
@@ -179,7 +218,7 @@ class LineupSampler:
         found, empty = [[] for _ in range(5)], 0
         while need.sum() > 0 and empty < 40:
             kind = rng.choice(5, size=20000, p=need / need.sum())
-            lineups, total, ok, _ = self._draw(logw, kind, rng)
+            lineups, total, ok, _ = self._draw(logw, kind, rng, stacking)
             ok &= (total <= self.cap) & (total >= self.cfg["min_salary"])
             if self.unspent is not None and ok.any():  # thin to the target spread of unspent salary
                 band = np.searchsorted([100, 200, 500, 1000, 2000], self.cap - total, side="right")
@@ -232,13 +271,11 @@ def target_ownership(players: pd.DataFrame, settings: dict) -> np.ndarray:
 
 def entrant_groups(settings: dict) -> list[dict]:
     """The kinds of entrant in the field. Without field.groups, one group using the
-    field-wide stack types."""
+    field-wide stacking weights."""
     cfg = settings["field"]
     groups = cfg.get("groups")
     if not groups:
-        c = cfg["stack_classes"]
-        return [{"name": "everyone", "share": 1.0, "sharpness": 1.0, "best_of": 1.0,
-                 "stack_classes": [c["none"], c["single"], c["single_bringback"], c["double"], c["double_bringback"]]}]
+        return [{"name": "everyone", "share": 1.0, "sharpness": 1.0, "best_of": 1.0, "stacking": cfg["stacking"]}]
     return groups
 
 
@@ -290,13 +327,16 @@ def _sample_field_by_group(players: pd.DataFrame, settings: dict, n: int, seed: 
         for number, (group, size) in enumerate(zip(groups, sizes)):
             if size == 0:
                 continue
-            classes = np.asarray(group["stack_classes"], dtype=float)
-            classes = classes / classes.sum()
+            stacking = group.get("stacking")
+            classes = None
+            if stacking is None:
+                classes = np.asarray(group["stack_classes"], dtype=float)
+                classes = classes / classes.sum()
             # Sharpness below 1 flattens the weights: more off-the-board picks.
             own = np.where(active, weights * group.get("sharpness", 1.0), -np.inf)
-            tilted = sampler.salary_tilt(own, rng, classes, tilts.get(number))
+            tilted = sampler.salary_tilt(own, rng, classes, tilts.get(number), stacking)
             tilts[number] = sampler.last_tilt
-            parts.append(sampler.sample(tilted, size, rng, classes, group.get("best_of", 1.0), value))
+            parts.append(sampler.sample(tilted, size, rng, classes, group.get("best_of", 1.0), value, stacking))
             labels.append(np.full(size, number))
         order = rng.permutation(count)
         return np.concatenate(parts)[order], np.concatenate(labels)[order]

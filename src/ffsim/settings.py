@@ -57,46 +57,49 @@ DEFAULTS: dict = {
         # Share of lineups by salary left unspent: $0, $100, $200-400, $500-900,
         # $1,000-1,900, $2,000 or more.
         "unspent_salary": [0.469, 0.229, 0.234, 0.057, 0.010, 0.001],
-        # Share of opponent lineups by stack type: how many WRs/TEs share a team with
-        # the QB, and whether an opposing WR/TE is added ("bringback").
-        "stack_classes": {
-            "none": 0.126, "single": 0.351, "single_bringback": 0.168,
-            "double": 0.199, "double_bringback": 0.156,
-        },
+        # How strongly opponents stack, as multipliers on a pass catcher's chance of being
+        # picked once the lineup's quarterback is chosen: the entrant's favourite among his
+        # pass catchers, his other pass catchers, and the opposing team's (bring-back).
+        # Stack shapes are not set in advance; they follow from the slate (a quarterback with
+        # cheap, popular teammates gets double-stacked more). Used when groups is None.
+        "stacking": {"first_teammate": 85.0, "more_teammates": 7.5, "opponent": 4.2},
         # Kinds of builder in the field: the four kinds of real entrant, by how many entries
-        # they play, with their measured shares and stack types (same order as
-        # stack_classes). Each kind mixes two styles: lineups guided by ownership, with a
-        # sharpness (below 1 spreads picks toward less popular players), and a smaller share
-        # of optimizer-style lineups, each the highest-projected of best_of draws, which make
-        # most of the duplicates. Fitted on the 8 and 15 November contests, with each week's
-        # field built from its actual ownership, to each kind's average projection,
-        # chalkiness, spread and duplicated lineups. Set to None for a single uniform field.
+        # they play, with their measured shares and stacking weights (as above). Each kind
+        # mixes two styles: lineups guided by ownership, with a sharpness (below 1 spreads
+        # picks toward less popular players), and a smaller share of optimizer-style lineups,
+        # each the highest-projected of best_of draws, which make most of the duplicates.
+        # Shares, sharpness and best_of were fitted on the 8 and 15 November contests, with
+        # each week's field built from its actual ownership, to each kind's average
+        # projection, chalkiness, spread and duplicated lineups. The stacking weights were
+        # fitted on the 8, 15, 22 and 29 November contests together, to each kind's share of
+        # lineups with no pass catcher, two or more, and a bring-back; one set of weights
+        # then follows those shares from week to week (double stacks 32% to 50% simulated,
+        # 33% to 45% real). Set to None for a single uniform field.
         "groups": [
             {"name": "single entry", "share": 0.1176, "sharpness": 0.65, "best_of": 1,
-             "stack_classes": [0.2851, 0.4252, 0.1184, 0.1169, 0.0544]},
+             "stacking": {"first_teammate": 14.0, "more_teammates": 2.9, "opponent": 1.7}},
             {"name": "single entry, optimizer", "share": 0.0116, "sharpness": 1.0, "best_of": 40,
-             "stack_classes": [0.2851, 0.4252, 0.1184, 0.1169, 0.0544]},
+             "stacking": {"first_teammate": 14.0, "more_teammates": 2.9, "opponent": 1.7}},
             {"name": "2-19 entries", "share": 0.2362, "sharpness": 0.7, "best_of": 1,
-             "stack_classes": [0.1752, 0.3634, 0.1633, 0.1684, 0.1297]},
+             "stacking": {"first_teammate": 23.0, "more_teammates": 5.3, "opponent": 3.1}},
             {"name": "2-19 entries, optimizer", "share": 0.0384, "sharpness": 1.0, "best_of": 40,
-             "stack_classes": [0.1752, 0.3634, 0.1633, 0.1684, 0.1297]},
+             "stacking": {"first_teammate": 23.0, "more_teammates": 5.3, "opponent": 3.1}},
             {"name": "20-149 entries", "share": 0.176, "sharpness": 0.85, "best_of": 1,
-             "stack_classes": [0.0912, 0.3181, 0.1922, 0.2054, 0.193]},
+             "stacking": {"first_teammate": 46.0, "more_teammates": 8.0, "opponent": 4.4}},
             {"name": "20-149 entries, optimizer", "share": 0.0386, "sharpness": 1.0, "best_of": 40,
-             "stack_classes": [0.0912, 0.3181, 0.1922, 0.2054, 0.193]},
+             "stacking": {"first_teammate": 46.0, "more_teammates": 8.0, "opponent": 4.4}},
             {"name": "150 entries", "share": 0.3282, "sharpness": 0.95, "best_of": 1,
-             "stack_classes": [0.0566, 0.3356, 0.2016, 0.2297, 0.1765]},
+             "stacking": {"first_teammate": 85.0, "more_teammates": 7.5, "opponent": 4.2}},
             {"name": "150 entries, optimizer", "share": 0.0534, "sharpness": 1.0, "best_of": 40,
-             "stack_classes": [0.0566, 0.3356, 0.2016, 0.2297, 0.1765]},
+             "stacking": {"first_teammate": 85.0, "more_teammates": 7.5, "opponent": 4.2}},
         ],
         # How entrants build around games, as multipliers on a player's chance of being
         # picked (1 = no effect). Fitted to the same two contests: real lineups put a
         # player against their own defense in 8% of entries (20% before this was added),
         # pair a running back with his own defense in 16%, with his quarterback in 18%,
-        # with the opposing quarterback in 19%, and three pass catchers with the
-        # quarterback in 2%.
+        # and with the opposing quarterback in 19%.
         "pairing": {"player_facing_dst": 0.24, "rb_with_own_dst": 2.0, "rb_with_qb": 1.75,
-                    "rb_facing_qb": 2.2, "third_pass_catcher": 2.2},
+                    "rb_facing_qb": 2.2},
         "dst_vs_qb_penalty": 0.2,  # weight multiplier for a DST facing the lineup's QB
         "flex_weight": {"RB": 1.0, "WR": 1.0, "TE": 0.35},
         "calibration_rounds": 12,

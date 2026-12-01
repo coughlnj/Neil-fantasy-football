@@ -81,26 +81,35 @@ Each run prints both versions side by side: expected ROI, chance of profit, medi
 
 ### The opponent field
 
-ROI is only as good as the simulated opponents, so the field is built to hit explicit targets, all in the `field` section of `src/ffsim/settings.py`:
+ROI is only as good as the simulated opponents, so the field is built to hit explicit targets, all in the `field` section of `src/ffsim/settings.py`. Stacking is the exception: it is not a target but follows from the slate (see below).
 
 | Target                         | Default                                         |
 |--------------------------------|-------------------------------------------------|
 | Player ownership               | Your projected ownership                        |
-| QB with no / one / two-plus of their own WRs and TEs | 12.6% / 51.9% / 35.5%     |
-| Stacks that add an opposing WR or TE | 37%                                       |
 | Flex split between RB, WR, TE  | Implied by your ownership totals per position   |
 | Salary left unspent            | 47% use the whole cap, 23% leave $100, 23% leave $200-400, 7% more (average $137) |
 | Defense facing the lineup's own QB | Rare (about 1%)                             |
 
 **Ownership is treated as an estimate.** The provider's projected ownership misses: across the 8 and 15 November contests, players projected at 1-3% landed about 50% above or below that, narrowing to about 20% for players above 25%, with no lean either way. A lineup's ROI moves by about 20 points across ownership that plausible, so lineups are graded against four opponent fields (`field.ownership_scenarios`), each built from ownership shaken by those amounts, with the simulated slates shared out between them. Tested on both weeks, ranking candidates this way agreed better with their ranking against the real ownership (rank correlation 0.80, against 0.70 from the projected ownership alone). It adds about five minutes to a build. The shaking also lifts every lineup's ROI by about 14 points, which is now calibrated out (see "Reading the ROI numbers"). Set it to 1 to grade against the projected ownership as given.
 
-The stacking, bring-back and salary figures are measured from the 8 November 2026 $5 Flea Flicker (118,855 entries) and held up on the 15 November one.
+The salary figures are measured from the 8 November 2026 $5 Flea Flicker (118,855 entries) and held up on the 15 November one.
+
+**Stacking follows the slate.** How often the real field double-stacks moves from week to week: lineups with two or more of the quarterback's own pass catchers were 35%, 33%, 40% and 45% of the 8, 15, 22 and 29 November Flea Flickers, highest when a popular quarterback had cheap, popular teammates (Lawrence with Meyers, Cameron and Strange on 29 November). So stack shapes are not set in advance. Once a simulated entrant picks a quarterback, their favourite among his pass catchers becomes much more likely to be picked, his other pass catchers somewhat more likely, and the opposing team's pass catchers (the bring-back) more likely too (`stacking` in each entry of `field.groups`). The rest is drawn as usual, so a quarterback with several popular teammates gets doubled up and one with a single expensive receiver does not. The weights were fitted on the four contests together; one set then follows each week's real stacking:
+
+| Week | No pass catcher, real / simulated | Two or more | Stacks with a bring-back |
+|---|---|---|---|
+| 8 Nov | 12.7 / 13.4% | 35.3 / 31.8% | 37.1 / 36.4% |
+| 15 Nov | 13.0 / 14.6% | 33.1 / 29.7% | 38.1 / 37.6% |
+| 22 Nov | 11.4 / 10.5% | 39.7 / 41.7% | 45.8 / 48.3% |
+| 29 Nov | 10.9 / 9.0% | 44.8 / 50.3% | 33.2 / 31.9% |
+
+The simulated swing is a little larger than the real one. Three of the quarterback's pass catchers together stays rare (1-3% real, about 3-5% simulated).
 
 `ffsim field out/simulation.npz` prints what the sampled field actually looks like on each of these, plus the players whose field ownership is furthest from your projection. Add `--out out/field.csv` to save the lineups.
 
-Ownership and stacking targets can conflict (a 30%-owned quarterback forces ownership onto their receivers); when they do, the stack mix wins and the report shows the ownership gap.
+Ownership still has to be matched while lineups stack, which pushes up the receivers of a popular quarterback; the field's other weights are adjusted until ownership is matched, and where it cannot be (salaries make some targets impossible together) the report shows the gap. On real slates the largest gap is 1-2 points.
 
-The field is made of the four kinds of real entrant, by how many entries they play, with each kind's measured share and stacking habits. Each kind mixes lineups guided by ownership with a smaller share of optimizer-style lineups (the highest-projected of 40 draws), which make most of the duplicates. Fitted on the 8 and 15 November contests, with each week's field built from that week's actual ownership so the provider's ownership misses do not get in the way:
+The field is made of the four kinds of real entrant, by how many entries they play, with each kind's measured share and stacking weights (single-entry players stack least: 27% of their lineups have no pass catcher with the quarterback, against 6% for 150-entry players). Each kind mixes lineups guided by ownership with a smaller share of optimizer-style lineups (the highest-projected of 40 draws), which make most of the duplicates. Fitted on the 8 and 15 November contests, with each week's field built from that week's actual ownership so the provider's ownership misses do not get in the way:
 
 | Kind of entrant | Share | Ownership-guided sharpness | Optimizer-style share |
 |---|---|---|---|
@@ -111,7 +120,7 @@ The field is made of the four kinds of real entrant, by how many entries they pl
 
 Each kind then lands close to its real counterpart. On 15 November, the share of lineups with Emmett Johnson (66% owned) by kind, real against simulated: 50/49%, 56/56%, 70/69%, 77/75%; duplicated lineups 4.9/3.5%, 9.9/6.7%, 12.4/10.6%, 9.4/9.7%. An earlier version used three builder types (casual, typical, optimizer) whose extremes only averaged out to the right field: the casual type rostered Johnson in 24% of lineups and the optimizer type in 100%, with most duplicates coming from that one type.
 
-Building around games (`field.pairing`): a player facing the lineup's own defense is about a quarter as likely to be picked, and running backs are about twice as likely when they play for the lineup's defense, its quarterback or the quarterback's opponent. A third pass catcher in a double stack is also favoured. Without these the field put a player against its own defense in 21% of lineups (real: 8%) and a running back with his own defense in 9-12% (real: 15-18%).
+Building around games (`field.pairing`): a player facing the lineup's own defense is about a quarter as likely to be picked, and running backs are about twice as likely when they play for the lineup's defense, its quarterback or the quarterback's opponent. Without these the field put a player against its own defense in 21% of lineups (real: 8%) and a running back with his own defense in 9-12% (real: 15-18%).
 
 Replayed at full size, the simulated field against the real one:
 
