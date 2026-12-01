@@ -234,6 +234,27 @@ def test_players_can_leave_a_game(model):
     assert (shaken[starters] <= 0.5).mean() > (steady[starters] <= 0.5).mean()
 
 
+def test_a_departing_starter_is_replaced_by_his_backup(model):
+    """When a starting receiver leaves, his targets go to the backup below the starters (here
+    the deep reserve), not to the other starters: the starters' targets do not move against
+    each other more than they do when nobody leaves."""
+    slate = made_up_slate()
+    matchup = Matchup(slate, usage_history(made_up_plays()))
+    team = (slate["team"] == "AAA").to_numpy()
+    one, two, deep = (int(np.flatnonzero(team & (slate["name"].str.startswith(n)).to_numpy())[0])
+                      for n in ("Wes One", "Will Two", "Deep Reserve"))
+
+    def targets(rate):
+        matchup.exit_rate = {"RB": 0.0, "WR": rate, "TE": 0.0}
+        _, _, stats = matchup.simulate(model, 6000, np.random.default_rng(9))
+        return stats["targets"]
+
+    steady, shaken = targets(0.0), targets(0.4)
+    assert steady[deep].mean() < 0.2 and shaken[deep].mean() > 1.0
+    link = lambda t: np.corrcoef(t[one], t[two])[0, 1]
+    assert link(shaken) > link(steady) - 0.05
+
+
 def test_fitting_moves_players_toward_their_projections(model):
     slate = made_up_slate()
     matchup = Matchup(slate, usage_history(made_up_plays()))

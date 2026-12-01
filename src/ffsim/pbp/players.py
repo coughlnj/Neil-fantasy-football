@@ -25,6 +25,11 @@ TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX"}
 # Starting weights for a player with no history, per game: targets by depth, carries by zone.
 # Regular starters per position; a starter who leaves a game is replaced by the next player below them.
 STARTERS = {"WR": 3, "TE": 1, "RB": 1}
+# Share of a departing starter's work that goes to his first backup, the rest to the next one
+# down. In real games (2019-2025) a lead running back who left early lost about 10.7 touches:
+# the second back gained 5.1 and the backs below him 2.9 (64% / 36%). A lead pass catcher's
+# targets went to the backups as a group (see Matchup.simulate), so they go to one player.
+FIRST_BACKUP = {"RB": 0.64}
 DEFAULT_USAGE = {"WR": ([0.3, 1.5, 1.0], [0.05, 0.0]), "TE": ([0.4, 1.2, 0.4], [0.0, 0.0]),
                  "RB": ([1.2, 0.4, 0.05], [5.0, 0.6]), "QB": ([0.0, 0.0, 0.0], [1.5, 0.2])}
 
@@ -213,18 +218,20 @@ class Matchup:
         # 4.0 and the other regulars nothing, so his work does not spread over the starters.
         # -1: the replacement is not on the slate.
         usage = (self.target_w.sum(axis=1) + self.rush_w.sum(axis=1)) * self.factor
-        replacement = np.full(n, -1)
+        first, second, first_share = np.full(n, -1), np.full(n, -1), np.ones(n)
         for side in (0, 1):
             for position, starters in STARTERS.items():
                 group = np.flatnonzero((self.side == side) & (pos == position))
                 group = group[np.argsort(-usage[group], kind="stable")]
                 for rank, i in enumerate(group):
                     nxt = max(rank + 1, starters)
-                    replacement[i] = group[nxt] if nxt < len(group) else -1
+                    first[i] = group[nxt] if nxt < len(group) else -1
+                    second[i] = group[nxt + 1] if nxt + 1 < len(group) else -1
+                    first_share[i] = FIRST_BACKUP.get(position, 1.0)
 
         def choose(tables, u, games, offence):
             """Pick a player from each play's share table; a player who has left is replaced
-            by his backup (-1 when the backup is not on the slate)."""
+            by a backup (-1 when the backup is not on the slate)."""
             who = pick(tables, u)
             for _ in range(4):
                 on = who >= 0
@@ -232,7 +239,8 @@ class Matchup:
                 gone[on] = team_plays[offence[on], games[on]] >= exit_at[who[on], games[on]]
                 if not gone.any():
                     break
-                who[gone] = replacement[who[gone]]
+                g = who[gone]
+                who[gone] = np.where(rng.random(len(g)) < first_share[g], first[g], second[g])
             return who
 
         def on_play(games, offence, row, gain, scored, is_run, yardline, half):
