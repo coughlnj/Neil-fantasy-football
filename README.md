@@ -329,6 +329,18 @@ The contest replays do not yet back it up. Grading about 20,000 real Flea Flicke
 
 Swapping one half at a time shows which part costs it. Top-1% finishes among each version's top fifth, over the four weeks: default 1.00%, hybrid ranges with the default's links 0.97%, the default's ranges with hybrid links 0.87%, full hybrid 0.83%. So the ranges are not the problem (low-projected players' upside is, if anything, still too small: on the four ETR slates the lowest-projected third beat the hybrid's 99th percentile 4.3% of the time); the measured links are. They are measured over all outcomes, but real pairs move together more in their upper tails, where tournaments pay. The correlation that reproduces how often both players land above their 90th percentile is 0.36 for a quarterback and his top receiver (0.44 at the 97th) against 0.32 overall, 0.33 for a quarterback and tight end against 0.25, 0.23 for the two quarterbacks against 0.17, and 0.14 for the two lead receivers in a game against 0.03. The default's hand-set table (0.42, 0.32, 0.20, 0.08) sits close to those upper-tail figures, which is likely why it ranks stacks better.
 
+So the hybrid now links players by how often they boom together: for each pair of roles, the correlation that reproduces how often both land above their 85th-95th percentiles (around the 90th, where a projection's ceiling sits), fitted from history like everything else (quarterback and top receiver 0.38, tight end 0.35, the two quarterbacks 0.33, the two lead receivers in a game 0.12, the two lead backs +0.08 against -0.05 over all games: they boom together in blowouts). The all-games figures stay in the profile (`links: "all"`). On the walk-forward test stacks stay near calibrated (real stack scores above the simulated 90th, 95th and 99th percentiles 9.9%, 4.6% and 0.84% of the time); game stacks with a bring-back run a little wide at the 99th (0.7%), the cost of one link for the whole range.
+
+On the four contest replays, top-1% finishes among each version's top fifth of real lineups:
+
+| | 8 Nov | 15 Nov | 22 Nov | 29 Nov | Four weeks |
+|---|---|---|---|---|---|
+| Default | 1.03% | 1.31% | 0.70% | 0.96% | 1.00% |
+| Hybrid, boom-time links | 1.05% | 1.41% | 0.33% | 1.03% | 0.95% |
+| Hybrid, all-games links | 0.95% | 0.93% | 0.58% | 0.88% | 0.83% |
+
+It beats the default in three weeks of four and loses the week the chalk hit (22 November, when the fifth of lineups with the highest projections finished top 1% 3.4% of the time). It is the more contrarian of the two: lineups only it rated in its top fifth averaged 162% ownership and 136.8 projected points, against 173% and 139.3 for lineups only the default rated there. Four weeks cannot separate them; the weekly default is unchanged until more contests are in.
+
 `ids.py` matches slate names to the NFL's player IDs, which the play-by-play data uses. On the 15, 22 and 29 November slates it matched all 452 players projected 3+; the play-by-play simulator's name keys (initial and surname within a team) missed six who had plays that season (players who changed teams, and Bam Knight, listed under his given name) and one key was ambiguous (B.Robinson at Atlanta).
 
 ## Historical results
