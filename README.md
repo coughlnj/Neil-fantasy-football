@@ -302,6 +302,29 @@ Results, 2019-2025 (124 weeks, 39,507 player-games):
 
 The real figures are measured across about 3,600 games each (±0.03). Every finding above holds in each of the seven seasons on its own: both simulators' tails are too thin (top-1% outcomes 1.5-2.2% of the time in every season); the play-by-play quarterback range is too narrow in every season; the default simulator links a quarterback and his top receiver too tightly in six of seven and a quarterback and the opposing defence too loosely in six of seven; the play-by-play simulator makes receivers on the same team compete too much and links them too loosely to the opposing defence.
 
+### The hybrid simulator
+
+```
+ffsim fit-hybrid                                                     # fit the profile to every past week (needs the nflverse data)
+ffsim simulate projections.csv --dk DKEntries.csv --engine hybrid   # uses data/fitted/hybrid_profile.json
+ffsim week projections.csv --entries DKEntries.csv --engine all     # default, play-by-play and hybrid side by side
+```
+
+A third simulator (`hybrid.py`) keeps each player's projected mean, floor and ceiling but takes everything else from real games. ETR's floor and ceiling behave like the 10th and 90th percentiles (on the 15-29 November 2026 slates, 11% of 432 real scores landed below the floor and 8% above the ceiling), so the hybrid keeps them there and fills in the rest of the range, above all past the ceiling, with where real players landed relative to their own floor and ceiling, by position and projection level. Players are linked by correlations measured from real games for each pair of roles (QB with WR1, RB1 with the opposing defence, the two WR1s in a game...), not a hand-set table; pairs seen in fewer than 300 games use the figure for their two positions. The profile in `data/fitted/hybrid_profile.json` is fitted on 2,537 games from 2017 to week 12 of 2026; refit it with `ffsim fit-hybrid` as weeks are played.
+
+On the walk-forward test (profiles fitted only on seasons before the one tested):
+
+| | Ideal | Default | Play-by-play | Hybrid |
+|---|---|---|---|---|
+| Real score above the simulated 99th percentile | 1% | 1.8% | 2.0% | 1.03% |
+| Above the 99.9th | 0.1% | 0.54% | 0.44% | 0.14% |
+| Stacks above the 99th | 1% | 1.3% | 1.8% | 0.97% |
+| Average correlation error, 17 role pairs | 0 | 0.037 | 0.031 | 0.022 |
+
+On a real slate (29 November) it keeps ETR's floors and ceilings within about a point and raises each player's 99th percentile by 4-12% by position.
+
+The contest replays do not yet back it up. Grading about 20,000 real Flea Flicker lineups from each of 8, 15, 22 and 29 November (each week's profile fitted only on earlier games), the fifth of lineups the hybrid rated best finished in the top 1% 0.95%, 0.93%, 0.58% and 0.88% of the time, against 1.03%, 1.31%, 0.70% and 0.96% for the default simulator. The two agree on most lineups (rank correlation 0.73); where they disagree, lineups only the default liked finished top 1% 1.07% of the time and lineups only the hybrid liked 0.69%, with slightly lower projections (137.9 against 138.8). Four slates cannot settle this, since lineups in the same week win or lose together, so the weekly default is unchanged; running `--engine all` each week and adding each contest to the replays will.
+
 `ids.py` matches slate names to the NFL's player IDs, which the play-by-play data uses. On the 15, 22 and 29 November slates it matched all 452 players projected 3+; the play-by-play simulator's name keys (initial and surname within a team) missed six who had plays that season (players who changed teams, and Bam Knight, listed under his given name) and one key was ambiguous (B.Robinson at Atlanta).
 
 ## Historical results
