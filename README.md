@@ -271,6 +271,39 @@ Links between offenses and the opposing defense were checked with both sides adj
 
 Known gaps: teammates at the same position move together less than in real games (lead receiver with second receiver -0.07 against +0.04), because receivers compete for targets in the simulator without sharing good days, and exits add to it; passing yardage still varies a little less than in real games (62.7 against 66.6); and every play is independent given the situation.
 
+## Testing the simulators on past weeks
+
+```
+python scripts/fetch_nflverse.py 2016 2026          # ten seasons of public nflverse data into data/raw/ (about 1 GB)
+ffsim walkforward --seasons 2019 2025 --out out/walkforward
+ffsim walkforward --report-only --out out/walkforward
+```
+
+Each past week is rebuilt as a slate from earlier games only (`history.py`): every quarterback (the one who started), running back, receiver, tight end and defence, projected from a recency-weighted average of his DraftKings points scaled by his team's implied total. How strongly points follow the implied total, the overall level and how far real scores land from a projection (the floor and ceiling) are all measured from the three seasons before. Both simulators get the same slate; the play-by-play one also sees only play-by-play data from before the week. Then each player's real score, pairs of players and stacks are compared with the simulated ranges. A week takes about two minutes (mostly the play-by-play simulator); seven seasons take about 40 minutes per season, and seasons can run in parallel into separate folders (`--also` combines them in the report).
+
+The projections are simple on purpose, and the same for both simulators, so this measures what a simulator adds: how wide each player's range is, how heavy its tails are, and how players move together. Without ETR's floors and ceilings, the default simulator here gets floors and ceilings measured from history, which is the best case for it.
+
+Results, 2019-2025 (124 weeks, 39,507 player-games):
+
+| | Ideal | Default | Play-by-play |
+|---|---|---|---|
+| Real score above the simulated 99th percentile | 1% | 1.8% | 2.0% |
+| Above the 90th / below the 10th | 10% / 10% | 9.8% / 8.5% | 12.5% / 10.4% |
+| Quarterbacks above the 90th / below the 10th | 10% / 10% | 11.3% / 6.8% | 19.3% / 12.3% |
+| Quarterback, his top receiver and his second receiver above the stack's 99th | 1% | 1.4% | 2.0% |
+
+| How players move together (normal scale) | Real | Default | Play-by-play |
+|---|---|---|---|
+| Quarterback with his top receiver | 0.32 | 0.39 | 0.37 |
+| Top receiver with second receiver | 0.03 | 0.03 | -0.07 |
+| Quarterback with the opposing defence | -0.38 | -0.29 | -0.39 |
+| Top receiver with the opposing defence | -0.15 | -0.19 | -0.09 |
+| Quarterback with the opposing quarterback | 0.16 | 0.18 | 0.18 |
+
+The real figures are measured across about 3,600 games each (±0.03). Every finding above holds in each of the seven seasons on its own: both simulators' tails are too thin (top-1% outcomes 1.5-2.2% of the time in every season); the play-by-play quarterback range is too narrow in every season; the default simulator links a quarterback and his top receiver too tightly in six of seven and a quarterback and the opposing defence too loosely in six of seven; the play-by-play simulator makes receivers on the same team compete too much and links them too loosely to the opposing defence.
+
+`ids.py` matches slate names to the NFL's player IDs, which the play-by-play data uses. On the 15, 22 and 29 November slates it matched all 452 players projected 3+; the play-by-play simulator's name keys (initial and surname within a team) missed six who had plays that season (players who changed teams, and Bam Knight, listed under his given name) and one key was ambiguous (B.Robinson at Atlanta).
+
 ## Historical results
 
 `python scripts/fetch_rotoguru.py 2017 2025` downloads weekly DraftKings points and salaries per player from RotoGuru into `data/history/dk_results.csv`, for fitting correlations and outcome shapes. It has not been run against the live site: the site is plain HTTP, which the cloud session that wrote it cannot reach.
