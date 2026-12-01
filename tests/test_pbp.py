@@ -218,9 +218,14 @@ def test_players_can_leave_a_game(model):
         matchup.exit_rate = {"RB": rate, "WR": rate, "TE": rate}
         points, box, stats = matchup.simulate(model, 4000, np.random.default_rng(5))
         h1, h2 = stats["touches_h1"][starters], stats["touches_h2"][starters]
-        for side in (0, 1):            # the ball still goes somewhere: every completion has a receiver
+        for side in (0, 1):
             on = matchup.side == side
-            assert stats["rec_yards"][on].sum(axis=0) == pytest.approx(box["pass_yards"][side], abs=1e-3)
+            caught = stats["rec_yards"][on].sum(axis=0)
+            if rate == 0:              # every completion has a receiver on the slate
+                assert caught == pytest.approx(box["pass_yards"][side], abs=1e-3)
+            else:                      # except when a backup not on the slate has taken over
+                assert (caught <= box["pass_yards"][side] + 1e-3).all()
+                assert caught.sum() > 0.8 * box["pass_yards"][side].sum()
         return ((h1 >= 2) & (h2 == 0)).mean(), points
 
     before, steady = vanish(0.0)

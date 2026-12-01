@@ -23,6 +23,8 @@ PLAYER_STATS = ["pass_yards", "pass_td", "interceptions", "rush_yards", "rush_td
                 "fumbles_lost", "targets", "carries"]
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX"}
 # Starting weights for a player with no history, per game: targets by depth, carries by zone.
+# Regular starters per position; a starter who leaves a game is replaced by the next player below them.
+STARTERS = {"WR": 3, "TE": 1, "RB": 1}
 DEFAULT_USAGE = {"WR": ([0.3, 1.5, 1.0], [0.05, 0.0]), "TE": ([0.4, 1.2, 0.4], [0.0, 0.0]),
                  "RB": ([1.2, 0.4, 0.05], [5.0, 0.6]), "QB": ([0.0, 0.0, 0.0], [1.5, 0.2])}
 
@@ -205,14 +207,32 @@ class Matchup:
         stats["touches_h1"] = np.zeros((n, n_sims), dtype=np.float32)
         stats["touches_h2"] = np.zeros((n, n_sims), dtype=np.float32)
 
+        # Who takes over when a player leaves: the next player at his position below the
+        # regular starters (WR4 for any of the top three receivers, TE2, RB2). In real games
+        # (2019-2025) a lead pass catcher who left early lost about 4.9 targets; backups gained
+        # 4.0 and the other regulars nothing, so his work does not spread over the starters.
+        # -1: the replacement is not on the slate.
+        usage = (self.target_w.sum(axis=1) + self.rush_w.sum(axis=1)) * self.factor
+        replacement = np.full(n, -1)
+        for side in (0, 1):
+            for position, starters in STARTERS.items():
+                group = np.flatnonzero((self.side == side) & (pos == position))
+                group = group[np.argsort(-usage[group], kind="stable")]
+                for rank, i in enumerate(group):
+                    nxt = max(rank + 1, starters)
+                    replacement[i] = group[nxt] if nxt < len(group) else -1
+
         def choose(tables, u, games, offence):
-            """Pick a player from each play's share table, skipping players who have left."""
+            """Pick a player from each play's share table; a player who has left is replaced
+            by his backup (-1 when the backup is not on the slate)."""
             who = pick(tables, u)
-            for _ in range(6):
-                gone = team_plays[offence, games] >= exit_at[who, games]
+            for _ in range(4):
+                on = who >= 0
+                gone = np.zeros(len(who), dtype=bool)
+                gone[on] = team_plays[offence[on], games[on]] >= exit_at[who[on], games[on]]
                 if not gone.any():
                     break
-                who[gone] = pick(tables[gone], rng.random(int(gone.sum())))
+                who[gone] = replacement[who[gone]]
             return who
 
         def on_play(games, offence, row, gain, scored, is_run, yardline, half):
@@ -226,18 +246,21 @@ class Matchup:
                 t = np.flatnonzero(target)
                 depth = np.searchsorted(AIR_EDGES, col["air_yards"][row[t]], side="left")
                 receiver = choose(tgt[offence[t], depth], u[t], games[t], offence[t])
-                np.add.at(stats["targets"], (receiver, games[t]), 1)
+                on = receiver >= 0                   # off the slate: only the quarterback's line counts
                 second = half[t] >= 2
-                np.add.at(stats["touches_h1"], (receiver[~second], games[t][~second]), 1)
-                np.add.at(stats["touches_h2"], (receiver[second], games[t][second]), 1)
+                np.add.at(stats["targets"], (receiver[on], games[t][on]), 1)
+                np.add.at(stats["touches_h1"], (receiver[on & ~second], games[t][on & ~second]), 1)
+                np.add.at(stats["touches_h2"], (receiver[on & second], games[t][on & second]), 1)
                 done = complete[t]
-                g, r, q = games[t][done], receiver[done], qb[t][done]
-                stats["receptions"][r, g] += 1
-                stats["rec_yards"][r, g] += gain[t][done]
-                stats["rec_td"][r, g] += scored[t][done]
+                g, q = games[t][done], qb[t][done]
                 stats["pass_yards"][q, g] += gain[t][done]
                 stats["pass_td"][q, g] += scored[t][done]
-                carrier[t[done]] = r
+                caught = done & on
+                g, r = games[t][caught], receiver[caught]
+                stats["receptions"][r, g] += 1
+                stats["rec_yards"][r, g] += gain[t][caught]
+                stats["rec_td"][r, g] += scored[t][caught]
+                carrier[t[done]] = receiver[done]
             picked = lost == 1
             stats["interceptions"][qb[picked], games[picked]] += 1
             runs = (is_run == 1) | scramble
@@ -245,13 +268,14 @@ class Matchup:
                 r = np.flatnonzero(runs)
                 zone = (yardline[r] <= 5).astype(int)
                 back = np.where(scramble[r], qb[r], choose(run[offence[r], zone], u[r], games[r], offence[r]))
-                designed = ~scramble[r]
-                np.add.at(stats["carries"], (back[designed], games[r][designed]), 1)
+                designed = ~scramble[r] & (back >= 0)
                 second = half[r] >= 2
+                np.add.at(stats["carries"], (back[designed], games[r][designed]), 1)
                 np.add.at(stats["touches_h1"], (back[designed & ~second], games[r][designed & ~second]), 1)
                 np.add.at(stats["touches_h2"], (back[designed & second], games[r][designed & second]), 1)
-                stats["rush_yards"][back, games[r]] += gain[r]
-                stats["rush_td"][back, games[r]] += scored[r]
+                on = back >= 0
+                stats["rush_yards"][back[on], games[r][on]] += gain[r][on]
+                stats["rush_td"][back[on], games[r][on]] += scored[r][on]
                 carrier[r] = back
             sacked = col["sack"][row]
             carrier[sacked] = qb[sacked]
