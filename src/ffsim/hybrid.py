@@ -58,6 +58,9 @@ class Profile:
     games: dict = field(default_factory=dict)   # pair_key -> games it was measured on
     pooled: dict = field(default_factory=dict)  # "same:QB-WR" -> correlation over all such roles
     source: str = ""
+    tail: dict = field(default_factory=dict)        # pair_key -> correlation in the upper tail
+    tail_pooled: dict = field(default_factory=dict)
+    links: str = "tail"                             # which to simulate with: "tail" or "all"
 
     def band(self, position: str, mean: np.ndarray) -> np.ndarray:
         return np.searchsorted(self.edges[position], mean)
@@ -66,17 +69,18 @@ class Profile:
         return np.asarray(self.shapes[f"{position}:{band}"])
 
     def correlation(self, same_team: bool, a: str, b: str) -> float:
+        own, pooled = (self.tail, self.tail_pooled) if self.links == "tail" and self.tail else (self.corr, self.pooled)
         key = pair_key(same_team, a, b)
-        if key in self.corr:
-            return self.corr[key]
-        pooled = pair_key(same_team, position_of(a), position_of(b))
-        return self.pooled.get(pooled, 0.0)
+        if key in own:
+            return own[key]
+        return pooled.get(pair_key(same_team, position_of(a), position_of(b)), 0.0)
 
     def save(self, path: str) -> None:
         with open(path, "w") as fh:
             json.dump({"z_grid": Z_GRID.tolist(), "edges": {k: list(v) for k, v in self.edges.items()},
                        "shapes": {k: [round(float(x), 5) for x in v] for k, v in self.shapes.items()},
-                       "corr": self.corr, "games": self.games, "pooled": self.pooled, "source": self.source}, fh, indent=1)
+                       "corr": self.corr, "games": self.games, "pooled": self.pooled, "source": self.source,
+                       "tail": self.tail, "tail_pooled": self.tail_pooled, "links": self.links}, fh, indent=1)
 
     @classmethod
     def load(cls, path: str) -> "Profile":
@@ -84,18 +88,42 @@ class Profile:
             d = json.load(fh)
         if not np.allclose(d["z_grid"], Z_GRID):
             raise ValueError(f"{path} was written on a different grid; refit it")
-        return cls(d["edges"], d["shapes"], d["corr"], d["games"], d["pooled"], d.get("source", ""))
+        return cls(d["edges"], d["shapes"], d["corr"], d["games"], d["pooled"], d.get("source", ""),
+                   d.get("tail", {}), d.get("tail_pooled", {}), d.get("links", "tail") if d.get("tail") else "all")
 
 
 def _width(floor: np.ndarray, ceiling: np.ndarray) -> np.ndarray:
     return np.maximum(ceiling - floor, 1.0)
 
 
+# Upper-tail links are measured where both players land above these percentiles of their
+# ranges: around the 90th, where a projection's ceiling sits and tournament lineups are won.
+TAIL_LEVELS = (0.85, 0.875, 0.90, 0.925, 0.95)
+
+
+def _tail_table():
+    """For a grid of correlations, how often two standard normals both land above each of
+    the TAIL_LEVELS (averaged), so a measured rate can be turned back into a correlation."""
+    from scipy.stats import multivariate_normal
+
+    grid = np.round(np.arange(-0.9, 0.9001, 0.01), 3)
+    t = ndtri(np.array(TAIL_LEVELS))
+    rate = np.array([np.mean([1 - 2 * ndtr(x) + multivariate_normal([0, 0], [[1, r], [r, 1]]).cdf([x, x]) for x in t])
+                     for r in grid])
+    return grid, rate
+
+
 def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "") -> Profile:
     """Fit shapes and links from past player-games. `rows` needs game (one id per game),
     team, position, mean, floor, ceiling and actual; roles are worked out per game. A pair
     of roles needs `min_games` games for its own correlation, otherwise it uses the
-    figure for its two positions."""
+    figure for its two positions.
+
+    Two links are measured for each pair: the correlation over all outcomes, and the one
+    that reproduces how often both players land above their 85th-95th percentiles
+    together. Real pairs move together more in their upper tails (a quarterback and his
+    top receiver 0.32 overall, 0.36-0.44 above the 90th-97th), and that is where tournament
+    lineups are won, so the hybrid simulates with the upper-tail links."""
     rows = rows.dropna(subset=["actual", "mean", "floor", "ceiling"]).copy()
     rows["role"] = pd.concat([pd.Series(roles(part), index=part.index) for _, part in rows.groupby("game", sort=False)])
     rows["v"] = (rows["actual"] - rows["floor"]) / _width(rows["floor"].to_numpy(), rows["ceiling"].to_numpy())
@@ -114,27 +142,32 @@ def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "") -> P
         lambda v: pd.Series(ndtri((v.rank(method="average").to_numpy() - 0.5) / len(v)), index=v.index))
 
     # Correlations of z between every pair of players in a game, by role pair.
+    cut = ndtri(np.array(TAIL_LEVELS))
     sums: dict = {}
     for _, game in rows.groupby("game", sort=False):
         team, role, z = game["team"].to_numpy(), game["role"].to_numpy(), game["z"].to_numpy()
+        high = z[:, None] > cut[None, :]
         n = len(game)
         for i in range(n):
             for j in range(i + 1, n):
+                both = np.mean(high[i] & high[j])
                 for key in (pair_key(team[i] == team[j], role[i], role[j]),
                             "pos|" + pair_key(team[i] == team[j], position_of(role[i]), position_of(role[j]))):
-                    s = sums.setdefault(key, np.zeros(6))
-                    s += (1, z[i], z[j], z[i] * z[i], z[j] * z[j], z[i] * z[j])
-    corr, games, pooled = {}, {}, {}
-    for key, (n, a, b, aa, bb, ab) in sums.items():
+                    s = sums.setdefault(key, np.zeros(7))
+                    s += (1, z[i], z[j], z[i] * z[i], z[j] * z[j], z[i] * z[j], both)
+    grid, rate = _tail_table()
+    corr, games, pooled, tail, tail_pooled = {}, {}, {}, {}, {}
+    for key, (n, a, b, aa, bb, ab, both) in sums.items():
         if n < 30:
             continue
         cov = ab / n - (a / n) * (b / n)
         r = cov / np.sqrt(max(aa / n - (a / n) ** 2, 1e-9) * max(bb / n - (b / n) ** 2, 1e-9))
+        upper = float(np.interp(both / n, rate, grid))            # rate rises with the correlation
         if key.startswith("pos|"):
-            pooled[key[4:]] = round(float(r), 4)
+            pooled[key[4:]], tail_pooled[key[4:]] = round(float(r), 4), round(upper, 4)
         elif n >= min_games:
-            corr[key], games[key] = round(float(r), 4), int(n)
-    return Profile(edges, {k: np.asarray(v) for k, v in shapes.items()}, corr, games, pooled, source)
+            corr[key], games[key], tail[key] = round(float(r), 4), int(n), round(upper, 4)
+    return Profile(edges, {k: np.asarray(v) for k, v in shapes.items()}, corr, games, pooled, source, tail, tail_pooled)
 
 
 def _ranges(players: pd.DataFrame, profile: Profile, settings: dict):

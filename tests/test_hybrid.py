@@ -51,7 +51,27 @@ def test_fit_recovers_the_links_built_in(profile):
     assert profile.corr["same:QB-WR1"] == pytest.approx(0.5, abs=0.06)
     assert profile.corr["opp:DST-QB"] == pytest.approx(-0.4, abs=0.06)
     assert abs(profile.corr["same:WR1-WR2"]) < 0.07
-    assert profile.correlation(True, "WR1", "QB") == profile.corr["same:QB-WR1"]   # order does not matter
+    # These games move together the same way in their tails as overall, so both measures agree.
+    assert profile.tail["same:QB-WR1"] == pytest.approx(0.5, abs=0.1)
+    assert profile.tail["opp:DST-QB"] == pytest.approx(-0.4, abs=0.12)
+    assert profile.links == "tail"
+    assert profile.correlation(True, "WR1", "QB") == profile.tail["same:QB-WR1"]   # order does not matter
+    profile.links = "all"
+    assert profile.correlation(True, "WR1", "QB") == profile.corr["same:QB-WR1"]
+    profile.links = "tail"
+
+
+def test_upper_tail_links_catch_joint_booms():
+    """Pairs that boom together more often than their overall link suggests (here: the
+    receiver's big games come with the quarterback's) get a stronger upper-tail link."""
+    games = synthetic_games(1500, seed=2)
+    qb = games["position"] == "QB"
+    wr1 = (games["position"] == "WR") & (games.groupby(["game", "team", "position"])["mean"].rank(ascending=False) == 1)
+    q = games.loc[qb, ["game", "team", "actual", "ceiling"]].set_index(["game", "team"])
+    boom = (q["actual"] > q["ceiling"]).reindex(pd.MultiIndex.from_frame(games.loc[wr1, ["game", "team"]])).to_numpy()
+    games.loc[wr1[wr1].index[boom], "actual"] *= 1.8        # when the quarterback booms, so does his top receiver
+    fitted = fit_profile(games, min_games=300)
+    assert fitted.tail["same:QB-WR1"] > fitted.corr["same:QB-WR1"] + 0.05
 
 
 def test_ranges_keep_projection_floor_and_ceiling_with_real_tails(profile):
@@ -78,8 +98,8 @@ def test_simulated_games_carry_the_fitted_links(profile):
     qb = np.flatnonzero((slate["team"] == "H") & (r == "QB"))[0]
     wr1 = np.flatnonzero((slate["team"] == "H") & (r == "WR1"))[0]
     opp_dst = np.flatnonzero((slate["team"] == "A") & (r == "DST"))[0]
-    assert np.corrcoef(z[qb], z[wr1])[0, 1] == pytest.approx(profile.corr["same:QB-WR1"], abs=0.03)
-    assert np.corrcoef(z[qb], z[opp_dst])[0, 1] == pytest.approx(profile.corr["opp:DST-QB"], abs=0.03)
+    assert np.corrcoef(z[qb], z[wr1])[0, 1] == pytest.approx(profile.correlation(True, "QB", "WR1"), abs=0.03)
+    assert np.corrcoef(z[qb], z[opp_dst])[0, 1] == pytest.approx(profile.correlation(False, "QB", "DST"), abs=0.03)
 
 
 def test_profile_round_trips(tmp_path, profile):
@@ -87,4 +107,5 @@ def test_profile_round_trips(tmp_path, profile):
     profile.save(str(path))
     back = Profile.load(str(path))
     assert back.corr == profile.corr and back.edges == {k: list(v) for k, v in profile.edges.items()}
+    assert back.tail == profile.tail and back.links == "tail"
     assert np.allclose(back.shape("WR", 1), profile.shape("WR", 1), atol=1e-4)
