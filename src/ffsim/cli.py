@@ -640,6 +640,27 @@ def cmd_week(args) -> None:
     print(f"\nSummary saved to {os.path.join(args.out_dir, 'summary.txt')}; full output in {log_path}")
 
 
+def cmd_walkforward(args) -> None:
+    from . import walkforward
+
+    if not args.report_only:
+        walkforward.run(list(range(args.seasons[0], args.seasons[-1] + 1)), (args.weeks[0], args.weeks[-1]), args.out,
+                        load_settings(args.config), args.sims, args.nflverse, args.data, tuple(args.engines), args.seed)
+    tables = walkforward.report([args.out] + (args.also or []))
+    titles = {
+        "overall": "Each player's actual score against his simulated range (ideal: 10% below the 10th percentile, "
+                   "50% below the median, 10% above the 90th, 1% above the 99th; lower crps is better)",
+        "by_position": "The same, by position",
+        "pairs": "How pairs of players move together: simulated correlation against the real one across games "
+                 "(on a normal scale; a leading o = the opponent)",
+        "stacks": "Stacks: the combined score against its simulated range",
+    }
+    with pd.option_context("display.width", 250, "display.max_columns", None):
+        for name, table in tables.items():
+            print(f"\n{titles[name]}:\n")
+            print(table.round(3).to_string())
+
+
 def cmd_diff(args) -> None:
     moved = diff_projections(load_projections(args.old), load_projections(args.new), args.min_change)
     if moved.empty:
@@ -755,6 +776,21 @@ def main(argv=None) -> None:
     p.add_argument("--show", type=int, default=15)
     p.add_argument("--out", help="save the report table to this CSV")
     p.set_defaults(func=cmd_contest_report)
+
+    p = sub.add_parser("walkforward", help="test the simulators on past NFL weeks rebuilt from earlier games, "
+                                          "against what actually happened")
+    p.add_argument("--seasons", type=int, nargs="+", default=[2023, 2025], help="first and last season to test")
+    p.add_argument("--weeks", type=int, nargs="+", default=[1, 18], help="first and last week of each season")
+    p.add_argument("--sims", type=int, default=3000)
+    p.add_argument("--engines", nargs="+", default=["default", "pbp"], choices=["default", "pbp"])
+    p.add_argument("--out", default="out/walkforward")
+    p.add_argument("--also", nargs="*", help="other output folders to include in the report")
+    p.add_argument("--report-only", action="store_true", help="summarise what is already in --out")
+    p.add_argument("--nflverse", default="data/raw/nflverse")
+    p.add_argument("--data", default="data/raw/pbp", help="play-by-play folder")
+    p.add_argument("--config")
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(func=cmd_walkforward)
 
     p = sub.add_parser("diff", help="show whose projection changed between two files")
     p.add_argument("old")

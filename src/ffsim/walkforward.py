@@ -1,0 +1,177 @@
+"""Walk-forward test of the simulators on past NFL weeks.
+
+Each past week is rebuilt as a slate from earlier games only (history.py), simulated by
+each simulator, and compared with what happened. Three things are measured:
+
+- each player's outcome against his simulated range (how wide, how heavy the tails);
+- how pairs of players move together (quarterback and receivers, opponents, defences),
+  against how they really moved across hundreds of games;
+- stacks (a quarterback and his receivers, with or without a bring-back), whose tails are
+  what tournaments pay for.
+
+Results are written per week, so a long run can be stopped and resumed, and summarised
+with report().
+"""
+from __future__ import annotations
+
+import os
+import time
+
+import numpy as np
+import pandas as pd
+from scipy.special import ndtri
+
+from .history import History
+from .simulate import simulate_slate
+
+ENGINES = ("default", "pbp")
+# Pairs of roles in one game; a leading "o" means the opposing team.
+PAIRS = [("QB", "WR1"), ("QB", "WR2"), ("QB", "TE1"), ("QB", "RB1"), ("WR1", "WR2"), ("WR1", "TE1"),
+         ("RB1", "WR1"), ("RB1", "RB2"), ("QB", "DST"), ("RB1", "DST"),
+         ("QB", "oQB"), ("QB", "oWR1"), ("WR1", "oWR1"), ("RB1", "oRB1"), ("QB", "oDST"), ("RB1", "oDST"), ("WR1", "oDST")]
+STACKS = [("QB", "WR1", "WR2"), ("QB", "WR1", "TE1"), ("QB", "WR1", "oWR1"), ("QB", "WR1", "WR2", "oWR1")]
+LEVELS = (0.10, 0.50, 0.90, 0.99)
+
+
+def roles(slate: pd.DataFrame) -> pd.Series:
+    """QB, RB1, RB2, WR1..., TE1, DST: each player's rank by projection within his team and position."""
+    rank = slate.groupby(["team", "position"])["mean"].rank(ascending=False, method="first").astype(int)
+    return np.where(slate["position"].isin(["QB", "DST"]), slate["position"], slate["position"] + rank.astype(str))
+
+
+def crps(samples: np.ndarray, actual: np.ndarray) -> np.ndarray:
+    """Continuous ranked probability score of each row's samples against its actual value
+    (lower is better; in points, like an average miss that also rewards a sharp range)."""
+    x = np.sort(samples, axis=1)
+    n = x.shape[1]
+    weights = (2 * np.arange(1, n + 1) - n - 1) / (n * n)
+    return np.abs(x - actual[:, None]).mean(axis=1) - (x * weights).sum(axis=1)
+
+
+def pit(samples: np.ndarray, actual: np.ndarray) -> np.ndarray:
+    """Where each actual value falls in its simulated range, 0 to 1 (ties count half)."""
+    below = (samples < actual[:, None]).mean(axis=1)
+    equal = (samples == actual[:, None]).mean(axis=1)
+    return below + 0.5 * equal
+
+
+def normal_scores(samples: np.ndarray) -> np.ndarray:
+    """Each row's samples replaced by their rank on a standard normal scale."""
+    n = samples.shape[1]
+    ranks = samples.argsort(axis=1).argsort(axis=1)
+    return ndtri((ranks + 0.5) / n)
+
+
+def score_week(slate: pd.DataFrame, actual: pd.Series, scores: np.ndarray, engine: str, season: int, week: int):
+    """Rows of results for one simulated week: players, pairs and stacks."""
+    role = roles(slate)
+    played = actual.notna().to_numpy()
+    y = actual.fillna(0).to_numpy(float)
+    n = scores.shape[1]
+    base = {"engine": engine, "season": season, "week": week}
+    p = pit(scores, y)
+    players = slate[["gsis_id", "name", "position", "team", "mean"]].assign(
+        role=role, actual=y, crps=crps(scores, y), pit=p, **base)[played]
+
+    z = normal_scores(scores)
+    z_actual = ndtri(np.clip(p, 0.5 / n, 1 - 0.5 / n))
+    index = {(t, r): i for i, (t, r) in enumerate(zip(slate["team"], role))}
+    pairs, stacks = [], []
+    for game, part in slate.groupby("game", sort=False):
+        teams = list(part["team"].unique())
+        if len(teams) != 2:
+            continue
+        for team, opp in ((teams[0], teams[1]), (teams[1], teams[0])):
+            find = lambda r: index.get((opp, r[1:])) if r.startswith("o") else index.get((team, r))
+            for a, b in PAIRS:
+                i, j = find(a), find(b)
+                if i is None or j is None or not (played[i] and played[j]):
+                    continue
+                pairs.append({**base, "game": game, "team": team, "pair": f"{a}-{b}",
+                              "sim_corr": float((z[i] * z[j]).mean()), "z_a": z_actual[i], "z_b": z_actual[j]})
+            for stack in STACKS:
+                rows = [find(r) for r in stack]
+                if any(r is None or not played[r] for r in rows):
+                    continue
+                total = scores[rows].sum(axis=0)[None, :]
+                value = np.array([y[rows].sum()])
+                stacks.append({**base, "game": game, "team": team, "stack": "+".join(stack), "actual": float(value[0]),
+                               "crps": float(crps(total, value)[0]), "pit": float(pit(total, value)[0])})
+    return players, pd.DataFrame(pairs), pd.DataFrame(stacks)
+
+
+def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict, n_sims: int = 3000,
+        nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=ENGINES, seed: int = 1,
+        log=print) -> None:
+    """Simulate every week in the range with each engine and write results to out_dir.
+    Weeks already in out_dir are skipped. Each test season's simulators see only data from
+    before the week being simulated."""
+    from .pbp.data import load_pbp
+    from .pbp.models import fit_game_model
+    from .pbp.slate import simulate_slate_pbp
+
+    os.makedirs(out_dir, exist_ok=True)
+    done_path = os.path.join(out_dir, "weeks_done.csv")
+    done = set(map(tuple, pd.read_csv(done_path)[["season", "week"]].to_numpy())) if os.path.exists(done_path) else set()
+    first = min(seasons) - 1 - 8          # the play-by-play model learns from up to eight earlier seasons
+    plays = load_pbp(pbp_dir, list(range(first, max(seasons) + 1)))
+    available = sorted(plays["season"].unique())
+    history = History(nflverse_dir, plays, [s for s in available if s >= min(seasons) - 4])
+    for season in seasons:
+        calib = history.calibration(season)
+        log(f"{season}: projections follow the implied total with elasticity {calib['elasticity']:.1f}, "
+            f"level {calib['level']:.2f}.")
+        model = None
+        for week in range(weeks[0], weeks[1] + 1):
+            if (season, week) in done:
+                continue
+            started = time.time()
+            slate, actual = history.slate(season, week, calib)
+            if slate.empty:
+                continue
+            results = {}
+            if "default" in engines:
+                scores, _ = simulate_slate(slate, settings, n_sims, seed=seed + week)
+                results["default"] = scores
+            if "pbp" in engines:
+                if model is None:
+                    model = fit_game_model(plays[plays["season"] < season])
+                before = plays[(plays["season"] < season) | ((plays["season"] == season) & (plays["week"] < week))]
+                scores, _ = simulate_slate_pbp(slate, before, settings, n_sims, seed=seed + week, model=model)
+                results["pbp"] = scores
+            for engine, scores in results.items():
+                for name, frame in zip(("players", "pairs", "stacks"), score_week(slate, actual, scores, engine, season, week)):
+                    path = os.path.join(out_dir, f"{name}.csv")
+                    frame.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
+            pd.DataFrame([{"season": season, "week": week}]).to_csv(done_path, mode="a", header=not os.path.exists(done_path), index=False)
+            log(f"{season} week {week}: {len(slate)} players, {int(actual.notna().sum())} played, "
+                f"{time.time() - started:.0f}s")
+
+
+def report(out_dirs) -> dict:
+    """Summaries of a walk-forward run (one or more output folders), one table per question."""
+    out_dirs = [out_dirs] if isinstance(out_dirs, str) else list(out_dirs)
+    read = lambda name: pd.concat([pd.read_csv(os.path.join(d, f"{name}.csv")) for d in out_dirs
+                                   if os.path.exists(os.path.join(d, f"{name}.csv"))], ignore_index=True)
+    players, pairs, stacks = read("players"), read("pairs"), read("stacks")
+
+    def coverage(frame: pd.DataFrame) -> pd.Series:
+        q = frame["pit"]
+        return pd.Series({"n": len(frame), "crps": frame["crps"].mean(),
+                          "below 10th %": 100 * (q < 0.10).mean(), "below median %": 100 * (q < 0.50).mean(),
+                          "above 90th %": 100 * (q > 0.90).mean(), "above 99th %": 100 * (q > 0.99).mean()})
+
+    by_position = players.groupby(["position", "engine"]).apply(coverage).unstack("engine")
+    overall = players.groupby("engine").apply(coverage)
+
+    def together(frame: pd.DataFrame) -> pd.Series:
+        n = len(frame)
+        actual = float(np.corrcoef(frame["z_a"], frame["z_b"])[0, 1]) if n > 2 else np.nan
+        return pd.Series({"games": n, "simulated": frame["sim_corr"].mean(), "actual": actual,
+                          "actual ± (2 se)": 2 * (1 - actual ** 2) / np.sqrt(max(n - 3, 1))})
+
+    order = {f"{a}-{b}": i for i, (a, b) in enumerate(PAIRS)}
+    corr = pairs.groupby(["pair", "engine"]).apply(together).unstack("engine")
+    corr = corr.iloc[np.argsort([order.get(p, 99) for p in corr.index])]
+    stack = stacks.groupby(["stack", "engine"]).apply(coverage).unstack("engine")
+    return {"overall": overall, "by_position": by_position, "pairs": corr, "stacks": stack}

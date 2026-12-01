@@ -24,15 +24,16 @@ def team_pass_lean(plays: pd.DataFrame, model: M.GameModel, season: int | None =
 
 
 def simulate_slate_pbp(players: pd.DataFrame, plays: pd.DataFrame, settings: dict, n_sims: int,
-                       seed: int | None = None, log=lambda message: None):
+                       seed: int | None = None, log=lambda message: None, model: M.GameModel | None = None):
     """Play every game on the slate n_sims times.
 
     Returns (scores, report). scores has shape (players, n_sims), in the order of
     `players`. Each player's simulated results are scaled so their average equals his
     projection; the spread and how players move together come from the simulated games.
-    report compares the simulator's own numbers with the projections."""
+    report compares the simulator's own numbers with the projections. `model` is a game
+    model already fitted (by default one is fitted to `plays`)."""
     rng = np.random.default_rng(seed)
-    model = M.fit_game_model(plays)
+    model = M.fit_game_model(plays) if model is None else model
     usage = usage_history(plays)
     lean = team_pass_lean(plays, model)
     scores = np.zeros((len(players), n_sims), dtype=np.float32)
