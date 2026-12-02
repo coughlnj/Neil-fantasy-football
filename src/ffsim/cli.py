@@ -600,7 +600,7 @@ def cmd_week(args) -> None:
             print(moved.round(2).to_string(index=False) if len(moved) else f"No projection moved by {args.min_change} points or more.")
             note(f"{len(moved)} players' projections moved by {args.min_change:g}+ points since the previous file.")
 
-        engines = {"both": ["classic", "pbp"], "all": ["classic", "pbp", "hybrid"]}.get(args.engine, [args.engine])
+        engines = {"both": ["classic", "hybrid"], "all": ["classic", "hybrid", "pbp"]}.get(args.engine, [args.engine])
         if "pbp" in engines and not os.path.isdir(args.pbp_data):
             engines.remove("pbp")
             note(f"Skipping the play-by-play simulator: no data in {args.pbp_data} (run scripts/fetch_pbp.py).")
@@ -837,7 +837,7 @@ def main(argv=None) -> None:
     p.add_argument("--seasons", type=int, nargs="+", default=[2023, 2025], help="first and last season to test")
     p.add_argument("--weeks", type=int, nargs="+", default=[1, 18], help="first and last week of each season")
     p.add_argument("--sims", type=int, default=3000)
-    p.add_argument("--engines", nargs="+", default=["default", "pbp"], choices=["default", "pbp", "hybrid"])
+    p.add_argument("--engines", nargs="+", default=["default", "hybrid"], choices=["default", "pbp", "hybrid"])
     p.add_argument("--out", default="out/walkforward")
     p.add_argument("--also", nargs="*", help="other output folders to include in the report")
     p.add_argument("--report-only", action="store_true", help="summarise what is already in --out")
@@ -859,7 +859,7 @@ def main(argv=None) -> None:
     p.add_argument("--entries", help="DraftKings entries export for the slate (salaries, player IDs, upload file)")
     p.add_argument("--my-lineups", action="append", help="a lineup file of yours to grade; repeatable")
     p.add_argument("--engine", choices=["both", "classic", "pbp", "hybrid", "all"], default="both",
-                   help="both: default and play-by-play; all: those and the hybrid")
+                   help="both (the usual run): the default and hybrid simulators; all: those and the play-by-play one")
     p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile for the hybrid simulator")
     p.add_argument("--ownership", default="Large Field", help="ownership column to use when the file has it")
     p.add_argument("--exposure", action="append", metavar="NAME=SHARE", help="exposure limit for one player; repeatable")

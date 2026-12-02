@@ -118,7 +118,7 @@ def past_slates(history: History, seasons: list[int], log=lambda m: None) -> pd.
 
 
 def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict, n_sims: int = 3000,
-        nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=("default", "pbp"), seed: int = 1,
+        nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=("default", "hybrid"), seed: int = 1,
         log=print) -> None:
     """Simulate every week in the range with each engine and write results to out_dir.
     Weeks already in out_dir are skipped. Each test season's simulators see only data from
