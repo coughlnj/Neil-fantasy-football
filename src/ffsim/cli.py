@@ -23,6 +23,7 @@ from .simulate import fit_report, load_simulation, save_simulation, simulate_sla
 
 
 HYBRID_PROFILE = "data/fitted/hybrid_profile.json"
+FIELD_CACHE = "out/.field_cache"     # opponent fields kept between commands on the same slate
 
 
 def cmd_simulate(args) -> None:
@@ -125,7 +126,7 @@ def cmd_lineups(args) -> None:
         args.seed, log=print,
     )
     candidates = candidates[~np.isin(candidates, excluded).any(axis=1)]
-    graders = sample_field_scenarios(players, settings, field_size, args.seed, log=print)
+    graders = sample_field_scenarios(players, settings, field_size, args.seed, log=print, cache_dir=FIELD_CACHE)
     print(f"Grading {len(candidates):,} lineups over {grade.shape[1]:,} simulated slates"
           + (f", shared between {len(graders)} versions of the field's ownership..." if len(graders) > 1 else "..."))
     calib = calibration_lineups(players, settings, graders, args.seed)
@@ -286,7 +287,7 @@ def cmd_grade(args) -> None:
     field, realised = sample_field(players, settings, field_size, args.seed)
     print(f"Grading {len(lineups):,} lineups against {field_size:,} opponent lineups over "
           f"{scores.shape[1]:,} simulated slates...")
-    graders = sample_field_scenarios(players, settings, field_size, args.seed)
+    graders = sample_field_scenarios(players, settings, field_size, args.seed, cache_dir=FIELD_CACHE)
     if len(graders) > 1:
         print(f"The slates are shared between {len(graders)} versions of the field's ownership.")
     calib = calibration_lineups(players, settings, graders, args.seed)
@@ -664,6 +665,74 @@ def cmd_week(args) -> None:
     print(f"\nSummary saved to {os.path.join(args.out_dir, 'summary.txt')}; full output in {log_path}")
 
 
+def cmd_ask(args) -> None:
+    from . import ask
+
+    settings = load_settings(args.config)
+    players, scores = load_simulation(args.simulation)
+    contest = load_contest(args.contest)
+    common = {"with": args.with_ or [], "without": args.without or []}
+    if args.qb:
+        common["qb"] = args.qb
+    try:
+        specs = [ask.parse(t) for t in args.try_]
+    except ValueError as error:
+        raise SystemExit(str(error))
+    rng = np.random.default_rng(args.seed)
+    labels, built = [], []
+    print(f"Building up to {args.lineups} lineups per construction, each the best projected of {args.quality:g} "
+          "draws around projected ownership...")
+    for spec in specs:
+        merged = {**common, **spec, "with": common["with"] + spec.get("with", []),
+                  "without": common["without"] + spec.get("without", [])}
+        try:
+            lineups = ask.build(players, settings, spec, args.lineups, args.quality, rng, common)
+        except ValueError as error:
+            raise SystemExit(str(error))
+        label = ask.describe(merged)
+        print(f"  {label}: {len(lineups)} lineups")
+        if len(lineups):
+            labels += [label] * len(lineups)
+            built.append(lineups)
+    if not built:
+        raise SystemExit("No lineups fit any of the constructions.")
+    lineups = np.vstack(built)
+    sims = scores[:, : args.sims] if args.sims else scores
+    field_size = min(args.field or contest.entries - 1, contest.entries - 1)
+    print(f"{contest.name}: grading {len(lineups):,} lineups against {field_size:,} opponent lineups over "
+          f"{sims.shape[1]:,} simulated slates (building the fields takes several minutes the first time "
+          "for a slate; later questions reuse them)...")
+    graders = sample_field_scenarios(players, settings, field_size, args.seed, log=print, cache_dir=FIELD_CACHE)
+    realised = np.bincount(graders[0].ravel(), minlength=len(players)) / len(graders[0])
+    calib = calibration_lineups(players, settings, graders, args.seed)
+    graded = evaluate(lineups if calib is None else np.vstack([lineups, calib]), graders, sims, contest)
+    factor = calibration_factor(None if calib is None else graded.iloc[len(lineups):], contest)
+    results = calibrate(graded.iloc[: len(lineups)].reset_index(drop=True), factor)
+    table = pd.concat([describe_lineups(lineups, players, realised), results.round(3)], axis=1)
+    table.insert(0, "construction", labels)
+    summary = ask.compare(table)
+    with pd.option_context("display.width", 250, "display.max_columns", None):
+        print("\nEach construction's lineups on average (ROI ± two standard errors of the average):\n")
+        shown = summary.assign(roi=[f"{r:+.1f}% ± {e:.1f}" for r, e in zip(summary["roi_pct"], summary["roi_2se"])])
+        print(shown[["lineups", "roi", "top1_pct", "top01_pct", "cash_pct", "projection", "ownership", "salary",
+                     "best_roi_pct"]].round(2).to_string())
+        base = summary.index[0]
+        for other in summary.index[1:]:
+            diff = summary.loc[other, "roi_pct"] - summary.loc[base, "roi_pct"]
+            se2 = np.hypot(summary.loc[other, "roi_2se"], summary.loc[base, "roi_2se"])
+            verdict = ("clearly better" if diff > se2 else "clearly worse" if diff < -se2 else "too close to call")
+            print(f"\n{other} against {base}: {diff:+.1f} points of ROI (± {se2:.1f}), top-1% rate "
+                  f"{summary.loc[other, 'top1_pct'] - summary.loc[base, 'top1_pct']:+.2f} points: {verdict}.")
+        slots = [c for c in ("QB", "RB1", "RB2", "WR1", "WR2", "WR3", "TE", "FLEX", "DST") if c in table]
+        for label in summary.index:
+            best = table[table["construction"] == label].nlargest(args.show, "roi_pct")
+            print(f"\nBest {len(best)} of '{label}':")
+            print(best[slots + ["roi_pct", "top1_pct", "projection", "total_ownership_pct"]].to_string(index=False))
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    table.to_csv(args.out, index=False)
+    print(f"\nEvery lineup and its grade saved to {args.out}.")
+
+
 def cmd_fit_hybrid(args) -> None:
     from .history import History
     from .hybrid import fit_profile
@@ -824,6 +893,27 @@ def main(argv=None) -> None:
     p.add_argument("--show", type=int, default=15)
     p.add_argument("--out", help="save the report table to this CSV")
     p.set_defaults(func=cmd_contest_report)
+
+    p = sub.add_parser("ask", help="ask the simulator a construction question: build lineups for each way of "
+                                   "building (e.g. one or two pass catchers with a QB) and compare their ROI")
+    p.add_argument("simulation", help="simulation.npz from ffsim simulate or the weekly run")
+    p.add_argument("--try", dest="try_", action="append", required=True, metavar="CONSTRUCTION",
+                   help="a construction as key=value pairs: qb=NAME stack=N bringback=yes|no with=NAME,NAME "
+                        "without=NAME label=TEXT; repeat for each one to compare (the first is the baseline)")
+    p.add_argument("--qb", help="quarterback for every construction")
+    p.add_argument("--with", dest="with_", action="append", help="a player every lineup must have; repeatable")
+    p.add_argument("--without", action="append", help="a player no lineup may have; repeatable")
+    p.add_argument("--contest", default="contests/flea_flicker.json")
+    p.add_argument("--lineups", type=int, default=300, help="lineups per construction")
+    p.add_argument("--quality", type=float, default=40,
+                   help="each lineup is the best projected of this many draws (higher: closer to optimal)")
+    p.add_argument("--sims", type=int, default=10000, help="simulated slates to grade on (0: all)")
+    p.add_argument("--field", type=int, help="opponent lineups (default: the whole contest)")
+    p.add_argument("--show", type=int, default=3, help="best lineups to show per construction")
+    p.add_argument("--out", default="out/ask.csv")
+    p.add_argument("--config")
+    p.add_argument("--seed", type=int, default=1, help="same seed as the weekly run reuses its opponent fields")
+    p.set_defaults(func=cmd_ask)
 
     p = sub.add_parser("fit-hybrid", help="fit the hybrid simulator's profile (ranges and links) to past seasons")
     p.add_argument("--last-season", type=int, default=2026)

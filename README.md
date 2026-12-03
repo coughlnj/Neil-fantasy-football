@@ -170,6 +170,20 @@ A contest is a JSON file with `entry_fee`, `entries` and either an explicit `pay
 - `ffsim diff old.csv new.csv` lists players whose projection moved between two files.
 - `--config my.json` on `simulate` or `lineups` overrides any default in `src/ffsim/settings.py`, for example `{"floor_percentile": 0.15, "ceiling_percentile": 0.85}`.
 
+## Asking construction questions
+
+```
+ffsim ask out/week/hybrid/simulation.npz --qb "Joe Burrow" --try "stack=1" --try "stack=2" --try "stack=2 bringback=yes"
+ffsim ask out/week/classic/simulation.npz --try "qb=Mac Jones with=Mike Evans, George Kittle" --try "qb=Mac Jones with=Mike Evans, Christian McCaffrey"
+ffsim ask out/week/hybrid/simulation.npz --qb "Jared Goff" --try "stack=2" --try "stack=2 without=Jahmyr Gibbs"
+```
+
+For questions like "should I stack this quarterback with one receiver or two?" or "should my stacks bring one back?", each `--try` is a way of building, written as key=value pairs: `qb=`, `stack=` (exactly this many of the quarterback's own receivers and tight ends), `bringback=yes|no`, `with=` and `without=` (comma-separated players) and `label=`. `--qb`, `--with` and `--without` apply to every one. For each, 300 lineups (`--lineups`) are built the same way apart from that difference: drawn around projected ownership, each the highest-projected of 40 draws (`--quality`), inside the salary rules, and kept only if they meet the construction exactly. All of them are graded against the same simulated slates and the same opponent fields, and the table shows each construction's average ROI with two standard errors, top-1% and cash rates, projection, ownership and salary, how each compares with the first, and its best lineups. Every lineup is saved with its grade (`--out`).
+
+It uses the first 10,000 simulated slates (`--sims`), which is plenty for averages over hundreds of lineups. Building the opponent fields takes several minutes the first time for a slate; they are kept in `out/.field_cache/` and reused by later questions and runs on the same slate (the weekly run keeps its fields there too, so with the same `--seed`, default 1, questions after a weekly run start straight away).
+
+Compare constructions with each other rather than reading the ROI as a forecast, and ask the same question of both simulators: they can disagree, as on 6 December, when the hybrid valued the heavily owned Detroit-Atlanta game less because a big day there lifts most of the field too.
+
 ## Grading your own lineups
 
 ```

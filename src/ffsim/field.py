@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 
 import numpy as np
 import pandas as pd
@@ -399,9 +400,30 @@ def shaken_ownership(players: pd.DataFrame, settings: dict, rng: np.random.Gener
     return np.minimum(out, 100.0)
 
 
-def sample_field_scenarios(players: pd.DataFrame, settings: dict, n: int, seed: int | None = None, log=lambda m: None):
+def sample_field_scenarios(players: pd.DataFrame, settings: dict, n: int, seed: int | None = None, log=lambda m: None,
+                           cache_dir: str | None = None):
     """Opponent fields for grading: one per ownership scenario (a single field from the
-    projected ownership when scenarios are switched off)."""
+    projected ownership when scenarios are switched off). With a seed and `cache_dir`, the
+    fields are kept on disk, keyed by every input they depend on, and reused by later
+    commands on the same slate (building them takes several minutes)."""
+    path = None
+    if cache_dir and seed is not None:
+        path = os.path.join(cache_dir, f"fields_{_field_key(players, settings, n, seed)[:24]}.npz")
+        if os.path.exists(path):
+            with np.load(path) as stored:
+                fields = [stored[k] for k in sorted(stored.files, key=lambda f: int(f.split("_")[1]))]
+            log(f"Opponent fields reused from {path}.")
+            return fields
+    fields = _sample_field_scenarios(players, settings, n, seed, log)
+    if path:
+        os.makedirs(cache_dir, exist_ok=True)
+        small = np.int16 if len(players) < 32000 else np.int32
+        np.savez_compressed(path + ".part.npz", **{f"field_{k}": f.astype(small) for k, f in enumerate(fields)})
+        os.replace(path + ".part.npz", path)
+    return fields
+
+
+def _sample_field_scenarios(players: pd.DataFrame, settings: dict, n: int, seed: int | None, log):
     count = int(settings["field"].get("ownership_scenarios", 1) or 1)
     if count <= 1 or players["ownership"].isna().all():
         return [sample_field(players, settings, n, seed)[0]]
