@@ -61,12 +61,28 @@ class Profile:
     tail: dict = field(default_factory=dict)        # pair_key -> correlation in the upper tail
     tail_pooled: dict = field(default_factory=dict)
     links: str = "tail"                             # which to simulate with: "tail" or "all"
+    centers: dict = field(default_factory=dict)     # position -> typical projection of each band
 
     def band(self, position: str, mean: np.ndarray) -> np.ndarray:
         return np.searchsorted(self.edges[position], mean)
 
     def shape(self, position: str, band: int) -> np.ndarray:
         return np.asarray(self.shapes[f"{position}:{band}"])
+
+    def shapes_for(self, position: str, mean: np.ndarray) -> np.ndarray:
+        """Each player's shape: blended between the two bands whose typical projections
+        bracket his, so a player just below a band edge gets nearly the same shape as one
+        just above it (profiles without band centres use the band he falls in)."""
+        mean = np.asarray(mean, dtype=float)
+        if position not in self.centers:
+            return np.vstack([self.shape(position, int(b)) for b in self.band(position, mean)])
+        centers = np.asarray(self.centers[position], dtype=float)
+        table = np.vstack([self.shape(position, b) for b in range(len(centers))])
+        pos = np.interp(mean, centers, np.arange(len(centers)))
+        lo = np.floor(pos).astype(int).clip(0, len(centers) - 1)
+        hi = np.minimum(lo + 1, len(centers) - 1)
+        frac = (pos - lo)[:, None]
+        return table[lo] * (1 - frac) + table[hi] * frac
 
     def correlation(self, same_team: bool, a: str, b: str) -> float:
         own, pooled = (self.tail, self.tail_pooled) if self.links == "tail" and self.tail else (self.corr, self.pooled)
@@ -80,7 +96,8 @@ class Profile:
             json.dump({"z_grid": Z_GRID.tolist(), "edges": {k: list(v) for k, v in self.edges.items()},
                        "shapes": {k: [round(float(x), 5) for x in v] for k, v in self.shapes.items()},
                        "corr": self.corr, "games": self.games, "pooled": self.pooled, "source": self.source,
-                       "tail": self.tail, "tail_pooled": self.tail_pooled, "links": self.links}, fh, indent=1)
+                       "tail": self.tail, "tail_pooled": self.tail_pooled, "links": self.links,
+                       "centers": self.centers}, fh, indent=1)
 
     @classmethod
     def load(cls, path: str) -> "Profile":
@@ -89,7 +106,8 @@ class Profile:
         if not np.allclose(d["z_grid"], Z_GRID):
             raise ValueError(f"{path} was written on a different grid; refit it")
         return cls(d["edges"], d["shapes"], d["corr"], d["games"], d["pooled"], d.get("source", ""),
-                   d.get("tail", {}), d.get("tail_pooled", {}), d.get("links", "tail") if d.get("tail") else "all")
+                   d.get("tail", {}), d.get("tail_pooled", {}), d.get("links", "tail") if d.get("tail") else "all",
+                   d.get("centers", {}))
 
 
 def _width(floor: np.ndarray, ceiling: np.ndarray) -> np.ndarray:
@@ -113,7 +131,7 @@ def _tail_table():
     return grid, rate
 
 
-def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "") -> Profile:
+def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "", bands: int = 6) -> Profile:
     """Fit shapes and links from past player-games. `rows` needs game (one id per game),
     team, position, mean, floor, ceiling and actual; roles are worked out per game. A pair
     of roles needs `min_games` games for its own correlation, otherwise it uses the
@@ -128,13 +146,19 @@ def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "") -> P
     rows["role"] = pd.concat([pd.Series(roles(part), index=part.index) for _, part in rows.groupby("game", sort=False)])
     rows["v"] = (rows["actual"] - rows["floor"]) / _width(rows["floor"].to_numpy(), rows["ceiling"].to_numpy())
     levels = ndtr(Z_GRID)
-    edges, shapes = {}, {}
+    # Shapes by projection level: `bands` equal-sized bands per position, each with its typical
+    # projection, so a player's shape can be blended between the two nearest (shapes_for). With
+    # three broad bands, quarterbacks projected under 8 (backups whose history said little about
+    # them) set the tail for every quarterback under 14.9, giving a 14-point starter a 99th
+    # percentile 2.9 times his projection; QBs projected 13-15.5 really reach about 2.5 times.
+    edges, shapes, centers = {}, {}, {}
     rows["band"] = 0
     for pos, part in rows.groupby("position"):
-        cut = np.quantile(part["mean"], [1 / 3, 2 / 3]).tolist()
+        cut = np.quantile(part["mean"], np.arange(1, bands) / bands).tolist()
         edges[pos] = cut
         band = np.searchsorted(cut, part["mean"].to_numpy())
         rows.loc[part.index, "band"] = band
+        centers[pos] = [float(np.median(part["mean"].to_numpy()[band == b])) for b in range(len(cut) + 1)]
         for b in range(len(cut) + 1):
             shapes[f"{pos}:{b}"] = np.quantile(part["v"].to_numpy()[band == b], levels)
     # Each real outcome on the normal scale of its own position and band (ties share a rank).
@@ -167,7 +191,8 @@ def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "") -> P
             pooled[key[4:]], tail_pooled[key[4:]] = round(float(r), 4), round(upper, 4)
         elif n >= min_games:
             corr[key], games[key], tail[key] = round(float(r), 4), int(n), round(upper, 4)
-    return Profile(edges, {k: np.asarray(v) for k, v in shapes.items()}, corr, games, pooled, source, tail, tail_pooled)
+    return Profile(edges, {k: np.asarray(v) for k, v in shapes.items()}, corr, games, pooled, source, tail, tail_pooled,
+                   centers=centers)
 
 
 def _ranges(players: pd.DataFrame, profile: Profile, settings: dict):
@@ -184,8 +209,7 @@ def _ranges(players: pd.DataFrame, profile: Profile, settings: dict):
     shape = np.zeros((len(players), len(Z_GRID)))
     for p in np.unique(pos):
         on = pos == p
-        band = profile.band(p, mean[on])
-        shape[on] = np.vstack([profile.shape(p, int(b)) for b in band])
+        shape[on] = profile.shapes_for(p, mean[on])
     lb = players["position"].map(settings["lower_bound"]).to_numpy(float)
     return mean, floor, _width(floor, ceil), shape, lb
 

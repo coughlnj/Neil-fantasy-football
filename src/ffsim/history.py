@@ -226,10 +226,11 @@ class History:
             floor[i], ceiling[i] = mean * lo, mean * hi
         p = p.assign(floor=floor, ceiling=ceiling)
         intercept, slope, lo, hi = calib["dst"]
-        dst = sched.assign(position="DST", name=sched["team"] + " DST", gsis_id=sched["team"] + "_DST",
+        p = p.assign(history_games=p["n_state"].astype(int))
+        dst = sched.assign(position="DST", name=sched["team"] + " DST", gsis_id=sched["team"] + "_DST", history_games=99,
                            mean=intercept + slope * sched["opp_implied"])
         dst = dst.assign(floor=dst["mean"] + lo, ceiling=dst["mean"] + hi)
-        cols = ["name", "position", "team", "opponent", "mean", "floor", "ceiling", "gsis_id"]
+        cols = ["name", "position", "team", "opponent", "mean", "floor", "ceiling", "gsis_id", "history_games"]
         slate = pd.concat([p.rename(columns={"full_name": "name"})[cols], dst[cols]], ignore_index=True)
         for col in ("team", "opponent"):
             slate[col] = slate[col].replace(DK_CODES)

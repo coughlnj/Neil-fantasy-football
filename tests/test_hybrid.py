@@ -109,3 +109,17 @@ def test_profile_round_trips(tmp_path, profile):
     assert back.corr == profile.corr and back.edges == {k: list(v) for k, v in profile.edges.items()}
     assert back.tail == profile.tail and back.links == "tail"
     assert np.allclose(back.shape("WR", 1), profile.shape("WR", 1), atol=1e-4)
+
+
+def test_shapes_blend_between_projection_levels(profile):
+    """A player's shape moves smoothly with his projection: at a band's typical projection
+    it is that band's shape, halfway between two it is their average, so there is no jump
+    at a band edge."""
+    centers = profile.centers["WR"]
+    assert len(centers) == 6 and all(a < b for a, b in zip(centers, centers[1:]))
+    at = profile.shapes_for("WR", np.array([centers[1], centers[2], (centers[1] + centers[2]) / 2]))
+    assert np.allclose(at[0], profile.shape("WR", 1)) and np.allclose(at[1], profile.shape("WR", 2))
+    assert np.allclose(at[2], (profile.shape("WR", 1) + profile.shape("WR", 2)) / 2)
+    edge = profile.edges["WR"][2]
+    near = profile.shapes_for("WR", np.array([edge - 0.01, edge + 0.01]))
+    assert np.abs(near[0] - near[1]).max() < 0.05
