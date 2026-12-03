@@ -118,6 +118,14 @@ class History:
         self.seasons = list(seasons)
         self.games = load_player_games(nflverse_dir, self.seasons)
         self.schedule = load_schedule(os.path.join(nflverse_dir, "games.csv"), self.seasons)
+        # A quarterback is projected from the games he started. Relief appearances (a quarter
+        # of mop-up, a half after an injury) gave backups tiny averages, and then scores like
+        # any starter's when they started, which made low projections look far more volatile
+        # than a projection made for a starter is.
+        starts = self.schedule[["season", "week", "team", "qb_id"]].rename(columns={"qb_id": "starter"})
+        g = self.games.merge(starts, on=["season", "week", "team"], how="left")
+        relief = (g["position"] == "QB") & g["starter"].notna() & (g["gsis_id"] != g["starter"])
+        self.games = g[~relief.to_numpy()].drop(columns="starter").reset_index(drop=True)
         self.defence = defence_games(plays, self.schedule)
         self.rosters = pd.concat([pd.read_csv(os.path.join(nflverse_dir, f"roster_weekly_{s}.csv"), low_memory=False,
                                               usecols=["season", "week", "team", "position", "status", "full_name", "gsis_id"])
