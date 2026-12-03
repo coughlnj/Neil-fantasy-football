@@ -168,15 +168,33 @@ def build(players: pd.DataFrame, settings: dict, spec: dict, n: int, quality: fl
 
 
 def compare(table: pd.DataFrame) -> pd.DataFrame:
-    """Each construction's averages, with two standard errors on the mean ROI."""
+    """Each construction's averages, with two standard errors on the averages. adj_roi_pct
+    (the steadier ROI the weekly run ranks by, leaning on finish rates) is about three
+    times as precise as the raw ROI, which a handful of simulated first places can swing."""
     def summary(g: pd.DataFrame) -> pd.Series:
-        n = len(g)
+        n = max(len(g), 2)
+        se2 = lambda c: 2 * g[c].std(ddof=1) / np.sqrt(n)
         return pd.Series({
-            "lineups": n, "roi_pct": g["roi_pct"].mean(), "roi_2se": 2 * g["roi_pct"].std(ddof=1) / np.sqrt(max(n, 2)),
-            "win_pct": g["win_pct"].mean(), "top01_pct": g["top01_pct"].mean(), "top1_pct": g["top1_pct"].mean(),
-            "cash_pct": g["cash_pct"].mean(), "projection": g["projection"].mean(),
+            "lineups": len(g), "adj_roi_pct": g["adj_roi_pct"].mean(), "adj_roi_2se": se2("adj_roi_pct"),
+            "roi_pct": g["roi_pct"].mean(), "roi_2se": se2("roi_pct"),
+            "top1_pct": g["top1_pct"].mean(), "top1_2se": se2("top1_pct"), "top01_pct": g["top01_pct"].mean(),
+            "win_pct": g["win_pct"].mean(), "cash_pct": g["cash_pct"].mean(), "projection": g["projection"].mean(),
             "ownership": g["total_ownership_pct"].mean(), "salary": g["salary"].mean(),
-            "best_roi_pct": g["roi_pct"].max(),
         })
     order = list(dict.fromkeys(table["construction"]))
     return table.groupby("construction", sort=False).apply(summary).loc[order]
+
+
+def verdict(summary: pd.DataFrame, base: str, other: str) -> str:
+    """How `other` compares with `base`: clear when both the adjusted ROI and the top-1%
+    rate differ by more than their combined two standard errors in the same direction."""
+    d_roi = summary.loc[other, "adj_roi_pct"] - summary.loc[base, "adj_roi_pct"]
+    e_roi = np.hypot(summary.loc[other, "adj_roi_2se"], summary.loc[base, "adj_roi_2se"])
+    d_top = summary.loc[other, "top1_pct"] - summary.loc[base, "top1_pct"]
+    e_top = np.hypot(summary.loc[other, "top1_2se"], summary.loc[base, "top1_2se"])
+    up, down = d_roi > e_roi and d_top > e_top, d_roi < -e_roi and d_top < -e_top
+    call = "clearly better" if up else "clearly worse" if down else (
+        "better on ROI, not on top-1% finishes" if d_roi > e_roi else "worse on ROI, not on top-1% finishes" if d_roi < -e_roi
+        else "too close to call")
+    return (f"{other} against {base}: adjusted ROI {d_roi:+.1f} points (± {e_roi:.1f}), top-1% rate {d_top:+.2f} "
+            f"points (± {e_top:.2f}): {call}.")

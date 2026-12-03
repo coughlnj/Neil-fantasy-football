@@ -709,25 +709,26 @@ def cmd_ask(args) -> None:
     factor = calibration_factor(None if calib is None else graded.iloc[len(lineups):], contest)
     results = calibrate(graded.iloc[: len(lineups)].reset_index(drop=True), factor)
     table = pd.concat([describe_lineups(lineups, players, realised), results.round(3)], axis=1)
+    table["adj_roi_pct"] = adjust_roi(results, table[["projection", "total_ownership_pct"]]).round(2)
     table.insert(0, "construction", labels)
     summary = ask.compare(table)
+    pm = lambda m, e, unit="%": [f"{a:+.1f}{unit} ± {b:.1f}" if unit == "%" else f"{a:.2f}% ± {b:.2f}" for a, b in zip(m, e)]
     with pd.option_context("display.width", 250, "display.max_columns", None):
-        print("\nEach construction's lineups on average (ROI ± two standard errors of the average):\n")
-        shown = summary.assign(roi=[f"{r:+.1f}% ± {e:.1f}" for r, e in zip(summary["roi_pct"], summary["roi_2se"])])
-        print(shown[["lineups", "roi", "top1_pct", "top01_pct", "cash_pct", "projection", "ownership", "salary",
-                     "best_roi_pct"]].round(2).to_string())
-        base = summary.index[0]
+        print("\nEach construction's lineups on average (± two standard errors of the average). Adjusted ROI is the "
+              "steadier figure the weekly run ranks by; raw ROI swings on a few simulated first places:\n")
+        shown = summary.assign(**{"adjusted ROI": pm(summary["adj_roi_pct"], summary["adj_roi_2se"]),
+                                  "top 1%": pm(summary["top1_pct"], summary["top1_2se"], "rate"),
+                                  "raw ROI": pm(summary["roi_pct"], summary["roi_2se"])})
+        print(shown[["lineups", "adjusted ROI", "top 1%", "raw ROI", "top01_pct", "cash_pct", "projection", "ownership",
+                     "salary"]].round(1).to_string())
+        print()
         for other in summary.index[1:]:
-            diff = summary.loc[other, "roi_pct"] - summary.loc[base, "roi_pct"]
-            se2 = np.hypot(summary.loc[other, "roi_2se"], summary.loc[base, "roi_2se"])
-            verdict = ("clearly better" if diff > se2 else "clearly worse" if diff < -se2 else "too close to call")
-            print(f"\n{other} against {base}: {diff:+.1f} points of ROI (± {se2:.1f}), top-1% rate "
-                  f"{summary.loc[other, 'top1_pct'] - summary.loc[base, 'top1_pct']:+.2f} points: {verdict}.")
+            print(ask.verdict(summary, summary.index[0], other))
         slots = [c for c in ("QB", "RB1", "RB2", "WR1", "WR2", "WR3", "TE", "FLEX", "DST") if c in table]
         for label in summary.index:
-            best = table[table["construction"] == label].nlargest(args.show, "roi_pct")
+            best = table[table["construction"] == label].nlargest(args.show, "adj_roi_pct")
             print(f"\nBest {len(best)} of '{label}':")
-            print(best[slots + ["roi_pct", "top1_pct", "projection", "total_ownership_pct"]].to_string(index=False))
+            print(best[slots + ["adj_roi_pct", "top1_pct", "projection", "total_ownership_pct"]].to_string(index=False))
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     table.to_csv(args.out, index=False)
     print(f"\nEvery lineup and its grade saved to {args.out}.")

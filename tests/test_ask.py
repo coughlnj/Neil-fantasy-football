@@ -61,12 +61,17 @@ def test_each_construction_is_built_exactly(players, settings):
 
 def test_comparison_table():
     table = pd.DataFrame({"construction": ["a"] * 4 + ["b"] * 4, "roi_pct": [10, 20, 30, 40, -5, 0, 5, 10],
-                          "win_pct": 0.0, "top01_pct": 0.1, "top1_pct": [1, 1, 2, 2, 1, 1, 1, 1], "cash_pct": 20.0,
+                          "adj_roi_pct": [20, 21, 22, 23, 1, 2, 3, 4],
+                          "win_pct": 0.0, "top01_pct": 0.1, "top1_pct": [1.4, 1.5, 1.5, 1.6, 1.0, 1.0, 1.1, 1.1], "cash_pct": 20.0,
                           "projection": 130.0, "total_ownership_pct": 120.0, "salary": 49900})
     out = ask.compare(table)
     assert list(out.index) == ["a", "b"]
-    assert out.loc["a", "roi_pct"] == 25 and out.loc["b", "roi_pct"] == 2.5
+    assert out.loc["a", "roi_pct"] == 25 and out.loc["b", "adj_roi_pct"] == 2.5
     assert out.loc["a", "roi_2se"] == pytest.approx(2 * np.std([10, 20, 30, 40], ddof=1) / 2)
+    assert "clearly worse" in ask.verdict(out, "a", "b") and "clearly better" in ask.verdict(out, "b", "a")
+    close = out.copy()
+    close.loc["b", "top1_pct"] = close.loc["a", "top1_pct"]
+    assert "not on top-1% finishes" in ask.verdict(close, "a", "b")
 
 
 def test_opponent_fields_are_kept_on_disk(players, settings, tmp_path):
