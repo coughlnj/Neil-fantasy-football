@@ -46,6 +46,11 @@ DEFAULTS: dict = {
     # Each quarterback's links to his own pass catchers scaled by how his points have moved
     # with theirs over his recent starts (qblinks.py), for the default and hybrid simulators.
     "qb_links": True,
+    # Each team's simulated total given the spread real teams' totals show for what they were
+    # expected to score (teamspread.py), for the default and hybrid simulators. Real totals vary
+    # by nearly the same amount for strong and weak offences; left alone, both simulators spread
+    # a team in proportion to its projection, giving strong offences' stacks too much upside.
+    "team_spread": True,
     # DraftKings classic rules.
     "site": {
         "salary_cap": 50000,

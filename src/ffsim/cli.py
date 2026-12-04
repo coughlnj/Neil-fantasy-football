@@ -26,6 +26,17 @@ HYBRID_PROFILE = "data/fitted/hybrid_profile.json"
 FIELD_CACHE = "out/.field_cache"     # opponent fields kept between commands on the same slate
 
 
+def with_team_spread(scores, players, settings):
+    """Each team's simulated total given the spread real teams show (teamspread.py)."""
+    if not settings.get("team_spread", True):
+        return scores
+    from . import teamspread
+
+    scores, factors = teamspread.apply(scores, players, teamspread.from_nflverse(log=print))
+    print(teamspread.describe(factors, players))
+    return scores
+
+
 def cmd_simulate(args) -> None:
     settings = load_settings(args.config)
     dk_players = read_dk_entries(args.dk)[1] if args.dk else None
@@ -55,7 +66,7 @@ def cmd_simulate(args) -> None:
         if not os.path.exists(args.profile):
             raise SystemExit(f"No hybrid profile at {args.profile}: run `ffsim fit-hybrid` first.")
         profile = Profile.load(args.profile)
-        scores = simulate_hybrid(players, profile, settings, args.sims, args.seed)
+        scores = with_team_spread(simulate_hybrid(players, profile, settings, args.sims, args.seed), players, settings)
         save_simulation(os.path.join(args.out, "simulation.npz"), players, scores)
         lo, hi = 100 * settings["floor_percentile"], 100 * settings["ceiling_percentile"]
         report = players[["name", "position", "team", "salary", "mean", "floor", "ceiling"]].assign(
@@ -68,6 +79,7 @@ def cmd_simulate(args) -> None:
         print(f"Saved to {args.out}/simulation.npz and {args.out}/simulation_report.csv")
         return
     scores, fit = simulate_slate(players, settings, args.sims, args.seed)
+    scores = with_team_spread(scores, players, settings)
     save_simulation(os.path.join(args.out, "simulation.npz"), players, scores)
     report = fit_report(players, fit, scores, settings)
     report.to_csv(os.path.join(args.out, "simulation_report.csv"), index=False)
@@ -766,7 +778,7 @@ def cmd_walkforward(args) -> None:
     if not args.report_only:
         walkforward.run(list(range(args.seasons[0], args.seasons[-1] + 1)), (args.weeks[0], args.weeks[-1]), args.out,
                         load_settings(args.config), args.sims, args.nflverse, args.data, tuple(args.engines), args.seed,
-                        qb_links=args.qb_links)
+                        qb_links=args.qb_links, team_spread=args.team_spread)
     tables = walkforward.report([args.out] + (args.also or []))
     titles = {
         "overall": "Each player's actual score against his simulated range (ideal: 10% below the 10th percentile, "
@@ -938,6 +950,8 @@ def main(argv=None) -> None:
     p.add_argument("--also", nargs="*", help="other output folders to include in the report")
     p.add_argument("--report-only", action="store_true", help="summarise what is already in --out")
     p.add_argument("--qb-links", action="store_true", help="give each quarterback his own link to his pass catchers")
+    p.add_argument("--team-spread", action="store_true",
+                   help="give each team's total the spread real teams show for what they were expected to score")
     p.add_argument("--nflverse", default="data/raw/nflverse")
     p.add_argument("--data", default="data/raw/pbp", help="play-by-play folder")
     p.add_argument("--config")

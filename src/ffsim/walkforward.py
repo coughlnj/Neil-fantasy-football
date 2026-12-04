@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from scipy.special import ndtri
 
+from . import teamspread
 from .history import History
 from .simulate import simulate_slate
 
@@ -124,11 +125,13 @@ def past_slates(history: History, seasons: list[int], log=lambda m: None) -> pd.
 
 def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict, n_sims: int = 3000,
         nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=("default", "hybrid"), seed: int = 1,
-        qb_links: bool = False, log=print) -> None:
+        qb_links: bool = False, team_spread: bool = False, log=print) -> None:
     """Simulate every week in the range with each engine and write results to out_dir.
     Weeks already in out_dir are skipped. Each test season's simulators see only data from
     before the week being simulated. With qb_links, each quarterback's links to his pass
-    catchers are his own (qblinks.py), measured from his starts before the week."""
+    catchers are his own (qblinks.py), measured from his starts before the week. With
+    team_spread, each team's total in the default and hybrid simulators gets the spread past
+    teams showed (teamspread.py), fitted on seasons before the one simulated."""
     from .pbp.data import load_pbp
     from .pbp.models import fit_game_model
     from .pbp.slate import simulate_slate_pbp
@@ -150,6 +153,7 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
         log(f"{season}: projections follow the implied total with elasticity {calib['elasticity']:.1f}, "
             f"level {calib['level']:.2f}.")
         model, profile = None, None
+        spread = teamspread.from_nflverse(nflverse_dir, before_season=season, log=log) if team_spread else None
         if training is not None:
             profile = fit_profile(training[training["season"] < season], source=f"seasons before {season}")
             log(f"{season}: hybrid profile fitted on {training[training['season'] < season]['game'].nunique()} earlier games.")
@@ -163,10 +167,10 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
             results = {}
             if "default" in engines:
                 scores, _ = simulate_slate(slate, settings, n_sims, seed=seed + week)
-                results["default"] = scores
+                results["default"] = teamspread.apply(scores, slate, spread)[0]
             if "hybrid" in engines:
                 from .hybrid import simulate_hybrid
-                results["hybrid"] = simulate_hybrid(slate, profile, settings, n_sims, seed=seed + week)
+                results["hybrid"] = teamspread.apply(simulate_hybrid(slate, profile, settings, n_sims, seed=seed + week), slate, spread)[0]
             if "pbp" in engines:
                 if model is None:
                     model = fit_game_model(plays[plays["season"] < season])
