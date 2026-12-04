@@ -31,7 +31,10 @@ PAIRS = [("QB", "WR1"), ("QB", "WR2"), ("QB", "TE1"), ("QB", "RB1"), ("WR1", "WR
          ("RB1", "WR1"), ("RB1", "RB2"), ("QB", "DST"), ("RB1", "DST"),
          ("QB", "oQB"), ("QB", "oWR1"), ("WR1", "oWR1"), ("RB1", "oRB1"), ("QB", "oDST"), ("RB1", "oDST"), ("WR1", "oDST")]
 STACKS = [("QB", "WR1"), ("QB", "WR1", "WR2"), ("QB", "WR1", "TE1"), ("QB", "WR1", "WR2", "TE1"), ("QB", "WR1", "WR2", "WR3"),
-          ("QB", "WR1", "oWR1"), ("QB", "WR1", "WR2", "oWR1")]
+          ("QB", "WR1", "oWR1"), ("QB", "WR1", "WR2", "oWR1"),
+          # with the quarterback's own lead back: the whole offence has to score
+          ("QB", "RB1"), ("QB", "RB1", "WR1"), ("QB", "RB1", "WR1", "WR2"), ("QB", "RB1", "WR1", "TE1"),
+          ("QB", "RB1", "WR1", "WR2", "TE1"), ("QB", "RB1", "WR1", "WR2", "WR3")]
 LEVELS = (0.10, 0.50, 0.90, 0.99)
 
 
