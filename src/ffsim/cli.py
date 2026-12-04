@@ -31,6 +31,10 @@ def cmd_simulate(args) -> None:
     dk_players = read_dk_entries(args.dk)[1] if args.dk else None
     players = load_projections(args.projections, dk_players, log=print, ownership_column=args.ownership)
     os.makedirs(args.out, exist_ok=True)
+    if args.engine != "pbp" and settings.get("qb_links", True):
+        from .qblinks import for_slate
+
+        players = for_slate(players, log=print)
     if args.engine == "pbp":
         from .pbp.data import load_pbp
         from .pbp.slate import simulate_slate_pbp
@@ -761,7 +765,8 @@ def cmd_walkforward(args) -> None:
 
     if not args.report_only:
         walkforward.run(list(range(args.seasons[0], args.seasons[-1] + 1)), (args.weeks[0], args.weeks[-1]), args.out,
-                        load_settings(args.config), args.sims, args.nflverse, args.data, tuple(args.engines), args.seed)
+                        load_settings(args.config), args.sims, args.nflverse, args.data, tuple(args.engines), args.seed,
+                        qb_links=args.qb_links)
     tables = walkforward.report([args.out] + (args.also or []))
     titles = {
         "overall": "Each player's actual score against his simulated range (ideal: 10% below the 10th percentile, "
@@ -932,6 +937,7 @@ def main(argv=None) -> None:
     p.add_argument("--out", default="out/walkforward")
     p.add_argument("--also", nargs="*", help="other output folders to include in the report")
     p.add_argument("--report-only", action="store_true", help="summarise what is already in --out")
+    p.add_argument("--qb-links", action="store_true", help="give each quarterback his own link to his pass catchers")
     p.add_argument("--nflverse", default="data/raw/nflverse")
     p.add_argument("--data", default="data/raw/pbp", help="play-by-play folder")
     p.add_argument("--config")

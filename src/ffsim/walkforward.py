@@ -75,7 +75,8 @@ def score_week(slate: pd.DataFrame, actual: pd.Series, scores: np.ndarray, engin
     n = scores.shape[1]
     base = {"engine": engine, "season": season, "week": week}
     p = pit(scores, y)
-    players = slate[["gsis_id", "name", "position", "team", "mean"]].assign(
+    extra = ["qb_link"] if "qb_link" in slate else []
+    players = slate[["gsis_id", "name", "position", "team", "mean", *extra]].assign(
         role=role, actual=y, crps=crps(scores, y), pit=p, **base)[played]
 
     z = normal_scores(scores)
@@ -123,10 +124,11 @@ def past_slates(history: History, seasons: list[int], log=lambda m: None) -> pd.
 
 def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict, n_sims: int = 3000,
         nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=("default", "hybrid"), seed: int = 1,
-        log=print) -> None:
+        qb_links: bool = False, log=print) -> None:
     """Simulate every week in the range with each engine and write results to out_dir.
     Weeks already in out_dir are skipped. Each test season's simulators see only data from
-    before the week being simulated."""
+    before the week being simulated. With qb_links, each quarterback's links to his pass
+    catchers are his own (qblinks.py), measured from his starts before the week."""
     from .pbp.data import load_pbp
     from .pbp.models import fit_game_model
     from .pbp.slate import simulate_slate_pbp
@@ -155,7 +157,7 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
             if (season, week) in done:
                 continue
             started = time.time()
-            slate, actual = history.slate(season, week, calib)
+            slate, actual = history.slate(season, week, calib, qb_links=qb_links)
             if slate.empty:
                 continue
             results = {}

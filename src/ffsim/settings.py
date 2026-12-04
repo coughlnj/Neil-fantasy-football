@@ -43,6 +43,9 @@ DEFAULTS: dict = {
         # typical QB's. Per-player values come from an optional rush_share column.
         "typical_qb_rush_share": 0.12,
     },
+    # Each quarterback's links to his own pass catchers scaled by how his points have moved
+    # with theirs over his recent starts (qblinks.py), for the default and hybrid simulators.
+    "qb_links": True,
     # DraftKings classic rules.
     "site": {
         "salary_cap": 50000,

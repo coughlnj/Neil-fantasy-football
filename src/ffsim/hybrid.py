@@ -263,7 +263,8 @@ def game_correlation(game: pd.DataFrame, profile: Profile) -> np.ndarray:
     for i in range(n):
         for j in range(i + 1, n):
             m[i, j] = m[j, i] = profile.correlation(team[i] == team[j], role[i], role[j])
-    return _nearest_valid(m)
+    from .qblinks import apply as qb_links
+    return _nearest_valid(qb_links(m, game))
 
 
 def simulate_hybrid(players: pd.DataFrame, profile: Profile, settings: dict, n_sims: int,

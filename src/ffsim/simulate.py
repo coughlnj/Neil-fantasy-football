@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from .distributions import fit_players, scores_from_normals
+from .qblinks import apply as qb_links
 
 
 def pair_correlation(pos_a: str, pos_b: str, table: dict) -> float:
@@ -32,7 +33,7 @@ def game_correlation(game: pd.DataFrame, corr: dict) -> np.ndarray:
                 if pos[qb] == "QB" and pos[other] in ("WR", "TE"):
                     value *= passing[qb]
             m[i, j] = m[j, i] = value
-    return _nearest_valid(m)
+    return _nearest_valid(qb_links(m, game))
 
 
 def _nearest_valid(m: np.ndarray) -> np.ndarray:

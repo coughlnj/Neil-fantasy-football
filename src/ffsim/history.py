@@ -19,6 +19,7 @@ import os
 import numpy as np
 import pandas as pd
 
+from . import qblinks
 from .pbp.players import defence_points
 
 SKILL = ["QB", "RB", "WR", "TE"]
@@ -140,6 +141,7 @@ class History:
         self.injuries = pd.concat(injuries, ignore_index=True) if injuries else pd.DataFrame(
             columns=["season", "week", "gsis_id", "report_status"])
         self._states()
+        self.qb_starts = qblinks.starts(self.games, self.schedule)
 
     def _states(self) -> None:
         """Each player's recency-weighted average after each of his games (and of his team's
@@ -202,10 +204,12 @@ class History:
         p = rows["position"].map(prior).to_numpy(float)
         return (n * rows["pts_state"].to_numpy(float) + p) / (n + 1.0)
 
-    def slate(self, season: int, week: int, calib: dict) -> tuple[pd.DataFrame, pd.Series]:
+    def slate(self, season: int, week: int, calib: dict, qb_links: bool = False) -> tuple[pd.DataFrame, pd.Series]:
         """The week as a slate in the simulators' format (name, position, team, opponent,
         salary, mean, floor, ceiling, ownership, game, gsis_id), and what each player who
-        played actually scored (indexed like the slate; NaN for those who did not play)."""
+        played actually scored (indexed like the slate; NaN for those who did not play).
+        With qb_links, each quarterback also gets his own link to his pass catchers
+        (qblinks.py), measured from his starts before the week."""
         t = season * 100 + week
         sched = self.schedule[self.schedule["t"] == t]
         roster = self.rosters[(self.rosters["season"] == season) & (self.rosters["week"] == week)
@@ -250,6 +254,8 @@ class History:
         whole = slate.groupby("game")["team"].transform(lambda teams: teams.isin(has_qb).all() and teams.nunique() == 2)
         slate = slate[whole.astype(bool)]
         slate = slate.sort_values(["game", "team", "position", "mean"], ascending=[True, True, True, False]).reset_index(drop=True)
+        if qb_links:
+            slate["qb_link"] = slate["gsis_id"].map(qblinks.factors(self.qb_starts, t)).where(slate["position"] == "QB")
         played = self.games[self.games["t"] == t].set_index("gsis_id")["dk_points"]
         played = pd.concat([played, self.defence[self.defence["t"] == t].assign(
             gsis_id=lambda d: d["team"] + "_DST").set_index("gsis_id")["dk_points"]])
