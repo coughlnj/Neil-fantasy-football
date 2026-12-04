@@ -50,6 +50,18 @@ def position_of(role: str) -> str:
     return role.rstrip("0123456789")
 
 
+def shares_scoring(same_team: bool, a: str, b: str) -> bool:
+    """The lead back and his own quarterback or a pass catcher. Each such pair booms together
+    more often than over all games, but the team's touchdowns are shared: linking them all
+    by boom weeks overstated the whole offence booming at once (real stacks of quarterback,
+    lead back and pass catchers beat the simulated 99th percentile 0.6-0.8% of the time
+    instead of 1%, 2019-2025). These pairs are linked by all games instead."""
+    if not same_team or "RB1" not in (a, b):
+        return False
+    other = b if a == "RB1" else a
+    return other == "QB" or position_of(other) in ("WR", "TE")
+
+
 @dataclass
 class Profile:
     edges: dict                        # position -> projection levels splitting it into bands
@@ -85,7 +97,8 @@ class Profile:
         return table[lo] * (1 - frac) + table[hi] * frac
 
     def correlation(self, same_team: bool, a: str, b: str) -> float:
-        own, pooled = (self.tail, self.tail_pooled) if self.links == "tail" and self.tail else (self.corr, self.pooled)
+        tail = self.links == "tail" and self.tail and not shares_scoring(same_team, a, b)
+        own, pooled = (self.tail, self.tail_pooled) if tail else (self.corr, self.pooled)
         key = pair_key(same_team, a, b)
         if key in own:
             return own[key]

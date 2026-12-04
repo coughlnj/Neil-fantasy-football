@@ -123,3 +123,15 @@ def test_shapes_blend_between_projection_levels(profile):
     edge = profile.edges["WR"][2]
     near = profile.shapes_for("WR", np.array([edge - 0.01, edge + 0.01]))
     assert np.abs(near[0] - near[1]).max() < 0.05
+
+
+def test_lead_back_links_to_his_own_passing_game_over_all_games(profile):
+    """Touchdowns are shared: the lead back's links to his own quarterback and pass catchers
+    come from all games, every other pair's from boom weeks."""
+    assert profile.links == "tail"
+    assert profile.correlation(True, "RB1", "WR1") == profile.corr["same:RB1-WR1"]
+    assert profile.correlation(True, "QB", "RB1") == profile.corr["same:QB-RB1"]
+    assert profile.correlation(True, "TE1", "RB1") == profile.corr["same:RB1-TE1"]
+    assert profile.correlation(True, "RB2", "WR1") == profile.tail["same:RB2-WR1"]
+    assert profile.correlation(True, "RB1", "RB2") == profile.tail["same:RB1-RB2"]
+    assert profile.correlation(False, "RB1", "WR1") == profile.tail["opp:RB1-WR1"]
