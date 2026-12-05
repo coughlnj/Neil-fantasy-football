@@ -579,6 +579,24 @@ def archive_projections(path: str, folder: str, slate_date: str) -> tuple[str, s
     return saved, (earlier[-1] if earlier else None)
 
 
+def qb_stack_summary(picked: pd.DataFrame, players: pd.DataFrame) -> str:
+    """How many lineups stack each quarterback with three of his pass catchers (WR, TE), out of
+    his lineups. `picked` is a portfolio file (players as "Name (TEAM)"); `players` the slate."""
+    position = dict(zip(players["name"] + " (" + players["team"] + ")", players["position"]))
+    team_of = lambda label: str(label).rsplit("(", 1)[-1].rstrip(")")
+    others = [c for c in ("RB1", "RB2", "WR1", "WR2", "WR3", "TE", "FLEX") if c in picked.columns]
+    triples = pd.Series([
+        sum(team_of(row[c]) == team_of(row["QB"]) and position.get(row[c]) in ("WR", "TE") for c in others) >= 3
+        for _, row in picked.iterrows()], index=picked.index, dtype=bool)
+    qb = picked["QB"].map(lambda label: str(label).rsplit(" (", 1)[0].strip())
+    per_qb = pd.DataFrame({"qb": qb, "triple": triples}).groupby("qb")["triple"].agg(["sum", "size"])
+    per_qb = per_qb[per_qb["sum"] > 0].sort_values(["sum", "size"], ascending=False)
+    if per_qb.empty:
+        return "  QB + 3 pass catchers: none."
+    return (f"  QB + 3 pass catchers: {int(triples.sum())} lineups: "
+            + ", ".join(f"{name} {int(r['sum'])} of {int(r['size'])}" for name, r in per_qb.iterrows()) + ".")
+
+
 def cmd_week(args) -> None:
     """The whole weekly run for one projections file."""
     import contextlib
@@ -650,6 +668,7 @@ def cmd_week(args) -> None:
             note(f"\n{names[engine].capitalize()}: {len(picked)} lineups, expected ROI {picked['adj_roi_pct'].mean():+.0f}% on the slates it was picked on "
                  f"(top 1% {picked['top1_pct'].mean():.2f}% of the time, cash {picked['cash_pct'].mean():.0f}%).")
             note("  Most used: " + ", ".join(f"{name.split(' (')[0]} {100 * count / len(picked):.0f}%" for name, count in top.items()))
+            note(qb_stack_summary(picked, load_simulation(sim)[0]))
             note(f"  Files: {folder}/portfolio.csv" + (f", {folder}/dk_upload.csv" if args.entries else ""))
             # The portfolio was picked on these slates, so its ROI above flatters it. Grade it
             # (and your own lineups) again on slates simulated afresh, which nothing was picked on.

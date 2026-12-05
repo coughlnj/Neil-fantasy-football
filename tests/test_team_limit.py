@@ -92,3 +92,26 @@ def test_late_swap_never_adds_a_fifth_teammate(players):
     still_five[5] = np.flatnonzero((team != t) & (pos != "DST"))[11]
     assert live.keeps_team_limit(still_five[None, :], five[None, :], players, 4)[0]
     assert live.keeps_team_limit(add_fifth[None, :], base[None, :], players, None)[0]
+
+
+def test_week_summary_counts_each_quarterbacks_triple_stacks():
+    import pandas as pd
+
+    from ffsim.cli import qb_stack_summary
+
+    players = pd.DataFrame({
+        "name": ["Q1", "W1", "W2", "W3", "T1", "R1", "Q2", "X1", "X2", "X3"],
+        "team": ["A", "A", "A", "A", "A", "A", "B", "B", "B", "B"],
+        "position": ["QB", "WR", "WR", "WR", "TE", "RB", "QB", "WR", "WR", "TE"],
+    })
+    label = lambda n: f"{n} ({players.set_index('name').loc[n, 'team']})"
+    row = lambda qb, *others: dict(zip(["QB", "RB1", "RB2", "WR1", "WR2", "WR3", "TE", "FLEX", "DST"],
+                                       [label(qb), *[label(o) if o else "Z (C)" for o in others]]))
+    picked = pd.DataFrame([
+        row("Q1", "R1", "", "W1", "W2", "", "T1", "", ""),       # two WRs and a TE: a triple
+        row("Q1", "R1", "", "W1", "W2", "", "", "", ""),         # the running back does not count
+        row("Q2", "", "", "X1", "X2", "", "", "X3", ""),         # a TE in the flex counts
+        row("Q2", "", "", "X1", "", "", "", "", ""),
+    ])
+    assert qb_stack_summary(picked, players) == "  QB + 3 pass catchers: 2 lineups: Q1 1 of 2, Q2 1 of 2."
+    assert qb_stack_summary(picked.iloc[[1, 3]], players) == "  QB + 3 pass catchers: none."
