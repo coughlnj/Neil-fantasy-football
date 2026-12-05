@@ -129,6 +129,10 @@ DEFAULTS: dict = {
         "min_salary": 48500,
         "min_stack": 1,            # pass catchers required alongside the QB
         "allow_dst_vs_qb": False,
+        # Most players (QB, RB, WR, TE) from one team in our lineups: 4 allows a quarterback with
+        # three of his pass catchers, never a fifth teammate. None for no limit. Opponents' lineups
+        # are left as the field builds them.
+        "max_per_team": 4,
         "blend_range": [0.25, 0.75],  # weight on a simulated slate vs the mean projection
         # The wide search: lineups are sampled around the players the optimizer favours,
         # screened on a few simulations against part of the field, then re-sampled

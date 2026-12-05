@@ -9,6 +9,26 @@ from .contest import Contest
 from .field import LineupSampler
 from .roi import adjust_roi, evaluate
 
+OFFENCE = ["QB", "RB", "WR", "TE"]
+
+
+def most_from_one_team(lineups: np.ndarray, players: pd.DataFrame) -> np.ndarray:
+    """The most players (QB, RB, WR, TE) any one team has in each lineup."""
+    lineups = np.atleast_2d(np.asarray(lineups, dtype=int))
+    team = pd.factorize(players["team"])[0]
+    offence = np.isin(players["position"].to_numpy(), OFFENCE)
+    t = np.where(offence[lineups], team[lineups], -1)
+    if len(lineups) == 0 or team.max() < 0:
+        return np.zeros(len(lineups), dtype=int)
+    return (t[:, :, None] == np.arange(team.max() + 1)).sum(axis=1).max(axis=1)
+
+
+def within_team_limit(lineups: np.ndarray, players: pd.DataFrame, limit: int | None) -> np.ndarray:
+    """Which lineups have no more than `limit` players (QB, RB, WR, TE) from any one team."""
+    if not limit:
+        return np.ones(len(lineups), dtype=bool)
+    return most_from_one_team(lineups, players) <= limit
+
 
 class LineupOptimizer:
     """Finds the highest-scoring legal DraftKings classic lineup for a set of player values."""
@@ -39,6 +59,10 @@ class LineupOptimizer:
                 row = ((pos == "DST") & (team == opp[q])).astype(float)
                 row[q] = 1.0
                 add(row, 0, 1)
+        if cfg.get("max_per_team"):
+            offence = np.isin(pos, OFFENCE)
+            for t in pd.unique(team[offence]):
+                add((offence & (team == t)).astype(float), 0, cfg["max_per_team"])
         self.constraint = LinearConstraint(np.array(rows), lo, hi)
         self.n = n
 
@@ -117,6 +141,8 @@ def search_candidates(
         logw = np.log(usage + 0.002)
         drawn = sampler.sample(sampler.salary_tilt(logw, rng), n_sampled // rounds, rng)
         drawn = np.unique(drawn, axis=0)
+        allowed = within_team_limit(drawn, players, cfg.get("max_per_team"))
+        drawn, over = drawn[allowed], int((~allowed).sum())
         value = adjust_roi(evaluate(drawn, screen_field, screen_scores, contest))
         lineups, first = np.unique(np.vstack([best, drawn]), axis=0, return_index=True)
         value = np.concatenate([best_value, value])[first]
@@ -124,5 +150,7 @@ def search_candidates(
         best, best_value = lineups[top], value[top]
         favoured = best
         log(f"Search round {number + 1}: screened {len(drawn):,} sampled lineups, "
-            f"best {len(best):,} average {best_value.mean():+.0f}% on the screen.")
-    return np.unique(np.vstack([optimal, best]), axis=0)
+            f"best {len(best):,} average {best_value.mean():+.0f}% on the screen"
+            + (f"; {over:,} others set aside for more than {cfg['max_per_team']} players from one team." if over else "."))
+    found = np.unique(np.vstack([optimal, best]), axis=0)
+    return found[within_team_limit(found, players, cfg.get("max_per_team"))]

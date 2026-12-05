@@ -10,6 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .candidates import most_from_one_team
 from .contest import Contest
 from .draftkings import normalise_name
 from .roi import evaluate
@@ -192,8 +193,17 @@ def swap_options(lineup: np.ndarray, slate: pd.DataFrame, time_left: np.ndarray,
     return options
 
 
+def keeps_team_limit(changed: np.ndarray, before: np.ndarray, slate: pd.DataFrame, limit: int | None) -> np.ndarray:
+    """Which changed lineups have at most `limit` players (QB, RB, WR, TE) from one team, or
+    no more than the lineup they came from had (a lineup already over is not made worse)."""
+    if not limit or len(changed) == 0:
+        return np.ones(len(changed), dtype=bool)
+    return most_from_one_team(changed, slate) <= np.maximum(limit, most_from_one_team(before, slate))
+
+
 def suggest_swaps(mine: np.ndarray, field: np.ndarray, scores: np.ndarray, slate: pd.DataFrame, time_left: np.ndarray,
-                  contest: Contest, cap: int = 50000, min_mean: float = 4.0, rounds: int = 2, confidence: float = 2.0):
+                  contest: Contest, cap: int = 50000, min_mean: float = 4.0, rounds: int = 2, confidence: float = 2.0,
+                  max_per_team: int | None = None):
     """Best late swaps for each lineup, found on half the simulations and confirmed on
     the other half so a swap is not recommended just for getting lucky.
 
@@ -214,6 +224,10 @@ def suggest_swaps(mine: np.ndarray, field: np.ndarray, scores: np.ndarray, slate
         if not trial:
             break
         owner, trial = np.array(owner), np.array(trial)
+        ok = keeps_team_limit(trial, current[owner], slate, max_per_team)
+        owner, trial, detail = owner[ok], trial[ok], [d for d, k in zip(detail, ok) if k]
+        if len(trial) == 0:
+            break
         base = grade_live(current, field, search, contest)["roi_pct"].to_numpy()
         gain = grade_live(trial, field, search, contest)["roi_pct"].to_numpy() - base[owner]
         best = pd.Series(gain).groupby(owner).idxmax()
@@ -243,7 +257,7 @@ def suggest_swaps(mine: np.ndarray, field: np.ndarray, scores: np.ndarray, slate
 
 def late_swap(mine: np.ndarray, field: np.ndarray, scores: np.ndarray, slate: pd.DataFrame, time_left: np.ndarray,
               contest: Contest, cap: int = 50000, min_mean: float = 4.0, per_slot: int = 6, tries: int = 300,
-              confidence: float = 2.0, seed: int | None = None):
+              confidence: float = 2.0, seed: int | None = None, max_per_team: int | None = None):
     """Rebuild the part of each lineup that has not started, as a whole.
 
     Every player whose game has not kicked off may be replaced, several at once, within
@@ -304,6 +318,7 @@ def late_swap(mine: np.ndarray, field: np.ndarray, scores: np.ndarray, slate: pd
             made[:, slot] = np.array(shortlists[slot])[picks[:, column]]
         legal = (salary[made].sum(axis=1) <= cap) & (np.sort(made, axis=1)[:, 1:] != np.sort(made, axis=1)[:, :-1]).all(axis=1)
         legal &= (made != lineup).any(axis=1)
+        legal &= keeps_team_limit(made, np.repeat(lineup[None, :], len(made), axis=0), slate, max_per_team)
         combos.append(made[legal]); combo_owner += [i] * int(legal.sum())
     combos, combo_owner = np.vstack(combos), np.array(combo_owner)
     if len(combos) == 0:

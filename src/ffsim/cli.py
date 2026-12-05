@@ -439,10 +439,12 @@ def cmd_live(args) -> None:
         sure = np.flatnonzero(~guessed)
         if args.swap_mode == "full":
             swapped, swaps = live.late_swap(my_lineups[sure], field, scores, slate, time_left, contest,
-                                            settings["site"]["salary_cap"], args.min_projection, seed=args.seed)
+                                            settings["site"]["salary_cap"], args.min_projection, seed=args.seed,
+                                            max_per_team=settings["candidates"].get("max_per_team"))
         else:
             swapped, swaps = live.suggest_swaps(my_lineups[sure], field, scores, slate, time_left, contest,
-                                                settings["site"]["salary_cap"], args.min_projection, args.max_swaps)
+                                                settings["site"]["salary_cap"], args.min_projection, args.max_swaps,
+                                                max_per_team=settings["candidates"].get("max_per_team"))
             swaps["changes"] = 1
         swaps["lineup"] = sure[swaps["lineup"].to_numpy(int)] if len(swaps) else swaps["lineup"]
         full = my_lineups.copy()
