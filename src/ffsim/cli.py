@@ -420,6 +420,7 @@ def cmd_live(args) -> None:
     })
     table["projected_final"] = (table["points_now"] + table["projected_to_come"]).round(1)
     table["expected_prize"] = (contest.entry_fee * (1 + results["roi_pct"] / 100)).round(2)
+    table["win_pct"] = results["win_pct"].round(3)
     table["top1_pct"] = results["top1_pct"].round(2)
     table["cash_pct"] = results["cash_pct"].round(1)
     table["still_to_start"] = [", ".join(names[l[t]]) for l, t in zip(my_lineups, to_start)]
@@ -431,7 +432,7 @@ def cmd_live(args) -> None:
     print(f"\nYour {len(table)} lineups: expected prizes ${table['expected_prize'].sum():,.0f} on ${cost:,.0f} of entries "
           f"({100 * (table['expected_prize'].sum() / cost - 1):+.0f}%).")
     show = ["entry_id", "rank_now", "points_now", "players_to_start", "salary_to_start", "minutes_left",
-            "projected_to_come", "projected_final", "expected_prize", "top1_pct", "cash_pct"]
+            "projected_to_come", "projected_final", "expected_prize", "win_pct", "top1_pct", "cash_pct"]
     with pd.option_context("display.width", 220):
         print(f"\nBest {args.show} by expected prize:\n" + table.sort_values("expected_prize", ascending=False).head(args.show)[show].to_string(index=False))
 

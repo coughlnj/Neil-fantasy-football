@@ -211,7 +211,7 @@ Every opponent's real lineup and live score is in that file, so no simulated fie
 
 It prints, and saves to `out/live/`:
 
-- **Your lineups ranked by expected prize**, with rank and points now, players and salary still to start, projected points to come, projected final score, and the chance of a top-1% finish and of cashing.
+- **Your lineups ranked by expected prize**, with rank and points now, players and salary still to start, projected points to come, projected final score, and the chance of finishing first, of a top-1% finish and of cashing.
 - **Late swaps:** each lineup's players whose games have not started are rebuilt together, within the salary the lineup has left, so it can pay down at one position to pay up at another. Each open slot's alternatives are valued on their own first; the best few per slot, plus the best player at each lower price, are combined and every legal combination is graded. The best is found on half the simulations and recommended only if it also clearly gains on the other half; the rest are listed in `live_swaps.csv` with `made` false. `--swap-mode single` goes back to one-for-one swaps. On the 15 November 1:40pm export the full rebuild recommended changes to 22 lineups, 14 of them changing two or more players, for $13.66 of expected prizes against $9.14 from one-for-one swaps.
 - **`dk_swap_upload.csv`**: the changed lineups, ready to upload to DraftKings.
 
