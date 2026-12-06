@@ -862,7 +862,7 @@ def main(argv=None) -> None:
     p.add_argument("--portfolio", type=int, default=150, help="lineups to select")
     p.add_argument("--bankroll", type=float,
                    help="bankroll in dollars the portfolio is sized for (default 20x the entry cost; 0 ignores risk)")
-    p.add_argument("--max-exposure", type=float, default=0.5, help="largest share of the portfolio one player may take")
+    p.add_argument("--max-exposure", type=float, default=0.65, help="largest share of the portfolio one player may take")
     p.add_argument("--exposure", action="append", metavar="NAME=SHARE",
                    help="a different exposure limit for one player, e.g. \"Josh Allen=1.0\"; repeatable")
     p.add_argument("--max-overlap", type=int, default=7, help="most players two portfolio lineups may share")
@@ -995,7 +995,7 @@ def main(argv=None) -> None:
     p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile for the hybrid simulator")
     p.add_argument("--ownership", default="Large Field", help="ownership column to use when the file has it")
     p.add_argument("--exposure", action="append", metavar="NAME=SHARE", help="exposure limit for one player; repeatable")
-    p.add_argument("--max-exposure", type=float, default=0.5)
+    p.add_argument("--max-exposure", type=float, default=0.65, help="largest share of the portfolio one player may take")
     p.add_argument("--max-overlap", type=int, default=7)
     p.add_argument("--portfolio", type=int, default=150)
     p.add_argument("--bankroll", type=float)
