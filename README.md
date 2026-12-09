@@ -20,7 +20,7 @@ ffsim field out/simulation.npz
 ffsim lineups out/simulation.npz
 ```
 
-`ffsim simulate` runs 50,000 slates by default, and `ffsim lineups` then takes about four and a half minutes; `--sims 20000` roughly halves that at the cost of noisier ROI figures. It writes the 150-lineup portfolio to `out/portfolio.csv` and every graded lineup to `out/lineups.csv`. Without `--contest` it uses `contests/flea_flicker.json`.
+`ffsim simulate` runs 50,000 slates by default, and `ffsim lineups` then takes about seven minutes on a 4-core machine, most of it sampling the opponent fields. It writes the 150-lineup portfolio to `out/portfolio.csv` and every graded lineup to `out/lineups.csv`. Without `--contest` it uses `contests/flea_flicker.json`.
 
 ## Projections file
 
@@ -185,7 +185,7 @@ For questions like "should I stack this quarterback with one receiver or two?" o
 
 On 6 December (hybrid simulator), Joe Burrow with two of his pass catchers beat Burrow with one: adjusted ROI -11.0% against -22.7% (+11.7 ± 4.1), top-1% rate 1.11% against 0.96% (+0.15 ± 0.05). Adding a bring-back to the double stack changed little (-10.6%, 1.10%).
 
-It uses the first 10,000 simulated slates (`--sims`), which is plenty for averages over hundreds of lineups; a question takes about three minutes. Building the opponent fields takes about twelve minutes the first time for a slate; they are kept in `out/.field_cache/` and reused by later questions and runs on the same slate (the weekly run keeps its fields there too, so with the same `--seed`, default 1, questions after a weekly run start straight away).
+It uses the first 10,000 simulated slates (`--sims`), which is plenty for averages over hundreds of lineups; a question takes about 20 seconds once the slate's opponent fields are built. Building them takes about five minutes the first time for a slate on a 4-core machine; they are kept in `out/.field_cache/` and reused by later questions and runs on the same slate (the weekly run keeps its fields there too, so with the same `--seed`, default 1, questions after a weekly run start straight away).
 
 Compare constructions with each other rather than reading the ROI as a forecast, and ask the same question of both simulators: they can disagree, as on 6 December, when the hybrid valued the heavily owned Detroit-Atlanta game less because a big day there lifts most of the field too.
 
