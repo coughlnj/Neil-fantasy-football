@@ -1,0 +1,634 @@
+"""Play games snap by snap, with the real clock.
+
+Every simulated game carries its own state: quarter and game clock, whether the clock is
+running, the two-minute warning, each side's timeouts, who has the ball, down, distance,
+field position and score. Each step, every game still going takes its next event:
+
+  between plays   the offence lets the play clock run (its tempo depends on the score,
+                  the time left and the team), unless a timeout, the two-minute warning
+                  or the end of the quarter stops it first;
+  the snap        kneel, spike, field goal, punt, pass or run, chosen from the situation;
+                  the result is a real play from a similar situation;
+  after the play  the play's own seconds come off, and the clock stops or keeps running
+                  by the rules (incompletions, out of bounds late in a half, scores,
+                  changes of possession, flags).
+
+Team 0 is the home team, team 1 the away team. All games advance together.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from . import models as M
+from .log import EVENTS, RESTART, RUNNING, STOPPED, late_window
+
+KICKOFF, SCRIM, PAT, OVER = 0, 1, 2, 3
+CODE = {name: i for i, name in enumerate(EVENTS)}
+LOG_COLUMNS = ["game", "qtr", "clock", "half_sec", "game_sec", "home_off", "off_score", "def_score", "off_to", "def_to",
+               "event", "by_off", "down", "togo", "yl", "yards", "complete", "interception", "fumble_lost", "touchdown",
+               "def_td", "safety", "oob", "first_down", "penalty", "pen_yards", "fg_made", "kick_distance", "xp_good",
+               "two_pt_good", "no_huddle", "shotgun", "clock_before", "air_yards", "touchback", "pre_snap"]
+STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards", "pass_td", "interceptions", "sacks",
+         "rush_att", "rush_yards", "rush_td", "fumbles_lost", "fg_att", "fg_made", "punts", "return_td", "defence_td",
+         "safeties", "timeouts"]
+
+
+def _per_game(value, n) -> np.ndarray:
+    """A per-team setting as shape (2, n): one value per team, or already one per game."""
+    a = np.asarray(value, dtype=float)
+    if a.ndim == 0:
+        return np.full((2, n), float(a))
+    if a.ndim == 1:
+        return np.repeat(a[:, None], n, axis=1)
+    return a
+
+
+class _Recorder:
+    """Keeps the event log of the first `n_log` games."""
+
+    def __init__(self, n_log: int):
+        self.n_log = n_log
+        self.parts: list[dict] = []
+
+    def add(self, games: np.ndarray, **cols):
+        if self.n_log <= 0 or len(games) == 0:
+            return
+        keep = games < self.n_log
+        if not keep.any():
+            return
+        part = {"game": games[keep]}
+        for name, value in cols.items():
+            value = np.asarray(value)
+            part[name] = value[keep] if value.ndim else np.full(int(keep.sum()), value)
+        part["order"] = np.full(int(keep.sum()), len(self.parts))
+        self.parts.append(part)
+
+    def frame(self, season_type: str) -> pd.DataFrame:
+        if not self.parts:
+            return pd.DataFrame(columns=LOG_COLUMNS)
+        frame = pd.concat([pd.DataFrame(p) for p in self.parts], ignore_index=True)
+        frame = frame.sort_values(["game", "order"], kind="stable").drop(columns="order").reset_index(drop=True)
+        frame["event"] = np.asarray(EVENTS, dtype=object)[frame["event"].to_numpy(int)]
+        for col in LOG_COLUMNS:
+            if col not in frame:
+                frame[col] = np.nan
+        frame = frame[LOG_COLUMNS].copy()
+        flags = [c for c in LOG_COLUMNS if c not in ("by_off", "kick_distance", "air_yards")]
+        frame[flags] = frame[flags].fillna(0)
+        # Game clocks are kept to the whole second, as on the official play-by-play.
+        whole = np.floor(frame["clock"].to_numpy(float) + 1e-6)
+        shift = whole - frame["clock"].to_numpy(float)
+        frame["clock"] = whole
+        frame["half_sec"] = np.round(frame["half_sec"] + shift)
+        frame["game_sec"] = np.where(frame["qtr"] <= 4, np.round(frame["game_sec"] + shift), 0.0)
+        frame["seq"] = frame.groupby("game").cumcount()
+        same = frame["game"].eq(frame["game"].shift(-1)) & frame["qtr"].eq(frame["qtr"].shift(-1))
+        frame["elapsed"] = (frame["clock"] - frame["clock"].shift(-1)).where(same)
+        frame["late"] = late_window(frame["qtr"], frame["half_sec"], frame["game_sec"]).astype(int)
+        frame["season_type"] = season_type
+        return frame
+
+
+def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = 0.5,
+             pass_lean=0.0, pace=0.0, season_type: str = "REG", log_games: int = 0, on_play=None,
+             max_steps: int = 700, threads: int | None = 1):
+    """Simulate one matchup n times.
+
+    quality: each offence's edge, -1 to 1 (a second real play is drawn and the better, or
+      worse, one kept with this probability). One value per team, or shape (2, n).
+    run_quality: how strongly quality applies to designed runs relative to dropbacks.
+    pass_lean: added to each offence's pass-or-run log-odds; one per team or shape (2, n).
+    pace: seconds each offence takes between plays over the league average (normal tempo).
+    log_games: keep the event log of this many games (see log.py).
+    on_play: optional callback(games, offence, rows, gain, scored, is_run, yl, half) for the
+      dropbacks and runs of each step, to attach players (rows index model.plays).
+
+    threads: threads each decision model may use (None: as many as it likes). The models
+      are asked about small batches at every step, where extra threads barely help on an
+      idle machine (2,000 games: 2.5s against 3.2s with one) and, when other programs
+      keep the processor busy, make the engine several times slower (15.7s against 3.4s).
+
+    Returns (stats, log): stats[name] has shape (2, n); log is a DataFrame (empty unless
+    log_games > 0)."""
+    if threads is not None:
+        from threadpoolctl import threadpool_limits
+
+        with threadpool_limits(limits=threads, user_api="openmp"):
+            return _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type, log_games, on_play,
+                             max_steps)
+    return _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type, log_games, on_play, max_steps)
+
+
+def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type, log_games, on_play, max_steps):
+    quality = np.clip(_per_game(quality, n), -0.95, 0.95)
+    lean, pace = _per_game(pass_lean, n), _per_game(pace, n)
+    post = season_type == "POST"
+    col = model.plays.columns
+    codes = {"plays": np.array([CODE[e] for e in col["event"]]),
+             "hail": np.array([CODE[e] for e in model.hail.columns["event"]])}
+    RUN, PASS, SACK, SCRAMBLE = CODE["run"], CODE["pass"], CODE["sack"], CODE["scramble"]
+    base_duration = np.zeros(len(EVENTS))
+    base_duration[[RUN, PASS, SACK, SCRAMBLE]] = [M.DURATION_BASE[n] for n in ("run", "pass", "sack", "scramble")]
+    stats = {name: np.zeros((2, n), dtype=np.float32) for name in STATS}
+    score = stats["points"]
+    rec = _Recorder(log_games)
+
+    qtr = np.ones(n, dtype=np.int64)
+    clock = np.full(n, 900.0)
+    pos = rng.integers(0, 2, n)                 # who has the ball (on a kickoff: who receives it)
+    first_receiver = pos.copy()
+    phase = np.full(n, KICKOFF)
+    down = np.ones(n, dtype=np.int64)
+    togo = np.full(n, 10.0)
+    yl = np.full(n, 75.0)
+    tos = np.full((2, n), 3, dtype=np.int64)
+    cstate = np.full(n, STOPPED)
+    warned = np.zeros(n, dtype=bool)            # two-minute warning given this half
+    ot_done = np.zeros(n, dtype=np.int64)       # possessions finished in overtime
+    free_kick = np.zeros(n, dtype=bool)         # the next kickoff follows a safety
+    after_flag = np.zeros(n, dtype=bool)        # the clock restarts after a flag (not a play out of bounds)
+    kneeling = np.zeros(n, dtype=bool)          # the offence has started kneeling this possession
+    active = np.ones(n, dtype=bool)
+
+    def half_sec(g):
+        return np.where(qtr[g] <= 4, clock[g] + 900.0 * ((qtr[g] == 1) | (qtr[g] == 3)), clock[g])
+
+    def game_sec(g):
+        return np.where(qtr[g] <= 4, clock[g] + 900.0 * (4 - qtr[g]), 0.0)
+
+    def record(g, kind, **cols):
+        if rec.n_log <= 0:
+            return
+        off = pos[g]
+        base = dict(qtr=qtr[g], clock=clock[g].copy(), half_sec=half_sec(g), game_sec=game_sec(g),
+                    home_off=(off == 0).astype(int), off_score=score[off, g].copy(), def_score=score[1 - off, g].copy(),
+                    off_to=tos[off, g].copy(), def_to=tos[1 - off, g].copy(), event=np.full(len(g), CODE[kind]),
+                    down=down[g].copy(), togo=togo[g].copy(), yl=yl[g].copy())
+        base.update(cols)
+        rec.add(g, **base)
+
+    def turnover_on_downs(g):
+        failed = g[down[g] > 4]
+        pos[failed] = 1 - pos[failed]
+        yl[failed] = 100 - yl[failed]
+        new_series(failed)
+        cstate[failed] = STOPPED
+        possession_ends(failed)
+
+    def new_series(g):
+        kneeling[g] = False
+        down[g] = 1
+        togo[g] = np.minimum(10.0, yl[g])
+
+    def possession_ends(g):
+        """In overtime, count a finished possession."""
+        ot = g[qtr[g] >= 5]
+        ot_done[ot] += 1
+
+    def check_overtime(g):
+        """End overtime games that are decided: someone leads after both sides have had the
+        ball, or the defence scored on the first possession."""
+        ot = g[(qtr[g] >= 5) & active[g]]
+        if len(ot):
+            decided = score[0, ot] != score[1, ot]
+            over = decided & (ot_done[ot] >= 2)
+            active[ot[over]] = False
+            phase[ot[over]] = OVER
+
+    def end_quarter(g):
+        """The quarter's clock has run out."""
+        if len(g) == 0:
+            return
+        q = qtr[g]
+        nxt = g[(q == 1) | (q == 3)]
+        qtr[nxt] += 1
+        clock[nxt] = 900.0
+        cstate[nxt] = STOPPED
+        half = g[q == 2]
+        qtr[half], clock[half] = 3, 900.0
+        tos[:, half] = 3
+        warned[half] = False
+        phase[half] = KICKOFF
+        pos[half] = 1 - first_receiver[half]
+        free_kick[half] = False
+        cstate[half] = STOPPED
+        reg = g[q == 4]
+        tied = score[0, reg] == score[1, reg]
+        done = reg[~tied]
+        active[done], phase[done] = False, OVER
+        extra = reg[tied]
+        qtr[extra] = 5
+        clock[extra] = 900.0 if post else 600.0
+        tos[:, extra] = 3 if post else 2
+        warned[extra] = False
+        phase[extra] = KICKOFF
+        pos[extra] = rng.integers(0, 2, len(extra))
+        free_kick[extra] = False
+        ot_done[extra] = 0
+        cstate[extra] = STOPPED
+        ot = g[q >= 5]
+        if post:          # playoff overtime goes on in new periods
+            clock[ot] = 900.0
+            cstate[ot] = STOPPED
+        else:
+            active[ot], phase[ot] = False, OVER
+
+    def run_clock(g, seconds):
+        """Take seconds off during a play; the two-minute warning stops the clock after it."""
+        before = clock[g].copy()
+        clock[g] = np.maximum(before - seconds, 0.0)
+        crossed = np.isin(qtr[g], [2, 4]) & ~warned[g] & (before > 120) & (clock[g] <= 120)
+        warned[g[crossed]] = True
+        return crossed
+
+    # ------------------------------------------------------------------ kickoffs
+    def do_kickoffs(g):
+        if len(g) == 0:
+            return
+        receiver = pos[g]
+        kicker = 1 - receiver
+        ko = model.kickoffs
+        row = rng.integers(0, len(ko["start"]), len(g))
+        start = ko["start"][row].copy()
+        safety_kick = free_kick[g]
+        start[safety_kick] = np.clip(start[safety_kick] - 12, 30, 80)
+        ret, kept, secs = ko["return_td"][row], ko["recovered"][row], ko["seconds"][row]
+        record(g, "kickoff", touchdown=ret.astype(int), touchback=(secs == 0).astype(int), clock_before=STOPPED,
+               penalty=ko["penalty"][row])
+        free_kick[g] = False
+        crossed = run_clock(g, secs)
+        cstate[g] = STOPPED
+        if ret.any():
+            k = g[ret]
+            score[receiver[ret], k] += 6
+            stats["return_td"][receiver[ret], k] += 1
+            phase[k] = PAT
+            check_touchdown_win(k, receiver[ret])
+        plain = ~ret
+        k = g[plain]
+        pos[k] = np.where(kept[plain], kicker[plain], receiver[plain])
+        yl[k] = np.clip(start[plain], 1, 99)
+        new_series(k)
+        phase[k] = SCRIM
+        stop_if_expired(g)
+
+    def check_touchdown_win(g, team):
+        """In overtime a touchdown that puts the side that had the ball second (or later)
+        ahead ends the game at once."""
+        ot = (qtr[g] >= 5) & (ot_done[g] >= 1)
+        lead = score[team, g] > score[1 - team, g]
+        done = g[ot & lead]
+        active[done], phase[done] = False, OVER
+
+    def stop_if_expired(g):
+        g = g[active[g] & (clock[g] <= 0) & (phase[g] != PAT)]
+        clock[g] = 0.0
+        end_quarter(g)
+
+    # ------------------------------------------------------------------ tries after touchdowns
+    def do_pats(g):
+        if len(g) == 0:
+            return
+        team = pos[g]
+        diff = score[team, g] - score[1 - team, g]
+        x = M.decision_frame(qtr[g], half_sec(g), game_sec(g), diff, tos[team, g], tos[1 - team, g], STOPPED, 0, 0, 0)
+        two = rng.random(len(g)) < M.boosted_prob(model.two_point, x)
+        good = rng.random(len(g)) < np.where(two, model.two_point_rate, model.xp_rate)
+        for flag, name in ((two, "two_point"), (~two, "extra_point")):
+            k = g[flag]
+            record(k, name, xp_good=(good[flag] & ~two[flag]).astype(int), two_pt_good=(good[flag] & two[flag]).astype(int),
+                   down=0, togo=0, yl=np.where(two[flag], 2, 15), clock_before=STOPPED)
+        score[team, g] += np.where(two, 2 * good, 1 * good)
+        possession_ends(g)
+        phase[g] = KICKOFF
+        pos[g] = 1 - team                        # the scoring side kicks off
+        check_overtime(g)
+        stop_if_expired(g)
+
+    # ------------------------------------------------------------------ snaps from scrimmage
+    def do_snaps(g):
+        if len(g) == 0:
+            return
+        off, de = pos[g], 1 - pos[g]
+        diff = score[off, g] - score[de, g]
+        state = cstate[g].copy()
+
+        # Between plays: how long the offence lets the clock run.
+        hs, gs = half_sec(g), game_sec(g)
+        runoff = np.zeros(len(g))
+        running = state == RUNNING
+        if running.any():
+            tb = M.tempo_bucket(qtr[g][running], hs[running], gs[running], diff[running])
+            rows = model.tempo.draw(tb, rng.random(int(running.sum())))
+            normal = M.tempo_window(qtr[g][running], hs[running], gs[running]) == 0
+            runoff[running] = model.tempo.columns["seconds"][rows] + normal * pace[off[running], g[running]]
+        restart = state == RESTART
+        if restart.any():
+            rows = model.restart.draw(after_flag[g[restart]].astype(int), rng.random(int(restart.sum())))
+            runoff[restart] = model.restart.columns["seconds"][rows] + pace[off[restart], g[restart]]
+        # After a kneel the offence lets the whole play clock run.
+        knelt = running & kneeling[g]
+        runoff[knelt] = 40.0 - np.abs(rng.normal(0.8, 0.8, int(knelt.sum())))
+        runoff = np.clip(runoff, 0.0, 44.0)
+
+        # Timeouts: a side may stop the clock (or just take one) before the snap.
+        call_def = np.zeros(len(g), dtype=bool)
+        call_off = np.zeros(len(g), dtype=bool)
+        can_def, can_off = tos[de, g] > 0, tos[off, g] > 0
+        if can_def.any():
+            x = M.decision_frame(qtr[g], hs, gs, -diff, tos[de, g], tos[off, g], state, down[g], togo[g], yl[g])
+            p = np.zeros(len(g))
+            p[can_def] = M.boosted_prob(model.timeout_def, x[can_def])
+            call_def = can_def & (rng.random(len(g)) < p)
+        if can_off.any():
+            x = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g])
+            p = np.zeros(len(g))
+            p[can_off] = M.boosted_prob(model.timeout_off, x[can_off])
+            call_off = can_off & ~call_def & (rng.random(len(g)) < p)
+        called = call_def | call_off
+        if called.any() and (state[called] != STOPPED).any():
+            k = called & (state != STOPPED)
+            rows = model.partial.draw(call_off[k].astype(int), rng.random(int(k.sum())))
+            runoff[k] = np.minimum(runoff[k], model.partial.columns["seconds"][rows])
+        runoff[called & (state == STOPPED)] = 0.0
+
+        # The two-minute warning, or the end of the quarter, may come first. A side calling
+        # a timeout to stop the clock does so before it runs out.
+        before = clock[g]
+        runoff = np.where(called, np.minimum(runoff, np.maximum(before - 1.0, 0.0)), runoff)
+        after = before - runoff
+        warn = np.isin(qtr[g], [2, 4]) & ~warned[g] & (before > 120) & (after <= 120)
+        after = np.where(warn, 120.0, after)
+        warned[g[warn]] = True
+        called &= ~warn
+        expire = (after <= 0) & ~called
+        clock[g] = np.maximum(after, 0.0)
+        if expire.any():
+            end_quarter(g[expire])
+        if called.any():
+            k = g[called]
+            by_off = call_off[called]
+            record(k, "timeout", by_off=by_off.astype(float), clock_before=state[called])
+            caller = np.where(by_off, off[called], de[called])
+            tos[caller, k] -= 1
+            stats["timeouts"][caller, k] += 1
+        stopped_now = called | warn
+        state = np.where(stopped_now, STOPPED, state)
+        keep = ~expire
+        g, off, de, diff, state = g[keep], off[keep], de[keep], diff[keep], state[keep]
+        if len(g) == 0:
+            return
+        cstate[g] = state
+        hs, gs = half_sec(g), game_sec(g)
+
+        # The call.
+        xo = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g])
+        todo = np.ones(len(g), dtype=bool)
+        late_fg = (down[g] <= 3) & (yl[g] <= 50) & (hs <= 40)
+        if late_fg.any():
+            p = np.zeros(len(g))
+            p[late_fg] = M.boosted_prob(model.last_kick, xo[late_fg])
+            late_fg &= rng.random(len(g)) < p
+        todo &= ~late_fg
+        # Kneel when the clock can be run out: each kneel before fourth down burns a second
+        # or two, and the play clock after it unless the defence stops it with a timeout.
+        # A defence two scores down seldom bothers stopping the clock.
+        left = np.maximum(4 - down[g], 0)
+        useful = np.where(diff > 8, 0, tos[de, g])
+        burn = 1.5 * left + 39.0 * np.maximum(left - useful, 0)
+        formation = todo & (qtr[g] >= 4) & (diff > 0) & ((hs <= burn) | ((down[g] == 4) & (hs <= 2)))
+        kneel = todo & ~formation & ((diff >= 0) | (qtr[g] == 2)) & (hs <= 300) & (qtr[g] != 4)
+        if kneel.any():
+            p = np.zeros(len(g))
+            p[kneel] = M.boosted_prob(model.kneel, xo[kneel])
+            kneel &= (rng.random(len(g)) < p) | kneeling[g]
+        kneel |= formation
+        todo &= ~kneel
+        spike = todo & (state != STOPPED) & (hs <= 150) & (down[g] <= 3)
+        if spike.any():
+            p = np.zeros(len(g))
+            p[spike] = M.boosted_prob(model.spike, xo[spike])
+            spike &= rng.random(len(g)) < p
+        todo &= ~spike
+        sit = M.situation(down[g], togo[g], yl[g], diff, gs, hs)
+        fourth = todo & (down[g] == 4)
+        go = fourth & (rng.random(len(g)) < M.predict(M.go_features(sit), model.go_w))
+        in_range = yl[g] <= 47
+        fg = late_fg | (fourth & ~go & in_range & (rng.random(len(g)) < M.predict(M.kick_features(sit), model.kick_w)))
+        punt = fourth & ~go & ~fg
+        todo &= ~fg & ~punt
+        flag = todo & (rng.random(len(g)) < model.penalty_rate)
+        todo &= ~flag
+
+        if kneel.any():
+            k = g[kneel]
+            yards = rng.choice([-1.0, -2.0, 0.0, -3.0], len(k), p=[0.87, 0.07, 0.05, 0.01])
+            dur = np.clip(M.DURATION_BASE["kneel"] + 0.5 * rng.standard_normal(len(k)), 0.5, 3)
+            record(k, "kneel", yards=yards, clock_before=state[kneel])
+            kneeling[k] = True
+            run_clock(k, dur)
+            yl[k] = np.minimum(yl[k] - yards, 99)
+            togo[k] -= yards
+            down[k] += 1
+            cstate[k] = RUNNING
+            turnover_on_downs(k)
+        if spike.any():
+            k = g[spike]
+            record(k, "spike", clock_before=state[spike])
+            run_clock(k, np.ones(len(k)))
+            down[k] += 1
+            cstate[k] = STOPPED
+        if flag.any():
+            k = g[flag]
+            late_now = late_window(qtr[k], half_sec(k), game_sec(k))
+            row = model.penalties.draw((state[flag] != STOPPED).astype(int) * 2 + late_now, rng.random(len(k)))
+            moved = model.penalties.columns["yards"][row].astype(float)
+            pre = model.penalties.columns["pre_snap"][row]
+            spot = np.clip(yl[k] - moved, 1, 99)
+            moved = yl[k] - spot
+            fresh = model.penalties.columns["first_down"][row] | (moved >= togo[k])
+            record(k, "penalty", penalty=1, pen_yards=moved, first_down=fresh.astype(int), pre_snap=pre.astype(int),
+                   clock_before=state[flag])
+            crossed = run_clock(k, model.penalties.columns["seconds"][row])
+            togo[k] -= moved
+            yl[k] = spot
+            new_series(k[fresh])
+            togo[k] = np.clip(togo[k], 1, 40)
+            cstate[k] = STOPPED                      # the time to the next snap is already off
+        if fg.any():
+            k, t = g[fg], off[fg]
+            dist = yl[k] + 17
+            p = M.predict(np.column_stack([np.ones(len(k)), dist / 10.0, (dist / 10.0) ** 2]), model.fg_w)
+            good = rng.random(len(k)) < p
+            record(k, "field_goal", fg_made=good.astype(int), kick_distance=dist, clock_before=state[fg])
+            stats["fg_att"][t, k] += 1
+            stats["fg_made"][t[good], k[good]] += 1
+            run_clock(k, np.clip(4.6 + 0.6 * rng.standard_normal(len(k)), 3, 7))
+            cstate[k] = STOPPED
+            score[t[good], k[good]] += 3
+            made = k[good]
+            phase[made] = KICKOFF
+            pos[made] = 1 - t[good]
+            missed = k[~good]
+            pos[missed] = 1 - pos[missed]
+            yl[missed] = 100 - np.maximum(yl[missed] + 7, 20)
+            new_series(missed)
+            possession_ends(k)
+        if punt.any():
+            k, t = g[punt], off[punt]
+            row = model.punts.draw(np.searchsorted([50, 60, 70, 80], yl[k], side="left"), rng.random(len(k)))
+            back = model.punts.columns["return_td"][row]
+            record(k, "punt", def_td=back.astype(int), clock_before=state[punt], penalty=model.punts.columns["penalty"][row])
+            stats["punts"][t, k] += 1
+            run_clock(k, model.punts.columns["seconds"][row])
+            cstate[k] = STOPPED
+            pos[k] = 1 - t
+            yl[k] = np.clip(model.punts.columns["next_yl"][row], 1, 99)
+            new_series(k)
+            possession_ends(k)
+            if back.any():
+                kb = k[back]
+                score[1 - t[back], kb] += 6
+                stats["return_td"][1 - t[back], kb] += 1
+                phase[kb] = PAT
+                check_touchdown_win(kb, 1 - t[back])
+        if todo.any():
+            scrimmage(g[todo], off[todo], diff[todo], state[todo])
+        check_overtime(g)
+        stop_if_expired(g)
+
+    def scrimmage(k, t, diff, state):
+        hs, gs = half_sec(k), game_sec(k)
+        sit = M.situation(down[k], togo[k], yl[k], diff, gs, hs)
+        logit = M.pass_features(sit) @ model.pass_w + lean[t, k]
+        is_run = (rng.random(len(k)) >= 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
+        hail = (is_run == 0) & (hs <= 8) & (yl[k] >= 40) & np.isin(qtr[k], [2, 4, 5])
+        bucket = M.bucket_index(is_run, down[k], togo[k], yl[k])
+        row = model.plays.draw(bucket, rng.random(len(k)))
+        q = quality[t, k] * np.where(is_run == 1, run_quality, 1.0)
+        if (q != 0).any():
+            other = model.plays.draw(bucket, rng.random(len(k)))
+            value = lambda r: col["gain"][r] + 25.0 * col["td"][r] - 20.0 * ((col["interception"][r] + col["fumble_lost"][r]) > 0)
+            swap = (rng.random(len(k)) < np.abs(q)) & (np.sign(q) * (value(other) - value(row)) > 0)
+            row = np.where(swap, other, row)
+
+        hail_rows = model.hail.draw(np.zeros(int(hail.sum()), int), rng.random(int(hail.sum())))
+
+        def column(name):
+            out = codes["plays"][row] if name == "code" else col[name][row]
+            if hail.any():
+                out = out.copy()
+                out[hail] = codes["hail"][hail_rows] if name == "code" else model.hail.columns[name][hail_rows]
+            return out
+
+        gain = column("gain").astype(float)
+        event = column("code")
+        complete, intercepted, fumbled = column("complete"), column("interception"), column("fumble_lost")
+        td, def_td, oob, penalty = column("td"), column("def_td"), column("oob"), column("penalty")
+        lost = (intercepted + fumbled) > 0
+        spot = yl[k] - gain
+        scored = ((td == 1) | (spot <= 0)) & ~lost
+        gain = np.where(scored, yl[k], gain)
+        spot = np.where(scored, 0.0, spot)
+        safety = (spot >= 100) & ~lost
+        gain = np.where(safety, yl[k] - 100, gain)
+        first = ~lost & (scored | (gain >= togo[k]) | ((penalty == 1) & (column("next_first") == 1)))
+        house = lost & (def_td == 1)
+
+        record(k, "pass", event=event, yards=gain,
+               complete=complete, interception=intercepted, fumble_lost=fumbled, touchdown=scored.astype(int),
+               def_td=house.astype(int), safety=safety.astype(int), oob=oob, first_down=first.astype(int), penalty=penalty,
+               pen_yards=column("pen_yards"), air_yards=column("air_yards"), no_huddle=column("no_huddle"),
+               shotgun=column("shotgun"), clock_before=state)
+        add_box(k, t, event, gain, complete, intercepted, fumbled, scored)
+        if on_play is not None:
+            on_play(k, t, row, gain, scored, is_run, yl[k].copy(), np.where(qtr[k] <= 2, 1, np.where(qtr[k] <= 4, 2, 3)))
+
+        dur = base_duration[event] + np.where((event == PASS) & (complete == 0), M.DURATION_BASE["incomplete"] - M.DURATION_BASE["pass"], 0.0)
+        dur = dur + M.DURATION_PER_YARD * np.clip(np.abs(gain) - 10, 0, None) + M.DURATION_RETURN * lost
+        dur = np.clip(dur + 0.9 * rng.standard_normal(len(k)), 1.0, 20.0)
+        crossed = run_clock(k, dur)
+
+        # Where the ball ends up, and who has it.
+        if scored.any():
+            ks, ts = k[scored], t[scored]
+            score[ts, ks] += 6
+            phase[ks] = PAT
+            check_touchdown_win(ks, ts)
+        if safety.any():
+            ks, ts = k[safety], t[safety]
+            score[1 - ts, ks] += 2
+            stats["safeties"][1 - ts, ks] += 1
+            phase[ks] = KICKOFF
+            free_kick[ks] = True
+            pos[ks] = 1 - ts                          # the side that gave up the safety kicks: receiver is the other
+            possession_ends(ks)
+            ot_first = ks[(qtr[ks] >= 5) & (ot_done[ks] <= 1)]
+            active[ot_first], phase[ot_first] = False, OVER
+        if lost.any():
+            kl = k[lost]
+            after = column("after_turnover")[lost]
+            after = np.where(np.isnan(after), 100 - spot[lost], after)
+            pos[kl] = 1 - pos[kl]
+            yl[kl] = np.clip(after, 1, 99)
+            new_series(kl)
+            possession_ends(kl)
+            if house.any():
+                kh = k[house]
+                score[pos[kh], kh] += 6
+                stats["defence_td"][pos[kh], kh] += 1
+                phase[kh] = PAT
+                first_ot = kh[(qtr[kh] >= 5) & (ot_done[kh] <= 1)]
+                active[first_ot], phase[first_ot] = False, OVER
+                check_touchdown_win(kh, pos[kh])
+        plain = ~scored & ~safety & ~lost
+        kp = k[plain]
+        yl[kp] = np.clip(spot[plain], 1, 99)
+        moved = first[plain]
+        new_series(kp[moved])
+        short = kp[~moved]
+        togo[short] -= gain[plain][~moved]
+        togo[short] = np.maximum(togo[short], 1)
+        down[short] += 1
+        failed = short[down[short] > 4]
+        pos[failed] = 1 - pos[failed]
+        yl[failed] = 100 - yl[failed]
+        new_series(failed)
+        possession_ends(failed)
+
+        incomplete = (event == PASS) & (complete == 0) & ~lost
+        changed = np.isin(k, failed)
+        late = late_window(qtr[k], half_sec(k), game_sec(k))
+        stop = incomplete | scored | safety | lost | changed | crossed
+        cstate[k] = np.where(stop, STOPPED, np.where(oob == 1, np.where(late, STOPPED, RESTART), RUNNING))
+        after_flag[k] = False
+
+    def add_box(k, t, event, gain, complete, intercepted, fumbled, scored):
+        def add(name, mask, value=1.0):
+            np.add.at(stats[name], (t[mask], k[mask]), value if np.isscalar(value) else value[mask])
+        dropback = event != RUN
+        add("plays", np.ones(len(k), dtype=bool))
+        add("dropbacks", dropback)
+        add("sacks", event == SACK)
+        add("pass_att", event == PASS)
+        add("completions", complete == 1)
+        add("pass_yards", complete == 1, gain)
+        add("pass_td", (complete == 1) & scored)
+        ran = (event == RUN) | (event == SCRAMBLE)
+        add("rush_att", ran)
+        add("rush_yards", ran, gain)
+        add("rush_td", ran & scored)
+        add("interceptions", intercepted == 1)
+        add("fumbles_lost", fumbled == 1)
+
+    for _ in range(max_steps):
+        g = np.flatnonzero(active)
+        if len(g) == 0:
+            break
+        ph = phase[g]
+        do_kickoffs(g[ph == KICKOFF])
+        do_pats(g[ph == PAT])
+        do_snaps(g[ph == SCRIM])
+    stats["overtime"] = qtr >= 5
+    return stats, rec.frame(season_type)

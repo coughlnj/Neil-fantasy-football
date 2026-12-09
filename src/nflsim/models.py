@@ -1,0 +1,440 @@
+"""Everything the simulator draws on, fitted from real games.
+
+Decisions with many interacting conditions (timeouts, kneels, spikes, going for two) are
+gradient-boosted classifiers on the game situation. Pass or run and fourth-down calls are
+logistic regressions. Play results are not modelled by formula: a simulated play takes
+the result of a real play run in a similar situation, so yardage, sacks, turnovers and big
+plays come in their real proportions. The clock between snaps is split into how long the
+play itself lasted and how long the offence let the play clock run before the next snap.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from .log import RESTART, RUNNING, SCRIMMAGE, STOPPED
+
+
+# ---------------------------------------------------------------- small model helpers
+def fit_logistic(x: np.ndarray, y: np.ndarray, ridge: float = 1.0) -> np.ndarray:
+    """Logistic regression by Newton's method with a small ridge penalty."""
+    w = np.zeros(x.shape[1])
+    penalty = ridge * np.eye(x.shape[1])
+    penalty[0, 0] = 0.0
+    for _ in range(40):
+        p = 1.0 / (1.0 + np.exp(-np.clip(x @ w, -30, 30)))
+        step = np.linalg.solve((x * (p * (1 - p))[:, None]).T @ x + penalty, x.T @ (y - p) - penalty @ w)
+        w += step
+        if np.abs(step).max() < 1e-8:
+            break
+    return w
+
+
+def predict(x: np.ndarray, w: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(x @ w, -30, 30)))
+
+
+def situation(down, togo, yl, score_diff, game_sec, half_sec) -> dict:
+    down, togo, yl = (np.asarray(v, dtype=float) for v in (down, togo, yl))
+    sd = np.clip(np.asarray(score_diff, dtype=float), -24, 24) / 10.0
+    game_sec, half_sec = np.asarray(game_sec, dtype=float), np.asarray(half_sec, dtype=float)
+    late = (1.0 - np.clip(game_sec, 0, 3600) / 3600.0) ** 3
+    q4 = game_sec <= 900
+    return {
+        "down": down, "log_togo": np.log(np.clip(togo, 1, 30)), "togo": np.clip(togo, 1, 30), "yl": yl / 100.0,
+        "sd": sd, "late": late, "q4": q4.astype(float), "last5": (game_sec <= 300).astype(float),
+        "two_min": (half_sec <= 120).astype(float), "trail": (sd < 0).astype(float), "lead": (sd > 0).astype(float),
+        "q1": (game_sec > 2700).astype(float), "q2": ((game_sec > 1800) & (game_sec <= 2700)).astype(float),
+        "q3": ((game_sec > 900) & (game_sec <= 1800)).astype(float),
+    }
+
+
+def pass_features(s: dict) -> np.ndarray:
+    d2, d3, d4 = (s["down"] == 2).astype(float), (s["down"] == 3).astype(float), (s["down"] == 4).astype(float)
+    return np.column_stack([
+        np.ones_like(s["yl"]), d2, d3, d4, s["log_togo"], d2 * s["log_togo"], (d3 + d4) * s["log_togo"],
+        (s["togo"] <= 1) * (d3 + d4), s["yl"], (s["yl"] <= 0.10), (s["yl"] <= 0.03), (s["yl"] >= 0.90),
+        s["sd"], s["sd"] * s["late"], s["two_min"], s["two_min"] * s["sd"],
+        s["q4"] * s["trail"], s["last5"] * s["trail"], s["q4"] * s["lead"], s["last5"] * s["lead"], s["q4"] * s["sd"],
+        s["q1"], s["q2"], s["q3"], s["q1"] * (s["down"] == 1),
+    ])
+
+
+def go_features(s: dict) -> np.ndarray:
+    return np.column_stack([
+        np.ones_like(s["yl"]), s["log_togo"], (s["togo"] <= 1), (s["togo"] <= 2), s["yl"], s["yl"] ** 2,
+        (s["yl"] <= 0.37), (s["yl"] <= 0.37) * s["log_togo"], (s["yl"] >= 0.60), s["sd"], s["sd"] * s["late"],
+        s["q4"] * s["trail"], s["last5"] * s["trail"], s["last5"] * s["trail"] * (s["sd"] < -0.8),
+        s["q4"] * s["lead"], s["two_min"],
+    ])
+
+
+def kick_features(s: dict) -> np.ndarray:
+    return np.column_stack([
+        np.ones_like(s["yl"]), s["yl"], s["yl"] ** 2, (s["yl"] <= 0.30), (s["yl"] <= 0.37), (s["yl"] <= 0.42),
+        s["log_togo"], s["sd"] * s["late"], s["two_min"],
+    ])
+
+
+DOWN_GROUP = np.array([0, 0, 1, 2, 2])
+
+
+def bucket_index(kind, down, togo, yl) -> np.ndarray:
+    """Which pool of real plays a situation draws from: kind (0 dropback, 1 run), down
+    (1st, 2nd, 3rd/4th), distance (1-2, 3-6, 7-10, 11+) and field position."""
+    dist = np.searchsorted([2, 6, 10], np.asarray(togo), side="left")
+    zone = np.searchsorted([5, 10, 20, 50], np.asarray(yl), side="left")
+    return ((np.asarray(kind) * 3 + DOWN_GROUP[np.asarray(down).astype(int)]) * 4 + dist) * 5 + zone
+
+
+N_BUCKETS = 2 * 3 * 4 * 5
+
+
+def play_bucket_distance(a: int, b: int) -> float:
+    part = lambda v: (v // 60, (v // 20) % 3, (v // 5) % 4, v % 5)
+    (ka, da, la, za), (kb, db, lb, zb) = part(a), part(b)
+    return 1000 * (ka != kb) + 3 * abs(za - zb) + 2 * abs(la - lb) + 4 * abs(da - db)
+
+
+@dataclass
+class Pool:
+    """Real outcomes grouped by bucket: draw(bucket, u) returns row numbers into the columns."""
+    start: np.ndarray
+    size: np.ndarray
+    columns: dict = field(default_factory=dict)
+
+    def draw(self, bucket, u) -> np.ndarray:
+        bucket = np.asarray(bucket, dtype=np.int64)
+        return self.start[bucket] + np.minimum((u * self.size[bucket]).astype(np.int64), self.size[bucket] - 1)
+
+
+def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size: int = 30, nearest=None) -> Pool:
+    """Group outcome columns by bucket. A bucket with too few rows borrows the rows of its
+    nearest well-stocked neighbour (`nearest(a, b)` gives the distance; by default the
+    next bucket down, then up)."""
+    bucket = np.asarray(bucket, dtype=np.int64)
+    order = np.argsort(bucket, kind="stable")
+    counts = np.bincount(bucket, minlength=n_buckets)
+    start = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    nearest = nearest or (lambda a, b: abs(a - b) + 0.5 * (b > a))
+    full = np.flatnonzero(counts >= min_size)
+    if len(full) == 0:
+        raise ValueError("no bucket has enough rows")
+    start, size = start.copy(), counts.copy()
+    for b in np.flatnonzero(counts < min_size):
+        donor = full[np.argmin([nearest(b, other) for other in full])]
+        start[b], size[b] = start[donor], counts[donor]
+    return Pool(start, size, {name: np.asarray(values)[order] for name, values in columns.items()})
+
+
+# ---------------------------------------------------------------- clock
+DURATION_BASE = {"run": 4.6, "pass": 5.0, "incomplete": 4.7, "sack": 5.8, "scramble": 6.3, "kneel": 1.5, "spike": 1.0}
+DURATION_PER_YARD = 0.10         # seconds per yard beyond the first ten
+DURATION_RETURN = 3.2            # extra seconds when the ball changes hands during the play
+
+
+def play_duration(event: np.ndarray, yards: np.ndarray, complete: np.ndarray, turnover=None) -> np.ndarray:
+    """Average seconds from snap to whistle, from plays after which the clock stopped at
+    once (incompletions, touchdowns, turnovers, late plays out of bounds)."""
+    event = np.asarray(event)
+    base = np.select([event == "run", (event == "pass") & (np.asarray(complete) == 1), event == "pass",
+                      event == "sack", event == "scramble", event == "kneel", event == "spike"],
+                     [DURATION_BASE["run"], DURATION_BASE["pass"], DURATION_BASE["incomplete"], DURATION_BASE["sack"],
+                      DURATION_BASE["scramble"], DURATION_BASE["kneel"], DURATION_BASE["spike"]], 4.5)
+    extra = 0.0 if turnover is None else DURATION_RETURN * np.asarray(turnover, dtype=float)
+    return base + DURATION_PER_YARD * np.clip(np.abs(np.asarray(yards, dtype=float)) - 10, 0, None) + extra
+
+
+N_WINDOWS, N_SCORE = 6, 5
+
+
+def tempo_window(qtr, half_sec, game_sec) -> np.ndarray:
+    """0: first three quarters (outside the last two minutes of the half), 1: last two
+    minutes of the first half, 2: fourth quarter before its last five minutes, 3: last
+    five to two minutes, 4: last two minutes, 5: overtime."""
+    qtr, half_sec, game_sec = (np.asarray(v) for v in (qtr, half_sec, game_sec))
+    return np.select([qtr >= 5, (qtr == 2) & (half_sec <= 120), (qtr == 4) & (game_sec <= 120),
+                      (qtr == 4) & (game_sec <= 300), qtr == 4], [5, 1, 4, 3, 2], 0)
+
+
+def score_group(diff) -> np.ndarray:
+    """0: down 9 or more, 1: down 1-8, 2: tied, 3: up 1-8, 4: up 9 or more."""
+    return np.searchsorted([-9, 0, 1, 9], np.asarray(diff), side="right")
+
+
+def tempo_bucket(qtr, half_sec, game_sec, diff) -> np.ndarray:
+    return tempo_window(qtr, half_sec, game_sec) * N_SCORE + score_group(diff)
+
+
+def tempo_distance(a: int, b: int) -> float:
+    wa, sa, wb, sb = a // N_SCORE, a % N_SCORE, b // N_SCORE, b % N_SCORE
+    near_window = {(3, 4): 1, (4, 3): 1, (2, 3): 1, (3, 2): 1, (5, 4): 1, (4, 5): 1, (0, 2): 1, (2, 0): 1}
+    return 10 * (wa != wb) * (1 if (wa, wb) in near_window else 3) + abs(sa - sb)
+
+
+# ---------------------------------------------------------------- decisions (gradient boosting)
+def decision_frame(qtr, half_sec, game_sec, diff, own_to, opp_to, clock_state, down, togo, yl) -> np.ndarray:
+    """Situation columns shared by the boosted decision models; `diff`, `own_to` and
+    `opp_to` are from the point of view of the team deciding."""
+    cols = [qtr, half_sec, game_sec, np.clip(diff, -30, 30), own_to, opp_to, clock_state, down, np.clip(togo, 0, 40), yl]
+    cols = np.broadcast_arrays(*[np.asarray(c, dtype=np.float32) for c in cols])
+    return np.column_stack(cols)
+
+
+DECISION_COLUMNS = ["qtr", "half_sec", "game_sec", "diff", "own_to", "opp_to", "clock_state", "down", "togo", "yl"]
+
+
+def fit_boosted(x: np.ndarray, y: np.ndarray, seed: int = 0, iters: int = 120, leaves: int = 15):
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    model = HistGradientBoostingClassifier(max_iter=iters, learning_rate=0.08, max_leaf_nodes=leaves, min_samples_leaf=40,
+                                           l2_regularization=1.0, random_state=seed)
+    model.fit(x, y)
+    return model
+
+
+def boosted_prob(model, x: np.ndarray) -> np.ndarray:
+    if len(x) == 0:
+        return np.zeros(0)
+    return model.predict_proba(x)[:, 1]
+
+
+# ---------------------------------------------------------------- the fitted model
+@dataclass
+class GameModel:
+    pass_w: np.ndarray
+    go_w: np.ndarray
+    kick_w: np.ndarray
+    fg_w: np.ndarray
+    plays: Pool                  # results of real dropbacks and runs, by situation
+    hail: Pool                   # last-second throws from far out
+    penalties: Pool              # flags that wipe out the snap
+    penalty_rate: float
+    punts: Pool                  # by field position of the punt
+    kickoffs: dict               # arrays: start (receiving team's yards to goal), return_td, recovered, seconds
+    xp_rate: float
+    two_point_rate: float
+    two_point: object            # boosted: go for two after a touchdown
+    timeout_def: object          # boosted: defence calls a timeout before this snap
+    timeout_off: object          # boosted: offence calls a timeout before this snap
+    kneel: object                # boosted: offence kneels
+    spike: object                # boosted: offence spikes
+    last_kick: object            # boosted: field goal try on first to third down
+    tempo: Pool                  # seconds run off between plays while the clock runs, by tempo_bucket
+    restart: Pool                # the same when the clock restarts on the referee's signal
+    partial: Pool                # seconds run off before a timeout stops a running clock (0 defence, 1 offence)
+    punt_seconds: np.ndarray
+    team_pace: dict = field(default_factory=dict)      # seconds a team takes over the league average, normal tempo
+    team_lean: dict = field(default_factory=dict)      # pass-or-run log-odds shift
+    summary: dict = field(default_factory=dict)
+
+
+PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
+
+
+def _next(log: pd.DataFrame, col: str) -> pd.Series:
+    return log.groupby("game")[col].shift(-1)
+
+
+def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=None, recent_seasons=None,
+        seed: int = 0, log_fn=lambda m: None) -> GameModel:
+    """Fit everything from an event log of real games (realdata.load_events).
+
+    outcome_seasons: seasons whose plays supply play results (default: all in the log).
+    recent_seasons: seasons for kickoffs and other things the rules changed recently."""
+    log = log.reset_index(drop=True)
+    seasons = sorted(log["season"].unique())
+    recent_seasons = recent_seasons or seasons[-2:]
+    outcome_seasons = outcome_seasons or seasons
+    e = log.assign(
+        diff=log["off_score"] - log["def_score"],
+        next_event=_next(log, "event"), next_home_off=_next(log, "home_off"), next_yl=_next(log, "yl"),
+        next_down=_next(log, "down"), next_clock_before=_next(log, "clock_before"), next_qtr=_next(log, "qtr"),
+        next_half_sec=_next(log, "half_sec"),
+    )
+    same_off = e["next_home_off"] == e["home_off"]
+    rp = e["event"].isin(["pass", "sack", "scramble", "run"]) & e["down"].between(1, 4) & e["yl"].between(1, 99)
+
+    # Pass or run, from recent seasons (the league's balance shifts year to year).
+    sit = lambda f: situation(f["down"], f["togo"], f["yl"], f["diff"], f["game_sec"], f["half_sec"])
+    calls = e[rp & e["season"].isin(recent_seasons)]
+    pass_w = fit_logistic(pass_features(sit(calls)), (calls["event"] != "run").to_numpy(float))
+    log_fn(f"pass-or-run model from {len(calls)} plays")
+
+    # Fourth down: go, kick or punt.
+    fourth = e[(e["down"] == 4) & e["event"].isin(["pass", "sack", "scramble", "run", "punt", "field_goal"])
+               & e["yl"].between(1, 99)]
+    went = fourth["event"].isin(["pass", "sack", "scramble", "run"]).to_numpy(float)
+    go_w = fit_logistic(go_features(sit(fourth)), went)
+    kicks = fourth[(went == 0) & (fourth["yl"] <= 47)]
+    kick_w = fit_logistic(kick_features(sit(kicks)), (kicks["event"] == "field_goal").to_numpy(float))
+    tries = e[(e["event"] == "field_goal") & e["kick_distance"].notna()]
+    dist = tries["kick_distance"].to_numpy(float) / 10.0
+    fg_w = fit_logistic(np.column_stack([np.ones_like(dist), dist, dist ** 2]), tries["fg_made"].to_numpy(float))
+
+    # Results of real dropbacks and runs. `gain` is where the next snap was (penalties after
+    # the play included); a play that ended the drive keeps its own yardage.
+    live = e[rp & e["season"].isin(outcome_seasons)].copy()
+    turnover = (live["interception"] == 1) | (live["fumble_lost"] == 1)
+    continues = (live["next_home_off"] == live["home_off"]) & live["next_event"].isin(SCRIMMAGE + ["punt", "field_goal", "penalty"]) \
+        & (live["next_qtr"].isin([1, 2]) == live["qtr"].isin([1, 2])) & (live["touchdown"] == 0) & ~turnover
+    gain = np.where(continues, live["yl"] - live["next_yl"], live["yards"])
+    gain = np.where(np.isfinite(gain), gain, live["yards"]).astype(np.int16)
+    flipped = (live["next_home_off"] != live["home_off"]) & live["next_event"].isin(SCRIMMAGE + ["punt", "field_goal", "penalty"])
+    after = np.where(turnover & flipped & live["next_yl"].notna(), live["next_yl"], np.nan)
+    kind = (live["event"] == "run").to_numpy(int)
+    bucket = bucket_index(kind, live["down"].to_numpy(int), live["togo"].to_numpy(), live["yl"].to_numpy())
+    columns = {
+        "gain": gain, "yards": live["yards"].to_numpy(np.int16), "event": live["event"].to_numpy(),
+        "complete": live["complete"].to_numpy(np.int8), "interception": live["interception"].to_numpy(np.int8),
+        "fumble_lost": live["fumble_lost"].to_numpy(np.int8), "td": live["touchdown"].to_numpy(np.int8),
+        "def_td": live["def_td"].to_numpy(np.int8), "safety": live["safety"].to_numpy(np.int8),
+        "after_turnover": after, "oob": live["oob"].to_numpy(np.int8), "penalty": live["penalty"].to_numpy(np.int8),
+        "pen_yards": live["pen_yards"].to_numpy(np.int16), "air_yards": live["air_yards"].fillna(0).to_numpy(np.int16),
+        "no_huddle": live["no_huddle"].to_numpy(np.int8), "shotgun": live["shotgun"].to_numpy(np.int8),
+        "next_first": ((live["next_down"] == 1) & continues).to_numpy(np.int8),
+    }
+    plays = build_pool(bucket, N_BUCKETS, columns, nearest=play_bucket_distance)
+    log_fn(f"play results from {len(live)} real plays")
+
+    hail_rows = e[(e["event"].isin(["pass", "sack", "scramble"])) & (e["half_sec"] <= 8) & (e["yl"] >= 40)
+                  & e["qtr"].isin([2, 4, 5])]
+    hail = build_pool(np.zeros(len(hail_rows), int), 1, {
+        "gain": hail_rows["yards"].to_numpy(np.int16), "yards": hail_rows["yards"].to_numpy(np.int16),
+        "event": hail_rows["event"].to_numpy(), "complete": hail_rows["complete"].to_numpy(np.int8),
+        "interception": hail_rows["interception"].to_numpy(np.int8), "fumble_lost": hail_rows["fumble_lost"].to_numpy(np.int8),
+        "td": hail_rows["touchdown"].to_numpy(np.int8), "def_td": hail_rows["def_td"].to_numpy(np.int8),
+        "safety": hail_rows["safety"].to_numpy(np.int8), "after_turnover": np.full(len(hail_rows), np.nan),
+        "oob": hail_rows["oob"].to_numpy(np.int8), "penalty": hail_rows["penalty"].to_numpy(np.int8),
+        "pen_yards": hail_rows["pen_yards"].to_numpy(np.int16), "air_yards": hail_rows["air_yards"].fillna(0).to_numpy(np.int16),
+        "no_huddle": hail_rows["no_huddle"].to_numpy(np.int8), "shotgun": hail_rows["shotgun"].to_numpy(np.int8),
+        "next_first": np.zeros(len(hail_rows), np.int8),
+    }, min_size=10)
+
+    # Flags that wipe out the snap: yards (+ helps the offence), automatic first down, and
+    # whether the play was run before the flag (a foul before the snap takes no time).
+    flags = e[(e["event"] == "penalty") & e["down"].between(1, 4) & e["yl"].between(1, 99)]
+    pre = flags["pre_snap"].to_numpy(bool)
+    # Time from the flag to the next snap, by whether the clock was running before it and
+    # whether it is late in a half (when the clock stays stopped).
+    flag_bucket = (flags["clock_before"] != STOPPED).to_numpy(int) * 2 + flags["late"].to_numpy(int)
+    flag_seconds = flags["elapsed"].where(flags["next_qtr"] == flags["qtr"]).fillna(0).clip(0, 45).to_numpy(float)
+    fresh = (flags["next_down"] == 1) & (flags["next_home_off"] == flags["home_off"])
+    moved = np.where(flags["next_home_off"] == flags["home_off"], flags["yl"] - flags["next_yl"], flags["pen_yards"])
+    moved = np.where(np.isfinite(moved), moved, flags["pen_yards"])
+    penalties = build_pool(flag_bucket, 4, {
+        "yards": moved.astype(np.int16), "first_down": fresh.to_numpy(), "pre_snap": pre, "seconds": flag_seconds})
+    penalty_rate = float(len(flags) / (len(flags) + rp.sum()))
+
+    # Punts: where the other side takes over, return touchdowns, time used.
+    punted = e[(e["event"] == "punt") & e["yl"].between(1, 99)]
+    other = punted["next_home_off"] != punted["home_off"]
+    returned = punted["def_td"] == 1
+    usable = (other & punted["next_yl"].notna()) | returned
+    punted, returned, other = punted[usable], returned[usable], other[usable]
+    zone = np.searchsorted([50, 60, 70, 80], punted["yl"].to_numpy(), side="left")
+    punts = build_pool(zone, 5, {"next_yl": punted["next_yl"].fillna(75).to_numpy(float), "return_td": returned.to_numpy(),
+                                 "seconds": punted["elapsed"].fillna(9).clip(0, 25).to_numpy(float),
+                                 "penalty": punted["penalty"].to_numpy(np.int8)})
+
+    # Kickoffs under the current rules: where the receiving team starts.
+    ko = e[(e["event"] == "kickoff") & e["season"].isin(recent_seasons)]
+    rec_td = ko["touchdown"] == 1
+    kept = (ko["next_home_off"] != ko["home_off"]) & ~rec_td        # the kicking team has the ball next
+    ok = rec_td | ko["next_yl"].notna()
+    ko, rec_td, kept = ko[ok], rec_td[ok], kept[ok]
+    kickoffs = {"start": ko["next_yl"].fillna(65).to_numpy(float), "return_td": rec_td.to_numpy(),
+                "recovered": kept.to_numpy(), "seconds": ko["elapsed"].fillna(0).clip(0, 15).to_numpy(float),
+                "penalty": ko["penalty"].to_numpy(np.int8)}
+
+    # Tries after touchdowns.
+    pats = e[e["event"].isin(["extra_point", "two_point"]) & e["season"].isin(recent_seasons)]
+    xp_rate = float(pats.loc[pats["event"] == "extra_point", "xp_good"].mean())
+    two_point_rate = float(pats.loc[pats["event"] == "two_point", "two_pt_good"].mean())
+    pat_all = e[e["event"].isin(["extra_point", "two_point"])]
+    x = decision_frame(pat_all["qtr"], pat_all["half_sec"], pat_all["game_sec"], pat_all["diff"], pat_all["off_to"],
+                       pat_all["def_to"], STOPPED, 0, 0, 0)
+    two_point = fit_boosted(x, (pat_all["event"] == "two_point").to_numpy(int), seed, iters=80)
+
+    # The clock. Before each snap: who called a timeout, if anyone.
+    snaps = e[e["event"].isin(SCRIMMAGE + ["punt", "field_goal"]) & e["down"].between(1, 4)].copy()
+    shift = lambda col, k: log.groupby("game")[col].shift(k).reindex(snaps.index)
+    called = shift("event", 1) == "timeout"
+    prev_by_off = shift("by_off", 1)
+    # The clock as the previous play left it, and the seconds left when it ended: that is
+    # when a timeout to stop the clock is called.
+    state = np.where(called, shift("clock_before", 1), snaps["clock_before"])
+    k = np.where(called, 2, 1)
+    prev_half = np.where(called, shift("half_sec", 2), shift("half_sec", 1))
+    prev_qtr = np.where(called, shift("qtr", 2), shift("qtr", 1))
+    prev_event = np.where(called, shift("event", 2), shift("event", 1))
+    prev_yards = np.where(called, shift("yards", 2), shift("yards", 1))
+    prev_complete = np.where(called, shift("complete", 2), shift("complete", 1))
+    ended = prev_half - play_duration(prev_event, np.nan_to_num(prev_yards), np.nan_to_num(prev_complete))
+    usable = (prev_qtr == snaps["qtr"]) & np.isfinite(ended) & (state != STOPPED)
+    when = np.where(usable, np.maximum(ended, snaps["half_sec"]), snaps["half_sec"])
+    gs = np.where(snaps["qtr"] <= 4, when + 1800 * (snaps["qtr"] <= 2), 0.0)
+    for name, by in (("defence", 0), ("offence", 1)):
+        own_diff = snaps["diff"] if by else -snaps["diff"]
+        own_to = snaps["off_to"] if by else snaps["def_to"]
+        opp_to = snaps["def_to"] if by else snaps["off_to"]
+        own_to = own_to + (called & (prev_by_off == by))                       # the count before the timeout
+        x = decision_frame(snaps["qtr"], when, gs, own_diff, own_to, opp_to, state, snaps["down"], snaps["togo"], snaps["yl"])
+        y = (called & (prev_by_off == by)).to_numpy(int)
+        keep = own_to.to_numpy() > 0
+        model = fit_boosted(x[keep], y[keep], seed)
+        if by:
+            timeout_off = model
+        else:
+            timeout_def = model
+        log_fn(f"{name} timeouts: {int(y[keep].sum())} in {int(keep.sum())} chances")
+
+    # Kneels, spikes and last-second field goals, from the offence's point of view.
+    xo = decision_frame(snaps["qtr"], snaps["half_sec"], snaps["game_sec"], snaps["diff"], snaps["off_to"], snaps["def_to"],
+                        snaps["clock_before"], snaps["down"], snaps["togo"], snaps["yl"])
+    kneel = fit_boosted(xo, (snaps["event"] == "kneel").to_numpy(int), seed, iters=80)
+    spike = fit_boosted(xo, (snaps["event"] == "spike").to_numpy(int), seed, iters=80)
+    early_fg = (snaps["down"] <= 3).to_numpy()
+    last_kick = fit_boosted(xo[early_fg], (snaps["event"] == "field_goal").to_numpy(int)[early_fg], seed, iters=80)
+
+    # Seconds the offence lets run before snapping, after a play that left the clock running.
+    dur = play_duration(e["event"], e["yards"], e["complete"])
+    nxt_snap = e["next_event"].isin(SCRIMMAGE + ["punt", "field_goal", "penalty"]) & (e["next_qtr"] == e["qtr"])
+    two_minute = e["qtr"].isin([2, 4]) & (e["half_sec"] > 120) & (e["next_half_sec"] <= 120)
+    base = rp & e["elapsed"].notna() & nxt_snap & ~two_minute & (e["next_home_off"] == e["home_off"])
+    after_state = e["next_clock_before"]
+    runoff = (e["elapsed"] - dur).clip(0, 45)
+    # The tempo context is judged after the play: the score is unchanged on these plays.
+    sec_after = e["half_sec"] - dur
+    game_after = e["game_sec"] - dur * (e["qtr"] <= 4)
+    # Tempo has been slowing from season to season: use the recent ones.
+    base = base & e["season"].isin(recent_seasons)
+    run_rows = base & (after_state == RUNNING)
+    tb = tempo_bucket(e.loc[run_rows, "qtr"], sec_after[run_rows], game_after[run_rows], e.loc[run_rows, "diff"])
+    tempo = build_pool(tb, N_WINDOWS * N_SCORE, {"seconds": runoff[run_rows].to_numpy(float),
+                                                 "team": e.loc[run_rows, "home_off"].to_numpy()}, min_size=40,
+                       nearest=tempo_distance)
+    # After a play out of bounds (0) or a flag (1) early in a half, the clock restarts on the
+    # referee's signal. A flag's runoff is measured from the flag itself (no play time).
+    rs = base & (after_state == RESTART)
+    flagged = (e["event"] == "penalty") & e["elapsed"].notna() & nxt_snap & (after_state == RESTART) \
+        & (e["next_home_off"] == e["home_off"]) & e["season"].isin(recent_seasons)
+    flag_runoff = (e["elapsed"] - np.where(e["pre_snap"] == 1, 0.0, 4.8)).clip(0, 45)
+    restart = build_pool(np.r_[np.zeros(int(rs.sum()), int), np.ones(int(flagged.sum()), int)], 2,
+                         {"seconds": np.r_[runoff[rs].to_numpy(float), flag_runoff[flagged].to_numpy(float)]})
+    # Before a timeout that stops a running clock.
+    to_next = (e["next_event"] == "timeout") & rp & e["elapsed"].notna() & (after_state != STOPPED)
+    nxt_by_off = _next(log, "by_off")
+    who = nxt_by_off[to_next].fillna(0).astype(int).to_numpy()
+    partial = build_pool(who, 2, {"seconds": runoff[to_next].to_numpy(float)}, min_size=20)
+    punt_seconds = punted["elapsed"].fillna(9).clip(4, 20).to_numpy(float)
+
+    summary = {"games": int(log["game"].nunique()), "plays": int(rp.sum()), "seasons": [int(s) for s in seasons],
+               "pass_rate": float((calls["event"] != "run").mean()), "penalty_rate": penalty_rate}
+    return GameModel(pass_w=pass_w, go_w=go_w, kick_w=kick_w, fg_w=fg_w, plays=plays, hail=hail, penalties=penalties,
+                     penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
+                     two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, timeout_off=timeout_off,
+                     kneel=kneel, spike=spike, last_kick=last_kick, tempo=tempo, restart=restart, partial=partial,
+                     punt_seconds=punt_seconds, summary=summary)

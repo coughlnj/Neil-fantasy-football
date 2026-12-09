@@ -292,6 +292,15 @@ Links between offenses and the opposing defense were checked with both sides adj
 
 Known gaps: teammates still move together a little less than in real games, since receivers do not share good days; the two lead running backs move against each other a little too much (-0.09 against -0.03 over 2019-2025), since lead backs leave very early twice as often as in real games (under a quarter of their usual snaps: 3.2% against 1.6%); passing yardage still varies a little less than in real games (62.7 against 66.6); and every play is independent given the situation.
 
+## Game simulator in development (nflsim)
+
+`src/nflsim/` is a new simulator, built as its own package, that plays games snap by snap with the real game clock, play clock, timeouts, two-minute drill, kneel-downs, spikes and overtime rules. The aim is a play-by-play that cannot be told from a real one. It is not used by the weekly run yet. The plan, the realism measures and progress so far are in `docs/simulator_plan.md`.
+
+```
+pip install -e ".[dev,sim]"
+python -m nflsim check        # replay the 2025-26 games and report how real the simulated ones look
+```
+
 ## Testing the simulators on past weeks
 
 ```
@@ -408,7 +417,9 @@ pytest
 | Path          | Contents                                   |
 |---------------|--------------------------------------------|
 | `src/ffsim/`  | The tools                                  |
+| `src/nflsim/` | The game simulator in development          |
 | `contests/`   | Contest definitions                        |
 | `data/`       | Projections; `data/raw/` is not committed  |
 | `notes/`      | Strategy and league notes                  |
+| `docs/`       | Plans                                      |
 | `tests/`      | Automated tests                            |

@@ -1,0 +1,80 @@
+"""Fit the simulator, replay real games with their betting lines, and report how real
+the simulated games look.
+
+    python -m nflsim check --test-seasons 2025 2026
+"""
+from __future__ import annotations
+
+import argparse
+import time
+
+import numpy as np
+import pandas as pd
+
+from . import benchmark as B
+from . import models as M
+from . import teams as T
+from .realdata import load_events
+
+
+def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, recent_seasons=None, reps: int = 2,
+        seed: int = 0, log=print) -> dict:
+    """Returns a dict of report tables; prints progress with `log`."""
+    test_seasons = list(test_seasons or [2025, 2026])
+    fit_seasons = list(fit_seasons or range(min(test_seasons) - 4, max(test_seasons) + 1))
+    recent_seasons = list(recent_seasons or test_seasons)
+    t = time.time()
+    events, games = load_events(pbp_dir, sorted(set(fit_seasons) | set(test_seasons)))
+    events = events[events["season_type"] == "REG"].reset_index(drop=True)
+    games = games[games["season_type"] == "REG"]
+    model = M.fit(events[events["season"].isin(fit_seasons)].reset_index(drop=True), recent_seasons=recent_seasons)
+    log(f"fitted on {len(fit_seasons)} seasons in {time.time() - t:.0f}s")
+    real = events[events["season"].isin(test_seasons)]
+    named = T.with_teams(real, games)
+    qmap = T.QualityMap(model, seed=seed)
+    logs = []
+    for season in test_seasons:
+        part = named[named["season"] == season]
+        lean, pace = T.team_lean(part, model), T.team_pace(part)
+        _, sim = T.replay(model, games[games["season"] == season], lean, pace, reps=reps, seed=seed + season, qmap=qmap)
+        logs.append(sim)
+    sim = pd.concat(logs, ignore_index=True)
+    log(f"replayed {sim['game'].nunique()} games ({reps} per real game) in {time.time() - t:.0f}s")
+
+    out = {"model": model, "real_log": real, "sim_log": sim}
+    for level, features in (("game", B.game_features), ("drive", B.drive_features), ("play", B.play_features)):
+        r, s = features(real), features(sim)
+        out[f"{level}_table"] = B.compare(r, s)
+        out[f"{level}_test"] = B.classifier_test(r, s, seed=seed)
+    out["pace_real"], out["pace_sim"] = B.pace_table(real), B.pace_table(sim)
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m nflsim")
+    sub = parser.add_subparsers(dest="command", required=True)
+    check = sub.add_parser("check", help="how real do simulated games look")
+    check.add_argument("--pbp-dir", default="data/raw/pbp")
+    check.add_argument("--fit-seasons", type=int, nargs="*")
+    check.add_argument("--test-seasons", type=int, nargs="*", default=[2025, 2026])
+    check.add_argument("--reps", type=int, default=2)
+    check.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args(argv)
+    pd.set_option("display.width", 200)
+    pd.set_option("display.max_rows", 200)
+    out = run(args.pbp_dir, args.fit_seasons, args.test_seasons, reps=args.reps, seed=args.seed)
+    for level in ("game", "drive", "play"):
+        test = out[f"{level}_test"]
+        print(f"\n== {level}s: a classifier tells real from simulated with AUC {test['auc']:.3f} "
+              f"(+/- {test['auc_sd']:.3f}; 0.5 = cannot tell)")
+        print("what gives it away:")
+        print(test["importance"].head(8).to_string())
+        print(out[f"{level}_table"].to_string())
+    print("\n== seconds between snaps, real")
+    print(out["pace_real"].to_string())
+    print("\n== seconds between snaps, simulated")
+    print(out["pace_sim"].to_string())
+
+
+if __name__ == "__main__":
+    main()
