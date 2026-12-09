@@ -13,6 +13,8 @@ dependencies = ["numpy>=1.26", "scipy>=1.11", "pandas>=2.0"]
 dev = ["pytest"]
 # The play-by-play game simulator (src/nflsim) fits its decision models with scikit-learn.
 sim = ["scikit-learn>=1.4"]
+# Grading on an NVIDIA graphics card (`ffsim --gpu ...`); [ctk] brings the CUDA libraries with it.
+gpu = ["cupy-cuda12x[ctk]>=14"]
 
 [project.scripts]
 ffsim = "ffsim.cli:main"

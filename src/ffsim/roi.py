@@ -16,53 +16,169 @@ def lineup_scores(lineups: np.ndarray, scores: np.ndarray) -> np.ndarray:
     return total
 
 
+def _columns(xp, lineups):
+    """A lineup array's roster slots as separate index arrays, ready for take()."""
+    lineups = np.asarray(lineups)
+    return [xp.asarray(np.ascontiguousarray(lineups[:, slot], dtype=np.intp)) for slot in range(lineups.shape[1])]
+
+
+def _totals(xp, slates, columns):
+    """Each lineup's score in each slate, shape (slates, lineups). `slates` is (slates,
+    players) and `columns` the lineups' slots (see _columns). Summed slot by slot in
+    float32, exactly as lineup_scores does. On the processor one slate at a time, so the
+    running totals stay in its cache (twice as fast as the whole batch at once)."""
+    total = xp.zeros((slates.shape[0], len(columns[0])), dtype=xp.float32)
+    if xp is np:
+        for row, slate in zip(total, slates):
+            for column in columns:
+                row += slate[column]
+        return total
+    for column in columns:
+        total += xp.take(slates, column, axis=1)
+    return total
+
+
+def _sort_keys(xp, values):
+    """Unsigned 32-bit keys that sort in the same order as the float32 values."""
+    bits = (values.astype(xp.float32, copy=False) + xp.float32(0.0)).view(xp.uint32)   # -0.0 counts as 0.0
+    sign = xp.uint32(0x80000000)
+    return xp.where(bits >= sign, ~bits, bits | sign)
+
+
+def _place_by_row(xp, top, values, everyone: bool):
+    """Where the (slate, candidate) pairs that reach the sorted top of the field fall in
+    it. top: (slates, width), each row sorted ascending; values: (slates, candidates).
+    With `everyone` (top is the whole field), every pair counts. Returns the pairs' flat
+    indices into values, the field scores above each, and those level with it. Row by
+    row, which suits a processor's cache."""
+    n_rows, n_cand = values.shape
+    width = top.shape[1]
+    found, above, tied = [], [], []
+    for r in range(n_rows):
+        row, mine = top[r], values[r]
+        live = np.arange(n_cand) if everyone else np.flatnonzero(mine >= row[0])
+        if len(live):
+            right = np.searchsorted(row, mine[live], side="right")
+            found.append(live + r * n_cand)
+            above.append(width - right)
+            tied.append(right - np.searchsorted(row, mine[live], side="left"))
+    if not found:
+        empty = np.zeros(0, dtype=np.intp)
+        return empty, empty, empty
+    return np.concatenate(found), np.concatenate(above), np.concatenate(tied)
+
+
+def _place_at_once(xp, top, values, everyone: bool):
+    """The same as _place_by_row in one search over every row, for the graphics card:
+    each row's keys are put in their own range by the row number."""
+    n_rows, n_cand = values.shape
+    width = top.shape[1]
+    found = xp.arange(values.size) if everyone else xp.flatnonzero(values >= top[:, :1])
+    row = found // n_cand
+    shift = xp.uint64(32)
+    flat = ((xp.arange(n_rows, dtype=xp.uint64) << shift)[:, None] | _sort_keys(xp, top).astype(xp.uint64)).ravel()
+    query = (row.astype(xp.uint64) << shift) | _sort_keys(xp, values.ravel()[found]).astype(xp.uint64)
+    start = row.astype(xp.int64) * width
+    right = xp.searchsorted(flat, query, side="right") - start
+    left = xp.searchsorted(flat, query, side="left") - start
+    return found, width - right, right - left
+
+
+_PLACE_AT_ONCE = False      # tests set this to check the graphics-card method on the processor
+
+
 def evaluate(
     candidates: np.ndarray, field: np.ndarray, scores: np.ndarray, contest: Contest, chunk: int = 200,
-    keep_payouts: bool = False,
+    keep_payouts: bool = False, threads: int | None = None,
 ):
     """Expected ROI and finish rates for each candidate, over every simulated slate.
     With keep_payouts, also returns every candidate's prize in every slate.
 
     `field` is one array of opponent lineups, or a list of equally sized ones (ownership
-    scenarios); the simulated slates are then shared out between them in turn."""
+    scenarios); the simulated slates are then shared out between them in turn, `chunk`
+    slates at a time.
+
+    Each candidate is placed among the field slate by slate. Only the top of the field
+    can matter (a lineup with more opponents ahead than are paid wins nothing and is not
+    in the top 1%), so only that part is sorted, and ties at its edge are counted over
+    the whole field. Slates are graded on several processor threads, or on the graphics
+    card (see backend.py), with the same answers as placing every candidate in the whole
+    sorted field one slate at a time."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import backend
+
+    xp = backend.xp()
     fields = [field] if isinstance(field, np.ndarray) else list(field)
     if len({len(f) for f in fields}) != 1:
         raise ValueError("opponent fields must all be the same size")
-    field = fields[0]
-    n_field, n_sims = len(field), scores.shape[1]
+    n_field, n_sims, n_cand = len(fields[0]), scores.shape[1], len(candidates)
     scale = (contest.entries - 1) / (n_field + 1)
     paid = len(contest.payouts)
-    total = np.zeros(len(candidates))
-    total_sq = np.zeros(len(candidates))
-    wins = np.zeros(len(candidates))
-    top1 = np.zeros(len(candidates))
-    top01 = np.zeros(len(candidates))
-    cashes = np.zeros(len(candidates))
-    dupes = np.zeros(len(candidates))
-    payouts = np.zeros((len(candidates), n_sims), dtype=np.float32) if keep_payouts else None
-
+    # With this many opponents ahead a lineup wins nothing and finishes outside the top 1%.
+    cutoff = int(np.ceil(max(paid, 0.01 * contest.entries) / scale)) + 1
+    keep = min(n_field, cutoff + 1)           # how much of the top of the field is sorted
+    cum = xp.asarray(np.concatenate([[0.0], np.cumsum(contest.payouts)]))
+    places = xp.arange(len(cum), dtype=xp.float64)
+    field_columns = [_columns(xp, f) for f in fields]
+    place = _place_at_once if (xp is not np or _PLACE_AT_ONCE) else _place_by_row
+    payouts = np.zeros((n_cand, n_sims), dtype=np.float32) if keep_payouts else None
     chunk = min(chunk, max(1, -(-n_sims // len(fields))))      # every scenario gets its share of slates
-    for turn, start in enumerate(range(0, n_sims, chunk)):
-        block = scores[:, start : start + chunk]
-        field_scores = np.sort(lineup_scores(fields[turn % len(fields)], block), axis=0)
-        cand_scores = lineup_scores(candidates, block)
-        for col in range(block.shape[1]):
-            left = np.searchsorted(field_scores[:, col], cand_scores[:, col], side="left")
-            right = np.searchsorted(field_scores[:, col], cand_scores[:, col], side="right")
-            above, tied = n_field - right, right - left
-            prize = contest.expected_payout(above, tied, n_field)
-            rank = (above + 0.5) * scale + 1
-            total += prize
-            if keep_payouts:
-                payouts[:, start + col] = prize
-            total_sq += prize**2
-            wins += (above == 0) / np.maximum((tied + 1) * scale, 1.0)
-            top1 += rank <= 0.01 * contest.entries
-            top01 += rank <= 0.001 * contest.entries
-            cashes += rank <= paid
-            if start == 0 and col == 0:
-                dupes = tied * scale
+    group = max(1, 4_000_000 // chunk)      # candidates at a time, to keep each step's arrays small
 
+    def grade(turn: int, start: int):
+        block = np.ascontiguousarray(scores[:, start : start + chunk].T)
+        n_slates = block.shape[0]
+        slates = xp.asarray(block)
+        field_scores = _totals(xp, slates, field_columns[turn % len(fields)])
+        if keep < n_field and xp is np:
+            top = np.sort(np.partition(field_scores, n_field - keep, axis=1)[:, n_field - keep :], axis=1)
+        else:
+            top = xp.sort(field_scores, axis=1)[:, n_field - keep :]
+        sums = np.zeros((6, n_cand))
+        dupes = np.zeros(n_cand) if start == 0 else None
+        for lo in range(0, n_cand, group):
+            members = candidates[lo : lo + group]
+            size = len(members)
+            mine = _totals(xp, slates, _columns(xp, members))
+            found, above, tied = place(xp, top, mine, keep == n_field)
+            if keep < n_field and len(found):
+                # Level with the lowest sorted score: more of the same score may sit below it.
+                slate_of, cand_of = found // size, found % size
+                edge = backend.to_host(xp.flatnonzero((mine.ravel()[found] == top[slate_of, 0]) & (above < cutoff)))
+                for k in edge.tolist():
+                    s, c = int(slate_of[k]), int(cand_of[k])
+                    tied[k] = int((field_scores[s] == mine[s, c]).sum())
+            cand = found % size
+            first, last = above * scale, (above + tied + 1) * scale
+            prize = (xp.interp(last, places, cum) - xp.interp(first, places, cum)) / (last - first)
+            rank = (above + 0.5) * scale + 1
+            weights = [prize, prize**2, (above == 0) / xp.maximum((tied + 1) * scale, 1.0),
+                       rank <= 0.01 * contest.entries, rank <= 0.001 * contest.entries, rank <= paid]
+            for k, w in enumerate(weights):
+                sums[k, lo : lo + size] = backend.to_host(xp.bincount(cand, weights=w.astype(xp.float64), minlength=size))
+            if keep_payouts:
+                block_pay = np.zeros((size, n_slates), dtype=np.float32)
+                block_pay[backend.to_host(cand), backend.to_host(found // size)] = backend.to_host(prize)
+                payouts[lo : lo + size, start : start + n_slates] = block_pay
+            if dupes is not None:
+                # Duplicates: opponents level with each candidate in the first slate, over the whole field.
+                row = xp.sort(field_scores[0])
+                level = xp.searchsorted(row, mine[0], side="right") - xp.searchsorted(row, mine[0], side="left")
+                dupes[lo : lo + size] = backend.to_host(level * scale)
+        return sums, dupes
+
+    jobs = list(enumerate(range(0, n_sims, chunk)))
+    workers = 1 if xp is not np else min(threads or backend.threads(), len(jobs))
+    if workers > 1:
+        with ThreadPoolExecutor(workers) as pool:
+            graded = list(pool.map(lambda job: grade(*job), jobs))
+    else:
+        graded = [grade(*job) for job in jobs]
+    total, total_sq, wins, top1, top01, cashes = np.zeros((6, n_cand))
+    for sums, _ in graded:          # in slate order, so the answer never depends on the threads
+        total, total_sq, wins, top1, top01, cashes = (a + b for a, b in zip((total, total_sq, wins, top1, top01, cashes), sums))
+    dupes = graded[0][1]
     mean_prize = total / n_sims
     variance = np.maximum(total_sq / n_sims - mean_prize**2, 0)
     results = pd.DataFrame(
@@ -205,18 +321,15 @@ def pick_portfolio_for_growth(
     return np.array(chosen, dtype=int)
 
 
-CALIBRATION_LINEUPS = 1500
-
-
 def calibration_lineups(players: pd.DataFrame, settings: dict, fields: list, seed: int | None) -> np.ndarray | None:
     """Typical opponent lineups, drawn fresh from the projected-ownership field, used to
     measure how far grading against shaken-ownership fields lifts every ROI. None when
     there is only one field (no shaking, nothing to correct)."""
     if not isinstance(fields, list) or len(fields) <= 1:
         return None
-    from .field import sample_field
+    from .field import CALIBRATION_LINEUPS, CALIBRATION_SEED, sample_field
 
-    return sample_field(players, settings, CALIBRATION_LINEUPS, None if seed is None else seed + 5003)[0]
+    return sample_field(players, settings, CALIBRATION_LINEUPS, None if seed is None else seed + CALIBRATION_SEED)[0]
 
 
 def calibration_factor(calibration: pd.DataFrame | None, contest: Contest) -> float:

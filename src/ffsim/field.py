@@ -405,35 +405,137 @@ def sample_field_scenarios(players: pd.DataFrame, settings: dict, n: int, seed: 
     """Opponent fields for grading: one per ownership scenario (a single field from the
     projected ownership when scenarios are switched off). With a seed and `cache_dir`, the
     fields are kept on disk, keyed by every input they depend on, and reused by later
-    commands on the same slate (building them takes several minutes)."""
-    path = None
-    if cache_dir and seed is not None:
-        path = os.path.join(cache_dir, f"fields_{_field_key(players, settings, n, seed)[:24]}.npz")
-        if os.path.exists(path):
-            with np.load(path) as stored:
-                fields = [stored[k] for k in sorted(stored.files, key=lambda f: int(f.split("_")[1]))]
-            log(f"Opponent fields reused from {path}.")
-            return fields
-    fields = _sample_field_scenarios(players, settings, n, seed, log)
-    if path:
-        os.makedirs(cache_dir, exist_ok=True)
-        small = np.int16 if len(players) < 32000 else np.int32
-        np.savez_compressed(path + ".part.npz", **{f"field_{k}": f.astype(small) for k, f in enumerate(fields)})
-        os.replace(path + ".part.npz", path)
-    return fields
+    commands on the same slate (building them takes several minutes). Large fields are
+    built side by side in separate processes, with the same results."""
+    return FieldScenarios(players, settings, n, seed, cache_dir).fields(log)
 
 
-def _sample_field_scenarios(players: pd.DataFrame, settings: dict, n: int, seed: int | None, log):
-    count = int(settings["field"].get("ownership_scenarios", 1) or 1)
-    if count <= 1 or players["ownership"].isna().all():
-        return [sample_field(players, settings, n, seed)[0]]
-    rng = np.random.default_rng(None if seed is None else seed + 7919)
-    fields = []
-    for k in range(count):
-        version = players.assign(ownership=shaken_ownership(players, settings, rng))
-        fields.append(sample_field(version, settings, n, None if seed is None else seed + 101 * (k + 1))[0])
-        log(f"Ownership scenario {k + 1} of {count}: opponent field sampled.")
-    return fields
+# Lineups drawn from the projected-ownership field to measure how far the shaken-ownership
+# fields lift every ROI (see roi.calibration_lineups), and the seed offset they use.
+CALIBRATION_LINEUPS = 1500
+CALIBRATION_SEED = 5003
+_CALIBRATION_PARTS = ("lineups", "realised", "groups")      # what sample_field_by_group returns
+# Below this many lineups in all, fields are quicker to build here than to start processes for.
+PARALLEL_MIN_LINEUPS = 20_000
+
+
+class FieldScenarios:
+    """The grading fields of sample_field_scenarios, started now and collected with
+    fields(). Large ones are built in other processes (one per field, as many at once as
+    there are processor cores) while this one carries on, for example sampling the main
+    field and searching for candidates. With `calibration`, the calibration lineups (see
+    roi.calibration_lineups) are built alongside, kept in this process's cache and stored
+    with the fields. Every field comes out exactly as it would built here, one after another."""
+
+    def __init__(self, players: pd.DataFrame, settings: dict, n: int, seed: int | None = None,
+                 cache_dir: str | None = None, calibration: bool = False, workers: int | None = None):
+        self.players, self.settings, self.n, self.seed = players, settings, n, seed
+        self.path, self.stored, self.stored_calibration = None, None, False
+        count = int(settings["field"].get("ownership_scenarios", 1) or 1)
+        self.single = count <= 1 or players["ownership"].isna().all()
+        calibration_job = None
+        if calibration and not self.single and seed is not None:
+            calibration_job = (players, settings, CALIBRATION_LINEUPS, seed + CALIBRATION_SEED)
+        if cache_dir and seed is not None:
+            self.path = os.path.join(cache_dir, f"fields_{_field_key(players, settings, n, seed)[:24]}.npz")
+            if os.path.exists(self.path):
+                with np.load(self.path) as stored:
+                    names = sorted((f for f in stored.files if f.startswith("field_")), key=lambda f: int(f.split("_")[1]))
+                    self.stored = [stored[f] for f in names]
+                    # The calibration lineups are kept in the same file (building them takes a minute or more).
+                    if calibration_job is not None and all(f"calibration_{p}" in stored.files for p in _CALIBRATION_PARTS):
+                        _remember(calibration_job, tuple(stored[f"calibration_{p}"] for p in _CALIBRATION_PARTS))
+                        self.stored_calibration = True
+        jobs = []
+        if self.stored is None and not self.single:
+            # The ownership versions are drawn here, in order, so each field gets the same one
+            # it would get built here.
+            rng = np.random.default_rng(None if seed is None else seed + 7919)
+            for k in range(count):
+                version = players.assign(ownership=shaken_ownership(players, settings, rng))
+                jobs.append((version, settings, n, None if seed is None else seed + 101 * (k + 1)))
+        self.grading = len(jobs)
+        self.calibration_job = calibration_job
+        if calibration_job is not None and _field_key(*calibration_job) not in _FIELD_CACHE:
+            jobs.append(calibration_job)
+        # Fields already in this process's cache need no building.
+        self.jobs = [job for job in jobs if job[3] is None or _field_key(*job) not in _FIELD_CACHE]
+        workers = min(len(self.jobs), workers or os.cpu_count() or 1)
+        big = sum(job[2] for job in self.jobs) >= PARALLEL_MIN_LINEUPS
+        self.pool = _process_pool(workers) if big and workers > 1 else None
+        self.futures = [self.pool.submit(_sample_field_by_group, *job) for job in self.jobs] if self.pool else None
+        self.all_jobs = jobs
+
+    def fields(self, log=lambda m: None) -> list[np.ndarray]:
+        """Wait for the fields and return the grading ones."""
+        built = {}
+        if self.pool is not None:
+            try:
+                for job, future in zip(self.jobs, self.futures):
+                    built[id(job)] = future.result()
+            finally:
+                self.pool.shutdown()
+                self.pool = None
+            for job in self.jobs:
+                _remember(job, built[id(job)])
+        grading = []
+        for k, job in enumerate(self.all_jobs):
+            if id(job) in built and job[3] is None:       # no seed, so not in the cache: use it as built
+                lineups = built[id(job)][0]
+            else:                                         # from the cache, or built here now
+                lineups = sample_field_by_group(*job)[0]
+            if k < self.grading:
+                grading.append(lineups)
+                log(f"Ownership scenario {k + 1} of {self.grading}: opponent field sampled.")
+        if self.stored is not None:
+            log(f"Opponent fields reused from {self.path}.")
+            if self.calibration_job is not None and not self.stored_calibration:
+                self._save(self.stored)       # a file from before calibration lineups were kept: add them
+            return self.stored
+        fields = [sample_field(self.players, self.settings, self.n, self.seed)[0]] if self.single else grading
+        if self.path:
+            self._save(fields)
+        return fields
+
+    def _save(self, fields: list[np.ndarray]) -> None:
+        """Keep the fields on disk (as small integers), with the calibration lineups when asked for."""
+        small = np.int16 if len(self.players) < 32000 else np.int32
+        parts = {f"field_{k}": f.astype(small) for k, f in enumerate(fields)}
+        if self.calibration_job is not None:
+            lineups, realised, groups = sample_field_by_group(*self.calibration_job)    # from this process's cache
+            parts.update(calibration_lineups=lineups, calibration_realised=realised, calibration_groups=groups)
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        np.savez_compressed(self.path + ".part.npz", **parts)
+        os.replace(self.path + ".part.npz", self.path)
+
+    def cancel(self) -> None:
+        """Stop building, without waiting for fields in progress (after an error)."""
+        if self.pool is None:
+            return
+        for process in list((getattr(self.pool, "_processes", None) or {}).values()):
+            process.terminate()
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.pool = None
+
+
+def _process_pool(workers: int):
+    """Worker processes started fresh (not copied from this one), which works the same on
+    Linux, macOS and Windows and is safe while this process runs threads."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    return ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+
+
+def _remember(job: tuple, value: tuple) -> None:
+    """Keep a field built in another process in this process's cache (see sample_field_by_group)."""
+    players, settings, n, seed = job
+    if seed is None:
+        return
+    key = _field_key(players, settings, n, seed)
+    if key not in _FIELD_CACHE and len(_FIELD_CACHE) >= _FIELD_CACHE_LIMIT:
+        _FIELD_CACHE.pop(next(iter(_FIELD_CACHE)))
+    _FIELD_CACHE[key] = value
 
 
 def field_report(lineups: np.ndarray, players: pd.DataFrame, settings: dict) -> pd.DataFrame:

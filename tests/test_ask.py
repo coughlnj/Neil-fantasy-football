@@ -82,3 +82,26 @@ def test_opponent_fields_are_kept_on_disk(players, settings, tmp_path):
     assert all((a == b).all() for a, b in zip(first, again))
     sample_field_scenarios(players, quick, 1500, seed=4, cache_dir=str(tmp_path))      # other inputs, another file
     assert len(list(tmp_path.glob("fields_*.npz"))) == 2
+
+
+def test_calibration_lineups_are_kept_with_the_fields(players, settings, tmp_path):
+    """Questions after a weekly run need not rebuild the calibration lineups, and a file
+    saved before they were kept gets them added."""
+    from ffsim import field as field_module
+    from ffsim.field import FieldScenarios
+    from ffsim.roi import calibration_lineups
+
+    quick = {**settings, "field": {**settings["field"], "calibration_rounds": 1, "calibration_lineups": 800, "ownership_scenarios": 2}}
+    field_module._FIELD_CACHE.clear()
+    fields = sample_field_scenarios(players, quick, 1500, seed=3, cache_dir=str(tmp_path))     # no calibration kept
+    want = calibration_lineups(players, quick, fields, 3)
+    field_module._FIELD_CACHE.clear()                       # each command is a new process
+    older = FieldScenarios(players, quick, 1500, seed=3, cache_dir=str(tmp_path), calibration=True)
+    assert len(older.jobs) == 1                             # only the calibration lineups to build
+    older.fields()
+    field_module._FIELD_CACHE.clear()
+    later = FieldScenarios(players, quick, 1500, seed=3, cache_dir=str(tmp_path), calibration=True)
+    assert not later.jobs
+    again = later.fields()
+    assert all((a == b).all() for a, b in zip(fields, again))
+    assert np.array_equal(calibration_lineups(players, quick, again, 3), want)

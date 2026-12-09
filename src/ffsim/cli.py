@@ -12,7 +12,7 @@ from .candidates import search_candidates
 from .contest import load_contest
 from .draftkings import check_lineup, read_dk_entries, read_lineups, write_upload
 from . import live
-from .field import field_report, sample_field, sample_field_scenarios, target_ownership
+from .field import FieldScenarios, field_report, sample_field, target_ownership
 from .projections import diff_projections, load_projections
 from .sample import sample_slate
 from .roi import (adjust_roi, calibrate, calibrated_roi, calibration_factor, calibration_lineups, describe_lineups,
@@ -111,18 +111,6 @@ def cmd_lineups(args) -> None:
     print(f"{contest.name}: ${contest.entry_fee:g} entry, {contest.entries:,} entries, "
           f"${contest.prize_pool:,.0f} prizes ({100 * contest.rake:.1f}% rake)")
     field_size = min(args.field or contest.entries - 1, contest.entries - 1)
-    field, realised = sample_field(players, settings, field_size, args.seed)
-    target = target_ownership(players, settings)
-    implied = float((target * players["salary"]).sum())
-    if implied < settings["field"]["min_salary"]:
-        print(f"Note: your ownership implies an average lineup costing only ${implied:,.0f}, well under the "
-              "cap, so the field cannot match it closely. Check that ownership covers the whole slate.")
-    if implied > settings["site"]["salary_cap"]:
-        print(f"Note: your ownership implies an average lineup costing ${implied:,.0f}, over the cap, "
-              "so the field cannot match it exactly.")
-    print(f"Sampled {field_size:,} opponent lineups; ownership within "
-          f"{100 * np.abs(realised - target).max():.1f} points of your projections.")
-
     overrides = {}
     for item in args.exposure or []:
         name, _, share = item.rpartition("=")
@@ -130,19 +118,38 @@ def cmd_lineups(args) -> None:
         if len(match) != 1 or not share:
             raise SystemExit(f"--exposure '{item}': expected NAME=SHARE with a player's exact name, e.g. \"Josh Allen=0.8\"")
         overrides[int(match[0])] = float(share)
-        print(f"Exposure limit for {players['name'][match[0]].strip()}: {100 * float(share):.0f}%")
-    # Players held out entirely (limit 0) are left out of the search from the start.
-    excluded = np.array([p for p, share in overrides.items() if int(np.floor(share * args.portfolio + 1e-9)) == 0], dtype=int)
-    search_scores = build
-    if len(excluded):
-        search_scores = build.copy()
-        search_scores[excluded] = -1000.0
-    candidates = search_candidates(
-        players, search_scores, field, contest, settings, args.optimizer_lineups, args.sampled, args.candidates,
-        args.seed, log=print,
-    )
-    candidates = candidates[~np.isin(candidates, excluded).any(axis=1)]
-    graders = sample_field_scenarios(players, settings, field_size, args.seed, log=print, cache_dir=FIELD_CACHE)
+    # The grading fields (one per ownership scenario) and the calibration lineups are built
+    # in other processes while this one samples the main field and searches for lineups.
+    pending = FieldScenarios(players, settings, field_size, args.seed, cache_dir=FIELD_CACHE, calibration=True)
+    try:
+        field, realised = sample_field(players, settings, field_size, args.seed)
+        target = target_ownership(players, settings)
+        implied = float((target * players["salary"]).sum())
+        if implied < settings["field"]["min_salary"]:
+            print(f"Note: your ownership implies an average lineup costing only ${implied:,.0f}, well under the "
+                  "cap, so the field cannot match it closely. Check that ownership covers the whole slate.")
+        if implied > settings["site"]["salary_cap"]:
+            print(f"Note: your ownership implies an average lineup costing ${implied:,.0f}, over the cap, "
+                  "so the field cannot match it exactly.")
+        print(f"Sampled {field_size:,} opponent lineups; ownership within "
+              f"{100 * np.abs(realised - target).max():.1f} points of your projections.")
+        for player, share in overrides.items():
+            print(f"Exposure limit for {players['name'][player].strip()}: {100 * share:.0f}%")
+        # Players held out entirely (limit 0) are left out of the search from the start.
+        excluded = np.array([p for p, share in overrides.items() if int(np.floor(share * args.portfolio + 1e-9)) == 0], dtype=int)
+        search_scores = build
+        if len(excluded):
+            search_scores = build.copy()
+            search_scores[excluded] = -1000.0
+        candidates = search_candidates(
+            players, search_scores, field, contest, settings, args.optimizer_lineups, args.sampled, args.candidates,
+            args.seed, log=print,
+        )
+        candidates = candidates[~np.isin(candidates, excluded).any(axis=1)]
+        graders = pending.fields(log=print)
+    except BaseException:
+        pending.cancel()
+        raise
     print(f"Grading {len(candidates):,} lineups over {grade.shape[1]:,} simulated slates"
           + (f", shared between {len(graders)} versions of the field's ownership..." if len(graders) > 1 else "..."))
     calib = calibration_lineups(players, settings, graders, args.seed)
@@ -300,10 +307,15 @@ def cmd_grade(args) -> None:
     print(f"{contest.name}: ${contest.entry_fee:g} entry, {contest.entries:,} entries, "
           f"${contest.prize_pool:,.0f} prizes ({100 * contest.rake:.1f}% rake)")
     field_size = min(args.field or contest.entries - 1, contest.entries - 1)
-    field, realised = sample_field(players, settings, field_size, args.seed)
-    print(f"Grading {len(lineups):,} lineups against {field_size:,} opponent lineups over "
-          f"{scores.shape[1]:,} simulated slates...")
-    graders = sample_field_scenarios(players, settings, field_size, args.seed, cache_dir=FIELD_CACHE)
+    pending = FieldScenarios(players, settings, field_size, args.seed, cache_dir=FIELD_CACHE, calibration=True)
+    try:
+        field, realised = sample_field(players, settings, field_size, args.seed)
+        print(f"Grading {len(lineups):,} lineups against {field_size:,} opponent lineups over "
+              f"{scores.shape[1]:,} simulated slates...")
+        graders = pending.fields()
+    except BaseException:
+        pending.cancel()
+        raise
     if len(graders) > 1:
         print(f"The slates are shared between {len(graders)} versions of the field's ownership.")
     calib = calibration_lineups(players, settings, graders, args.seed)
@@ -717,30 +729,37 @@ def cmd_ask(args) -> None:
     except ValueError as error:
         raise SystemExit(str(error))
     rng = np.random.default_rng(args.seed)
-    labels, built = [], []
-    print(f"Building up to {args.lineups} lineups per construction, each the best projected of {args.quality:g} "
-          "draws around projected ownership...")
-    for spec in specs:
-        merged = {**common, **spec, "with": common["with"] + spec.get("with", []),
-                  "without": common["without"] + spec.get("without", [])}
-        try:
-            lineups = ask.build(players, settings, spec, args.lineups, args.quality, rng, common)
-        except ValueError as error:
-            raise SystemExit(str(error))
-        label = ask.describe(merged)
-        print(f"  {label}: {len(lineups)} lineups")
-        if len(lineups):
-            labels += [label] * len(lineups)
-            built.append(lineups)
-    if not built:
-        raise SystemExit("No lineups fit any of the constructions.")
-    lineups = np.vstack(built)
-    sims = scores[:, : args.sims] if args.sims else scores
     field_size = min(args.field or contest.entries - 1, contest.entries - 1)
-    print(f"{contest.name}: grading {len(lineups):,} lineups against {field_size:,} opponent lineups over "
-          f"{sims.shape[1]:,} simulated slates (building the fields takes several minutes the first time "
-          "for a slate; later questions reuse them)...")
-    graders = sample_field_scenarios(players, settings, field_size, args.seed, log=print, cache_dir=FIELD_CACHE)
+    # The opponent fields, when not kept from an earlier run, are built in other processes
+    # while the lineups are built here.
+    pending = FieldScenarios(players, settings, field_size, args.seed, cache_dir=FIELD_CACHE, calibration=True)
+    try:
+        labels, built = [], []
+        print(f"Building up to {args.lineups} lineups per construction, each the best projected of {args.quality:g} "
+              "draws around projected ownership...")
+        for spec in specs:
+            merged = {**common, **spec, "with": common["with"] + spec.get("with", []),
+                      "without": common["without"] + spec.get("without", [])}
+            try:
+                lineups = ask.build(players, settings, spec, args.lineups, args.quality, rng, common)
+            except ValueError as error:
+                raise SystemExit(str(error))
+            label = ask.describe(merged)
+            print(f"  {label}: {len(lineups)} lineups")
+            if len(lineups):
+                labels += [label] * len(lineups)
+                built.append(lineups)
+        if not built:
+            raise SystemExit("No lineups fit any of the constructions.")
+        lineups = np.vstack(built)
+        sims = scores[:, : args.sims] if args.sims else scores
+        print(f"{contest.name}: grading {len(lineups):,} lineups against {field_size:,} opponent lineups over "
+              f"{sims.shape[1]:,} simulated slates (building the fields takes several minutes the first time "
+              "for a slate; later questions reuse them)...")
+        graders = pending.fields(log=print)
+    except BaseException:
+        pending.cancel()
+        raise
     realised = np.bincount(graders[0].ravel(), minlength=len(players)) / len(graders[0])
     calib = calibration_lineups(players, settings, graders, args.seed)
     graded = evaluate(lineups if calib is None else np.vstack([lineups, calib]), graders, sims, contest)
@@ -831,9 +850,22 @@ def cmd_sample(args) -> None:
     print(f"Wrote {len(slate)} made-up players to {args.out}")
 
 
+def cmd_gpu_check(args) -> None:
+    from . import backend
+
+    if not backend.check(args.slates):
+        raise SystemExit(1)
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(prog="ffsim", description=__doc__)
+    parser.add_argument("--gpu", action="store_true",
+                        help="grade lineups on an NVIDIA graphics card (needs CuPy; try 'ffsim gpu-check' first)")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("gpu-check", help="check the graphics card grades lineups exactly as the processor does, and time both")
+    p.add_argument("--slates", type=int, default=2000)
+    p.set_defaults(func=cmd_gpu_check)
 
     p = sub.add_parser("simulate", help="simulate a slate from a projections file")
     p.add_argument("projections")
@@ -1023,6 +1055,10 @@ def main(argv=None) -> None:
     p.set_defaults(func=cmd_sample)
 
     args = parser.parse_args(argv)
+    if args.gpu:
+        from . import backend
+
+        backend.use("gpu")      # kept for the commands the weekly run starts from here
     args.func(args)
 
 

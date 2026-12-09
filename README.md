@@ -237,7 +237,23 @@ It reports, overall and by how many entries each entrant has: flex use, duplicat
 ffsim week projections.csv --entries DKEntries.csv --my-lineups my_150.csv --exposure "Player Name=1.0"
 ```
 
-For one projections file this keeps a dated copy (`data/raw/projections/DATE_vN.csv`), lists whose projection moved since the previous copy, simulates the slate with the default and hybrid simulators, builds a portfolio and DraftKings upload file from each, then simulates fresh slates with a different seed and grades the portfolio (`graded_portfolio_fresh.csv`) and any lineup files of yours on them, so both are judged on slates nothing was picked on. Results go to `out/week/classic/` and `out/week/hybrid/`, with a short `summary.txt` (each portfolio's ROI, most-used players, and how many lineups stack each quarterback with three of his pass catchers) and the full output in `run_log.txt`. `--engine classic` or `--engine hybrid` runs one simulator only, and `--engine all` adds the play-by-play simulator (`out/week/pbp/`), which the weekly run leaves out since it trailed in the contest replays; the portfolio options of `ffsim lineups` (`--max-exposure`, `--exposure`, `--bankroll`, `--portfolio`) apply. Each opponent field is built once per run and reused, so a run with both simulators takes about 40-50 minutes.
+For one projections file this keeps a dated copy (`data/raw/projections/DATE_vN.csv`), lists whose projection moved since the previous copy, simulates the slate with the default and hybrid simulators, builds a portfolio and DraftKings upload file from each, then simulates fresh slates with a different seed and grades the portfolio (`graded_portfolio_fresh.csv`) and any lineup files of yours on them, so both are judged on slates nothing was picked on. Results go to `out/week/classic/` and `out/week/hybrid/`, with a short `summary.txt` (each portfolio's ROI, most-used players, and how many lineups stack each quarterback with three of his pass catchers) and the full output in `run_log.txt`. `--engine classic` or `--engine hybrid` runs one simulator only, and `--engine all` adds the play-by-play simulator (`out/week/pbp/`), which the weekly run leaves out since it trailed in the contest replays; the portfolio options of `ffsim lineups` (`--max-exposure`, `--exposure`, `--bankroll`, `--portfolio`) apply. Each opponent field is built once per run and reused (see "Speed" below for how long a run takes).
+
+## Speed
+
+Grading runs on every processor core (`FFSIM_THREADS=2` would hold it to two). The four ownership-scenario opponent fields and the calibration lineups are built in separate processes while the main field is sampled and candidates are searched, and they are kept on disk for later commands on the same slate. None of this changes any result.
+
+### On an NVIDIA graphics card
+
+Grading can also run on an NVIDIA graphics card, through CuPy:
+
+```
+pip install -e ".[gpu]"
+ffsim gpu-check
+ffsim --gpu week projections.csv --entries DKEntries.csv
+```
+
+The first line installs CuPy for CUDA 12 together with the CUDA libraries it needs; the card needs an up-to-date NVIDIA driver. `ffsim gpu-check` grades a made-up slate the size of a large-field contest on the processor and on the card, names the card, times both and says whether the answers match. `--gpu` goes before the command name, for any command that grades lineups (or set `FFSIM_DEVICE=gpu`). Only grading runs on the card. Sampling opponent fields, the largest part of a run that has to build them, stays on the processor.
 
 ## Play-by-play simulator (experimental)
 
