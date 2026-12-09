@@ -109,20 +109,130 @@ yet better on box scores. Its main giveaway is the first gap below.
 
 ## Known gaps, biggest first
 
-1. **Too many plays.** The engine runs 125 plays a game against 121 real. To score the
-   right number of points the offences then have to be made slightly worse. That
-   adds sacks, interceptions, punts and three-and-outs, the giveaways in the table
-   above. About two minutes of game clock go unused. The likely sources are time left
-   over at quarter ends, penalties, and a neutral pace about 1% fast. Fixing this
-   first should bring the box scores level with the old engine's or better.
-2. **Too few timeouts:** 6.4 a game against 7.4. The timeout decisions match real ones
-   situation by situation, but simulated games are less often close late. Defences
-   also call timeouts after kneel-downs too often (34% against 15%).
-3. **Spikes:** half as common as in real games.
-4. **Plays are independent given the situation.** There is no carry-over within a
-   drive beyond down, distance, score and clock.
+Measured on the 2025–26 replays (each game four times) against the real games.
+Figures are per game, real first.
+
+1. **Too many plays:** 121 against 125 (rush and pass plays in regulation: 118.2
+   against 122.0), 21.0 drives against 22.5, 7.2 punts against 8.4. The pace at
+   normal tempo is right: 33.5 seconds from whistle to snap in both. The extra plays
+   come from clock the engine stops or skips where real teams let it run:
+   - **Timeouts in the source data** (gap 2) teach the engine stoppages in the wrong
+     places. Fixing the data alone removes about a quarter of the extra plays.
+   - **Time before a timeout.** In the first three quarters, teams call timeouts late
+     in the play clock. Real offences let 37 seconds run after the previous play and
+     defences 26. The engine lets 16 and 4 run. It draws that time from one pool
+     shared with last-two-minute timeouts, which come at once. That costs about 20
+     seconds a game.
+   - **Quarter ends.** With 30–40 seconds left after a play in the first or third
+     quarter, real offences snap again 28% of the time and the engine 66%. With 20–30
+     seconds left it is 8% against 15%. Real games leave 80 seconds a game on the
+     clock at quarter ends, the engine 59.
+   - **Weaker offences.** To score the points the betting lines imply, the offences
+     are handicapped: average quality −0.11. At neutral quality the engine scores 24.3
+     points a team against 22.5 implied, about what its 7% extra drives would give.
+     The handicap adds incompletions (1.3 more a game), interceptions and sacks. Those
+     stop the clock or end drives early, so the handicap feeds the extra plays.
+   - **Backed-up offences.** Inside their own 5, real offences are sacked on 0.8% of
+     snaps and simulated ones on 4.1%. Safeties: 0.04 a game against 0.14.
+2. **Too few timeouts:** 7.3 in regulation against 6.3. Most of this comes from the
+   source data. nflverse stamps each timeout with the clock when it was called. But it
+   lists 69% of them one row late, after the play snapped at that clock. Read in that
+   order, timeouts called before a touchdown or field goal look like timeouts before
+   the kickoff: 0.9 a game, at a point where the engine makes no decision. Timeouts
+   called before a kneel-down look like timeouts after it.
+
+   With the timeouts put back and the models refitted, the engine calls 6.9. The rest
+   are missing in the last two minutes of each half, where simulated offences don't
+   manage the clock. Take drives that start with 0:45–2:00 left in the first half at
+   the offence's own 40 or worse: 14% of real ones let the half run out, against 28%
+   simulated. Defences also call timeouts after kneel-downs when the offence can run
+   out the clock anyway: 2% real, 10% simulated.
+3. **Spikes:** 0.32 a game against 0.19. A chance to spike is a snap on a running
+   clock in the last two minutes of a half, with the offence not ahead in the fourth
+   quarter. Real offences spike on 9% of chances and simulated ones on 5%. With no
+   timeouts left, it is 35% against 21%. The engine draws the time before the next
+   snap before it decides to spike. So a team that should hurry and spike lets the
+   clock run instead, sometimes until it runs out.
+4. **Carry-over.** There is no gap within drives. Consecutive plays in real drives are
+   no more related than in the engine: the correlation of yards beyond expectation is
+   +0.001 in both. The gap is between the two teams in a game. Real games share
+   conditions, such as weather, officials and pace, that move both offences together.
+   The engine's two scores pull slightly apart: total points sd 14.0 real against 13.6,
+   winning margin sd 14.0 against 14.5.
 
 ## Plan
+
+### Phase 1b: close the known gaps (next)
+
+Do these in order. Measure each step three ways:
+
+- `check`, whose classifier AUCs are now 0.79 for games, 0.61 for drives and 0.65 for
+  plays.
+- The box-score table above.
+- The gap diagnostics, which move into `check` as a report first.
+
+Keep a step only if it doesn't make the others worse.
+
+1. **Put timeouts where they were called** (`realdata.py`). Find each timeout whose
+   clock equals the event listed before it while the clock moves before the event
+   after it. Move it to just before that earlier event. This moves 69% of 2021–26
+   timeouts. Afterwards the clock moves between a timeout and the next event 0.8% of
+   the time, as it should: the clock can't run from a timeout to the snap. A
+   prototype refit gives these figures (real in brackets):
+   - 6.9 timeouts (7.3)
+   - 120.9 rush and pass plays (118.2)
+   - 22.2 drives (21.0)
+
+   Small.
+2. **Time before a timeout, by window.** Fit it by caller and by the tempo windows:
+   normal, the last two minutes of the first half, the fourth quarter, and overtime.
+   Targets: 37 seconds for offences and 26 for defences early in games, 13 and 3 late.
+   Small.
+3. **Quarter ends.** Fit the chance that the offence snaps again before the end of the
+   first or third quarter, from the seconds left when the play ends. Otherwise the
+   quarter runs out. Target: 80 seconds left a game. Small.
+4. **Clock management late in a half.** This is the main step, and it also fixes
+   spikes. After each play that leaves the clock running late in a half, the offence
+   makes one choice: hurry (no-huddle), normal, spike or timeout. The choice is fitted
+   to real snaps. The time before the snap is then drawn for that choice, from real
+   no-huddle snaps, real spikes or step 2's timeout pool. The defence's timeout
+   decision still comes first.
+
+   The timeout and kneel models get two new inputs: whether the offence can run out
+   the clock (the victory-formation arithmetic) and whether the last snap was a
+   kneel-down. The hurry-or-normal choice also applies at normal tempo. Real no-huddle
+   use runs from 5% of plays when ahead to 14% when down 9 or more; the engine's is a
+   flat 10%. Targets:
+   - 7.3 timeouts a game, 2.8 of them in the last two minutes of the first half
+   - 0.32 spikes a game
+   - 14% of late first-half drives letting the half run out
+   - defence timeouts after 2% of kneel-downs
+   - no-huddle use by score as in real games
+
+   Then check how close games are with 2:00 left. Real games tighten between 5:00 and
+   2:00: within 8 points 47% of the time at 5:00 and 51% at 2:00. Simulated ones go
+   from 48% to 46%. If that persists, draw plays in the last five minutes from real
+   late-game plays, by score. Medium to large.
+5. **Backed-up offences.** Give the play pools a zone for the offence's own 1–5.
+   Targets: sacks on about 1% of snaps there, 0.04 safeties a game. Small.
+6. **Recalibrate team strength.** Re-run the QualityMap. The handicap should move
+   toward zero. If the engine still scores too much at neutral quality, weight the
+   play pools toward recent seasons. Targets per team per game:
+   - 60.7 plays
+   - 3.66 punts
+   - 64.6% completions
+   - 2.39 sacks
+   - 0.72 interceptions
+
+   Small.
+7. **Game conditions.** If total points sd is still below real and margin sd above,
+   add a per-game factor that moves both offences together. Size it so the two teams'
+   points are uncorrelated, as in real games; the engine's correlation is −0.06. Plays
+   within a drive stay independent. Small.
+
+Steps 1–3 come first because they fix how the data are read and how the clock runs.
+Every extra play also adds to the handicap in step 6, and the handicap in turn adds
+plays. Step 4 needs the clean timeout data from step 1.
 
 ### Phase 2: who calls what (team and coach tendencies)
 
