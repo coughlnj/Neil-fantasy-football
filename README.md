@@ -321,7 +321,7 @@ Known gaps: teammates still move together a little less than in real games, sinc
 
 ```
 pip install -e ".[dev,sim]"
-python -m nflsim check        # replay the 2025-26 games and report how real the simulated ones look
+python -m nflsim check        # replay the 2025-26 games and report how real the simulated ones look, and the known gaps
 ```
 
 ## Testing the simulators on past weeks
