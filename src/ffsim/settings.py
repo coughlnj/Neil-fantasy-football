@@ -157,7 +157,13 @@ DEFAULTS: dict = {
     # but 2.1 more per pass. Applied fully, the simulator gave 1.08 more per carry, so strong
     # offences ran for far too much (Dallas averaged 5.5 a carry on 22 November). 0.6 matches
     # the real slope; see the "by expected points" table in `ffsim pbp-check`.
-    "pbp": {"game_plan_sd": 0.25, "exit_rate": {"RB": 0.13, "WR": 0.11, "TE": 0.09}, "run_quality": 0.6},
+    # form_sd: how much each offence's quality varies from one game to the next around what
+    # its line or projection says (its form on the day). Fitted so that, replaying 2021 to
+    # week 13 of 2026 with their lines, team points, game totals and margins swing around the
+    # line as much as in real games (`ffsim pbp-check`). Before touchdowns were replayed
+    # realistically (December 2026), long touchdowns came half again too often and supplied
+    # that swing instead.
+    "pbp": {"game_plan_sd": 0.25, "form_sd": 0.11, "exit_rate": {"RB": 0.13, "WR": 0.11, "TE": 0.09}, "run_quality": 0.6},
 }
 
 

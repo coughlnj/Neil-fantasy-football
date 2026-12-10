@@ -146,6 +146,14 @@ def test_each_simulated_game_can_have_its_own_plan(model):
     assert s["points"][1][n // 2:].mean() > s["points"][1][: n // 2].mean() + 5
 
 
+def test_each_offence_can_have_its_own_form(model):
+    """form_sd draws each offence's quality game by game: scoring swings more, its average stays."""
+    flat = simulate_game(model, 8000, np.random.default_rng(5))
+    formed = simulate_game(model, 8000, np.random.default_rng(5), form_sd=0.3)
+    assert formed["points"].std() > 1.05 * flat["points"].std()
+    assert formed["points"].mean() == pytest.approx(flat["points"].mean(), rel=0.05)
+
+
 def test_game_plan_variation_reaches_the_players(model):
     slate = made_up_slate()
     matchup = Matchup(slate, usage_history(made_up_plays()))
@@ -244,9 +252,9 @@ def test_a_departing_starter_is_replaced_by_his_backup(model):
     one, two, deep = (int(np.flatnonzero(team & (slate["name"].str.startswith(n)).to_numpy())[0])
                       for n in ("Wes One", "Will Two", "Deep Reserve"))
 
-    def targets(rate):
+    def targets(rate):      # enough games that the two correlations are sure to within about 0.01
         matchup.exit_rate = {"RB": 0.0, "WR": rate, "TE": 0.0}
-        _, _, stats = matchup.simulate(model, 6000, np.random.default_rng(9))
+        _, _, stats = matchup.simulate(model, 30000, np.random.default_rng(9))
         return stats["targets"]
 
     steady, shaken = targets(0.0), targets(0.4)
@@ -279,6 +287,21 @@ def test_slate_is_anchored_to_the_projections():
     assert set(lean.index) == {"AAA", "BBB"} and lean.abs().max() < 1
 
 
+def test_real_box_scores_count_the_last_score():
+    """Final scores come from the game's result, so a score no snap followed (a walk-off
+    touchdown) counts. Without a result, the scores shown before each snap stand in."""
+    plays = made_up_plays(1500)
+    assert (real_box_scores(plays)["points"] == 0).all()      # no result columns
+    plays["home_score"], plays["away_score"] = 27.0, 24.0
+    plays.loc[plays["game_id"] == "g1", ["home_score", "away_score"]] = np.nan
+    box = real_box_scores(plays)
+    home = box.index.get_level_values("posteam") == "AAA"
+    known = box.index.get_level_values("game_id") != "g1"
+    assert (box["points"][home & known] == 27).all() and (box["points"][~home & known] == 24).all()
+    assert (box["opp_points"][home & known] == 24).all()
+    assert (box["points"][~known] == 0).all()
+
+
 @pytest.mark.skipif(not os.path.isdir(REAL_DATA), reason="real play-by-play data not downloaded")
 def test_simulated_games_match_real_league_averages():
     from ffsim.pbp.data import load_pbp
@@ -301,9 +324,10 @@ def test_swings_around_the_betting_line_are_the_right_size():
     from ffsim.pbp.validate import around_the_line
 
     plays = load_pbp(REAL_DATA)
-    sd = load_settings()["pbp"]["game_plan_sd"]
-    table = around_the_line(plays, M.fit_game_model(plays), sd, repeats=20, seed=2, run_quality=load_settings()["pbp"]["run_quality"])
-    real, sim = table["real"], table["sim, with game plan"]
+    pbp = load_settings()["pbp"]
+    table = around_the_line(plays, M.fit_game_model(plays), pbp["game_plan_sd"], repeats=20, seed=2,
+                            run_quality=pbp["run_quality"], form_sd=pbp["form_sd"])
+    real, sim = table["real"], table["sim, with game plan and form"]
     assert sim["Share of plays that are dropbacks: spread (sd)"] == pytest.approx(real["Share of plays that are dropbacks: spread (sd)"], abs=0.006)
     for row in ("Points: spread (sd)", "Game total points: spread around the line (sd)", "Winning margin: spread around the line (sd)"):
         assert sim[row] == pytest.approx(real[row], rel=0.05), row
@@ -318,7 +342,8 @@ def test_rushing_rises_with_expected_points_like_real_games():
     from ffsim.pbp.validate import by_expected_points
 
     plays = load_pbp(REAL_DATA)
-    table = by_expected_points(plays, M.fit_game_model(plays), load_settings()["pbp"]["run_quality"], repeats=5, seed=3)
+    pbp = load_settings()["pbp"]
+    table = by_expected_points(plays, M.fit_game_model(plays), pbp["run_quality"], repeats=5, seed=3, form_sd=pbp["form_sd"])
     busy = table[table[("team-games", "real")] >= 100]
     ypc = busy["yards per carry"]
     assert ((ypc["sim"] - ypc["real"]).abs() < 0.25).all()

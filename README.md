@@ -277,43 +277,56 @@ The output file is the same as the default simulator's, so `lineups`, `grade` an
 How it works:
 
 - **Play calling** is a model of pass or run by down, distance, field position, score and time left, plus fourth-down decisions (go, kick or punt) and field-goal accuracy by distance. All are fitted to the data. Each team's own lean toward the pass this season is added.
-- **Play results** are drawn from real plays run in a similar situation, so yardage, sacks, turnovers and long plays occur in their real proportions.
+- **Play results** are drawn from real plays run in a similar situation, so yardage, sacks, turnovers and long plays occur in their real proportions. Within a situation (play type, down, distance group, field zone) a play is drawn from those run nearest the ball, with the same yards to go where there are enough. A real touchdown that started closer to the goal line than the ball is now scores only as often as real plays that got that far went the extra distance; otherwise it stops short.
 - **The clock** runs off real amounts of time, depending on whether the clock stopped and whether the offence is hurrying or protecting a lead. Halves, overtime, kickoffs, punts, penalties, safeties and returns for touchdowns are all played out.
 - **Players.** Each target and carry goes to a player. A team's split starts from this season's usage (recent games counting most; targets by depth, carries by field zone) and is adjusted, with the offence's overall quality, until the simulated averages are close to the projections. That is how injuries and role changes in the projections carry through.
 - **Scoring** is DraftKings classic, including yardage bonuses and defences.
 - **Players leaving games.** A running back, receiver or tight end can leave a game partway through (injury or benching), and his later targets and carries go to teammates (`pbp.exit_rate`: 13%, 11% and 9% of games). Fitted to real games from 2024 to mid-2026: starters projected for 8+ who vanish after halftime (real / simulated: RB 2.6/2.3%, WR 6.9/6.2%, TE 8.0/6.6%) and who score near zero (RB 1.3/0.9%, WR 3.2/3.8%, TE 3.0/3.9%). Without it almost no simulated running back ever had a dud (0.3% near zero).
 - **Strong offences gain more per pass, not much more per carry.** Each offence's quality (its edge, fitted so it averages its projected points) applies to designed runs at 60% of its strength (`pbp.run_quality`). In real games from 2024 to mid-2026, a team expected to score 28.5 gained 0.65 more yards per carry than one expected to score 16.5, but 2.1 more per pass. At full strength the simulator gave 1.08 more per carry, so high-total offences ran for too much: Dallas averaged 5.5 a carry and 159 rushing yards on 22 November, now 5.2 and 148. `ffsim pbp-check` prints the comparison by expected points; rushing yards per carry now sit within about 0.1 of real games in every band with enough games (27-30 expected points: real 4.90, simulated 4.94). Fantasy points barely move, since every player is anchored to his projection; what changes is how a big day happens, a little more through the air and a little less on the ground.
 - **Game plans.** A team's lean toward the pass also varies from one game to the next, beyond what the score and clock explain (`pbp.game_plan_sd` in the settings, in log-odds). The size is fitted so the spread of a team's pass share matches real games; it moves volume between the passing and running games without changing how much scoring swings.
+- **Form on the day.** Each offence's quality also varies from one game to the next around what its projection says (`pbp.form_sd`, 0.11). The size is fitted so team points, game totals and winning margins swing around the betting line as much as in real games.
 - **Anchoring.** Each player's simulated results are finally scaled so his average equals his projection exactly. The spread of his outcomes, and how players move together, come from the simulated games; the supplied floors and ceilings are not used.
 
 Checks so far:
 
 | Check | Result |
 |-------|--------|
-| League-average games against real ones (points, plays, pass and rush volume) | Within 2% on each |
+| League-average games against real ones, 2021 to week 13 of 2026 | Plays, pass and rush volume within 2% on each; points 2% low (22.2 against 22.6), and 4% low in 2024-26 (22.0 against 23.0). On a slate each team's quality is fitted to its projected points, so this level does not carry over |
 | Simulated 10th / 90th percentiles against the provider's floors / ceilings, players projected 10+ | WR 5.5 / 27.4 against 5.4 / 27.9; RB 7.3 / 28.1 against 6.8 / 29.2; QB 9.0 / 26.3 against 8.2 / 26.7 |
 | Simulator's own player averages before anchoring | Within 0.3 points of the projections on average |
 | Opposing QB's extra points when a QB has a top-2% game (real 6.7) | 4.6, against 3.4 for the default simulator |
 
-`ffsim pbp-check` also replays every real game 30 times at the quality the betting line implied, and compares how much real and simulated games vary around that line (707 games, 2024 to week 10 of 2026):
+The last three rows were measured before the December 2026 changes to touchdowns and form described below.
 
-| Spread (sd) around the line | Real | Simulated, no game plans | Simulated, with game plans |
+`ffsim pbp-check` also replays every real game 30 times at the quality the betting line implied, and compares how much real and simulated games vary around that line (763 games, 2024 to week 13 of 2026):
+
+| Spread (sd) around the line | Real | Simulated, no game plans | Simulated, with game plans | Simulated, with game plans and form |
+|-------|------|------|------|------|
+| Team points | 8.94 | 8.63 | 8.67 | 9.03 |
+| Game total points | 12.95 | 12.56 | 12.68 | 13.02 |
+| Winning margin | 12.32 | 11.85 | 11.83 | 12.51 |
+| Share of plays that are dropbacks | 0.097 | 0.084 | 0.096 | 0.097 |
+| Dropbacks | 7.96 | 6.74 | 7.36 | 7.39 |
+| Rushes | 6.68 | 6.26 | 6.78 | 6.89 |
+| Passing yards | 66.6 | 59.3 | 62.5 | 63.1 |
+
+Until December 2026 scoring swung as much as real games without any form, but partly for the wrong reason. A real touchdown drawn from a play that started nearer the goal line scored from wherever the ball was, so long touchdowns came far too often. With both offences average, per team per game (2021 to week 13 of 2026):
+
+| Offensive touchdowns | Real | Before | Now |
 |-------|------|------|------|
-| Team points | 8.92 | 8.79 | 8.90 |
-| Game total points | 12.84 | 12.89 | 13.00 |
-| Winning margin | 12.36 | 11.98 | 12.18 |
-| Share of plays that are dropbacks | 0.096 | 0.084 | 0.096 |
-| Dropbacks | 7.90 | 6.87 | 7.46 |
-| Rushes | 6.69 | 6.18 | 6.72 |
-| Passing yards | 66.6 | 60.2 | 62.7 |
+| Of 0-5 yards | 1.00 | 0.82 | 0.92 |
+| Of 6-20 yards | 0.85 | 0.95 | 0.87 |
+| Of 21-40 yards | 0.33 | 0.41 | 0.34 |
+| Of 41 or more | 0.22 | 0.34 | 0.22 |
+| Points | 22.6 | 23.2 | 22.2 |
 
-Scoring already swings as much as real games do, so there is no general "good day / bad day" effect on an offence's quality: adding one made teams beat the line by 14+ points half again as often as they really do. What was missing was variation in the play mix, which the game plans supply. A test fails if scoring ever swings more than 5% differently from real games, or if volume swings wider than real.
+Touchdowns now come in their real lengths, and each offence's form on the day supplies the swing instead (adding form to the old engine had made teams beat the line by 14+ points half again as often as they really do). Replaying every 2021-26 game ten times with its line, the upper tails that set fantasy ceilings, real against simulated before and now: teams scoring 35+ 11.1% against 10.5% and 11.1%; passing for 350+ yards 5.9% against 4.0% and 4.6%; three or more passing touchdowns 17.4% against 17.5% and 17.0%; four or more 5.2% against 4.5% and 4.3%; two or more rushing touchdowns 23.7% against 22.1% and 24.6%; three or more 7.2% against 6.1% and 6.8%. Teams beat the line by 14+ points 7.9% of the time in 2024-26 and fall 14+ short 4.8%; simulated, 6.6% and 5.9%, as form is symmetric. Fantasy points do not move on average, since every player is anchored to his projection; what changes is how a big day happens: less often one long touchdown, more often the whole offence playing well. A test fails if scoring ever swings more than 5% differently from real games, or if volume swings wider than real.
 
 Links between offenses and the opposing defense were checked with both sides adjusted for the betting line and each player's season level: quarterback with the opposing defense -0.39 simulated against -0.34 real, lead running back -0.29 against -0.21, lead receiver -0.11 against -0.17. An earlier, cruder measure had suggested these were much too strong; they are not.
 
 **Who takes over when a player leaves.** Teammates used to move against each other (lead receiver with second receiver -0.07, real +0.03) because a player who left mid-game had his targets spread over the other starters. How often players leave already matched real games (regulars playing under half their usual snaps: receivers 5.5% simulated, 5.8% real), but in real games (2019-2025 snap counts) a lead pass catcher who left early lost about 4.9 targets while backups gained 4.0 and the other regular starters nothing, and a lead running back lost about 10.7 touches, the second back gaining 5.1 and the backs below him 2.9. So a departing receiver's or tight end's work now goes to the next player below the regular starters (WR4, TE2), or to a backup off the slate, and a lead back's is split 64/36 between the next two backs. Targets of the two lead receivers now move together (+0.04 simulated, +0.07 real, from -0.03), and on the 2025 walk-forward the lead receiver with the second receiver went from -0.07 to -0.02 (real +0.08), with the tight end from -0.05 to -0.01 (real +0.04), and real scores above the simulated 99th percentile from 1.95% to 1.70%. Players are also found in the play-by-play data by their NFL player ID (attached from the latest weekly roster when it has been downloaded), so a player who changed teams keeps his usage and nicknames no longer lose it.
 
-Known gaps: teammates still move together a little less than in real games, since receivers do not share good days; the two lead running backs move against each other a little too much (-0.09 against -0.03 over 2019-2025), since lead backs leave very early twice as often as in real games (under a quarter of their usual snaps: 3.2% against 1.6%); passing yardage still varies a little less than in real games (62.7 against 66.6); and every play is independent given the situation.
+Known gaps: teammates still move together a little less than in real games, since receivers do not share good days; the two lead running backs move against each other a little too much (-0.09 against -0.03 over 2019-2025), since lead backs leave very early twice as often as in real games (under a quarter of their usual snaps: 3.2% against 1.6%); passing yardage still varies a little less than in real games (63.1 against 66.6 around the line), and four-touchdown passing games are a little rare (4.3% against 5.2%); and every play is independent given the situation.
 
 ## Game simulator in development (nflsim)
 

@@ -11,6 +11,25 @@ BOX = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards", 
        "rush_att", "rush_yards", "rush_td", "fumbles_lost", "punts", "fg_made"]
 
 
+def final_scores(plays: pd.DataFrame) -> pd.Series:
+    """Each team's final score, indexed by (game_id, posteam): the game's result where the
+    data has it (home_score, away_score). Otherwise the largest score the team was shown
+    with before a snap, which misses a last score that no snap followed (a walk-off
+    touchdown, or the extra point after a touchdown as time ran out)."""
+    key = ["game_id", "posteam"]
+    as_off = plays.groupby(key)["posteam_score"].max()
+    as_def = plays.groupby(["game_id", "defteam"])["defteam_score"].max().rename_axis(key)
+    shown = pd.concat([as_off, as_def], axis=1).max(axis=1)
+    if not {"home_score", "away_score", "home_team", "away_team"} <= set(plays.columns):
+        return shown
+    games = plays.drop_duplicates("game_id")
+    result = pd.concat([
+        pd.Series(games[f"{side}_score"].to_numpy(float), index=pd.MultiIndex.from_arrays(
+            [games["game_id"].to_numpy(), games[f"{side}_team"].to_numpy()], names=key))
+        for side in ("home", "away")])
+    return result.reindex(shown.index).fillna(shown)
+
+
 def real_box_scores(plays: pd.DataFrame) -> pd.DataFrame:
     """One row per team per game, with the same statistics the simulator records."""
     live = plays[plays["kind"].isin(["dropback", "rush"]) & plays["down"].between(1, 4)]
@@ -29,11 +48,7 @@ def real_box_scores(plays: pd.DataFrame) -> pd.DataFrame:
     count = lambda mask: plays[mask].groupby(key).size().reindex(box.index).fillna(0.0)
     box["punts"] = count(plays["kind"] == "punt")
     box["fg_made"] = count((plays["kind"] == "field_goal") & (plays["field_goal_result"] == "made"))
-    # Final scores: the larger of the scores a team was shown with, as offence or defence.
-    as_off = plays.groupby(["game_id", "posteam"])["posteam_score"].max()
-    as_def = plays.groupby(["game_id", "defteam"])["defteam_score"].max().rename_axis(key)
-    final = pd.concat([as_off, as_def], axis=1).max(axis=1)
-    box["points"] = final.reindex(box.index)
+    box["points"] = final_scores(plays).reindex(box.index)
     opponent = box.reset_index().groupby("game_id")["points"].transform("sum").to_numpy() - box["points"].to_numpy()
     box["opp_points"] = opponent
     return box.dropna(subset=["points"])
@@ -67,7 +82,8 @@ def compare(real: pd.DataFrame, sim: pd.DataFrame):
     return table, pd.DataFrame(checks, index=["real", "sim"]).T
 
 
-def _replayed_games(plays: pd.DataFrame, model: GameModel, rng: np.random.Generator, repeats: int, run_quality: float):
+def _replayed_games(plays: pd.DataFrame, model: GameModel, rng: np.random.Generator, repeats: int, run_quality: float,
+                    form_sd: float = 0.0):
     """Real games with their betting lines, and the quality each offence needs for the
     simulator to average what the line implies. Returns (home rows, away rows, home
     implied, away implied, quality), the last three repeated `repeats` times."""
@@ -83,7 +99,7 @@ def _replayed_games(plays: pd.DataFrame, model: GameModel, rng: np.random.Genera
     one, two = box[home[box.index]].set_index("game_id"), box[~home[box.index]].set_index("game_id")
     two = two.reindex(one.index)
     grid = np.linspace(-0.8, 0.8, 5)
-    own, other = zip(*[[simulate_game(model, 4000, rng, quality=(q, 0.0), run_quality=run_quality)["points"][side].mean()
+    own, other = zip(*[[simulate_game(model, 4000, rng, quality=(q, 0.0), run_quality=run_quality, form_sd=form_sd)["points"][side].mean()
                         for side in (0, 1)] for q in grid])
     a, b, base = np.polyfit(grid, own, 1)[0], np.polyfit(grid, other, 1)[0], float(np.interp(0.0, grid, own))
     i0, i1 = np.repeat(one["implied"].to_numpy(), repeats), np.repeat(two["implied"].to_numpy(), repeats)
@@ -93,14 +109,14 @@ def _replayed_games(plays: pd.DataFrame, model: GameModel, rng: np.random.Genera
 
 
 def by_expected_points(plays: pd.DataFrame, model: GameModel, run_quality: float = 1.0, repeats: int = 10,
-                       seed: int | None = None) -> pd.DataFrame:
+                       seed: int | None = None, form_sd: float = 0.0) -> pd.DataFrame:
     """Rushing and passing for teams grouped by the points the betting line expected of
     them, real against the simulator replaying the same games. Strong offences should gain
     a lot more per pass but only a little more per carry."""
     rng = np.random.default_rng(seed)
-    one, two, i0, i1, quality = _replayed_games(plays, model, rng, repeats, run_quality)
+    one, two, i0, i1, quality = _replayed_games(plays, model, rng, repeats, run_quality, form_sd)
     real = pd.concat([one.reset_index(), two.reset_index()], ignore_index=True)
-    stats = simulate_game(model, len(i0), rng, quality=quality, run_quality=run_quality)
+    stats = simulate_game(model, len(i0), rng, quality=quality, run_quality=run_quality, form_sd=form_sd)
     sim = pd.DataFrame({c: np.concatenate([stats[c][0], stats[c][1]]) for c in BOX})
     sim["implied"] = np.concatenate([i0, i1])
     edges = [0, 18, 21, 24, 27, 30, 60]
@@ -122,13 +138,14 @@ def by_expected_points(plays: pd.DataFrame, model: GameModel, run_quality: float
 
 
 def around_the_line(plays: pd.DataFrame, model: GameModel, game_plan_sd: float, repeats: int = 30, seed: int | None = None,
-                    run_quality: float = 1.0) -> pd.DataFrame:
+                    run_quality: float = 1.0, form_sd: float = 0.0) -> pd.DataFrame:
     """How much real games vary around what the betting line expected, against the
-    simulator playing the same games (each one `repeats` times) with and without the
-    game-plan variation. This is the check that the simulator's swings are the right size:
-    scoring, and how a team splits its plays between pass and run."""
+    simulator playing the same games (each one `repeats` times): with neither game-to-game
+    variation, with the game plans (each team's lean toward the pass), and with the game
+    plans and each offence's form. This is the check that the simulator's swings are the
+    right size: scoring, and how a team splits its plays between pass and run."""
     rng = np.random.default_rng(seed)
-    one, two, i0, i1, quality = _replayed_games(plays, model, rng, repeats, run_quality)
+    one, two, i0, i1, quality = _replayed_games(plays, model, rng, repeats, run_quality, form_sd)
 
     def spreads(frame: pd.DataFrame, team_season: np.ndarray | None) -> dict:
         frame = frame.assign(pass_share=frame["dropbacks"] / frame["plays"].clip(lower=1))
@@ -153,9 +170,10 @@ def around_the_line(plays: pd.DataFrame, model: GameModel, game_plan_sd: float, 
 
     real = pd.concat([one.reset_index(), two.reset_index()], ignore_index=True)
     table = {"real": spreads(real, (real["posteam"] + real["game_id"].str[:4]).to_numpy())}
-    for label, sd in (("sim, no game plan", 0.0), ("sim, with game plan", game_plan_sd)):
+    for label, sd, form in (("sim, no game plan", 0.0, 0.0), ("sim, with game plan", game_plan_sd, 0.0),
+                            ("sim, with game plan and form", game_plan_sd, form_sd)):
         stats = simulate_game(model, len(i0), rng, quality=quality, pass_shift=sd * rng.standard_normal(quality.shape),
-                              run_quality=run_quality)
+                              run_quality=run_quality, form_sd=form)
         sim = pd.DataFrame({c: np.concatenate([stats[c][0], stats[c][1]]) for c in BOX})
         sim["implied"], sim["opp_implied"] = np.concatenate([i0, i1]), np.concatenate([i1, i0])
         table[label] = spreads(sim, None)

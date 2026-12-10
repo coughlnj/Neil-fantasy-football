@@ -67,6 +67,7 @@ def simulate_slate_pbp(players: pd.DataFrame, plays: pd.DataFrame, settings: dic
         matchup = Matchup(group.reset_index(drop=True), usage)
         matchup.pass_shift = np.array([lean.get(team, 0.0) for team in matchup.teams])
         matchup.game_plan_sd = float(settings.get("pbp", {}).get("game_plan_sd", 0.0))
+        matchup.form_sd = float(settings.get("pbp", {}).get("form_sd", 0.0))
         matchup.exit_rate = dict(settings.get("pbp", {}).get("exit_rate", {}))
         matchup.run_quality = float(settings.get("pbp", {}).get("run_quality", 1.0))
         matchup.fit(model, seed=int(rng.integers(1 << 31)))

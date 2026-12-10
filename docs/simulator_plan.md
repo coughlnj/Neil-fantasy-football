@@ -91,8 +91,9 @@ The real column changed with step 6. It has 28 more team-games (the 2026 season 
 gone on; the earlier columns were measured against 902). Its points are now the final
 scores. The box scores took the score shown before each snap, which misses a game's
 last score when no snap follows it (56 of 930 team-games), so real points read 22.8
-instead of 23.0. `ffsim.pbp.validate.real_box_scores` still does this; the step 6
-column was measured against the final scores, and its AUC is 0.57 either way.
+instead of 23.0. `ffsim.pbp.validate.real_box_scores` did this too until December
+2026 and now takes the final scores as well (`final_scores`); the step 6 column was
+measured against the final scores, and its AUC is 0.57 either way.
 
 The new engine's box scores are now a little closer to real than the old engine's,
 and it also produces a full play-by-play the old engine cannot: the game clock and

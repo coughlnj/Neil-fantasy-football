@@ -18,7 +18,7 @@ STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards"
 
 def simulate_game(model: M.GameModel, n_sims: int, rng: np.random.Generator,
                   quality: tuple[float, float] = (0.0, 0.0), pass_shift: tuple[float, float] = (0.0, 0.0),
-                  on_play=None, run_quality: float = 1.0) -> dict:
+                  on_play=None, run_quality: float = 1.0, form_sd: float = 0.0) -> dict:
     """Simulate one matchup n_sims times. Team 0 and team 1 are the two sides.
 
     quality: each offence's edge over the defence it faces, from -1 to 1. A positive
@@ -30,6 +30,8 @@ def simulate_game(model: M.GameModel, n_sims: int, rng: np.random.Generator,
     run_quality: how strongly quality applies to designed runs, relative to dropbacks. In
       real games a team expected to score more gains much more per pass but only a little
       more per carry, so this is below 1 (see settings["pbp"]["run_quality"]).
+    form_sd: each offence's form on the day, which the line or projection doesn't know: every
+      simulated game draws its quality around `quality` with this sd (see settings["pbp"]["form_sd"]).
     on_play: optional callback(games, offence, row, gain, scored, is_run, yardline, half) called
       for every batch of scrimmage plays, for attaching player statistics. `row` indexes
       the real plays in model.plays; `yardline` is where the snap was; `half` is 1, 2 or 3 (overtime).
@@ -43,6 +45,8 @@ def simulate_game(model: M.GameModel, n_sims: int, rng: np.random.Generator,
         quality = np.repeat(quality[:, None], n, axis=1)
     if pass_shift.ndim == 1:
         pass_shift = np.repeat(pass_shift[:, None], n, axis=1)
+    if form_sd > 0:
+        quality = quality + form_sd * rng.standard_normal((2, n))
     quality = np.clip(quality, -0.95, 0.95)
     stats = {name: np.zeros((2, n), dtype=np.float32) for name in STATS}
     score = stats["points"]
@@ -176,18 +180,37 @@ def simulate_game(model: M.GameModel, n_sims: int, rng: np.random.Generator,
             logit = M.pass_features({key: value[todo] for key, value in sit.items()}) @ model.pass_w + pass_shift[t, k]
             is_run = (rng.random(len(k)) >= 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
             bucket = M.bucket_index(is_run, down[k], togo[k], yl[k])
-            row = plays.draw(bucket, rng.random(len(k)))
+            near = plays.key is not None          # from the plays run nearest the ball (models.Pool.draw_near)
+            draw = (lambda u: plays.draw_near(bucket, u, yl[k], togo[k])) if near else (lambda u: plays.draw(bucket, u))
+            row = draw(rng.random(len(k)))
             q = quality[t, k] * np.where(is_run == 1, run_quality, 1.0)
             if (q != 0).any():      # a second look, kept when it is better (or worse) for the offence
-                other = plays.draw(bucket, rng.random(len(k)))
+                other = draw(rng.random(len(k)))
                 value = lambda r: col["gain"][r] + 25.0 * col["td"][r] - 20.0 * (col["turnover"][r] > 0)
                 swap = (rng.random(len(k)) < np.abs(q)) & (np.sign(q) * (value(other) - value(row)) > 0)
                 row = np.where(swap, other, row)
 
             gain = col["gain"][row].astype(float)
             lost = col["turnover"][row]
+            td = col["td"][row]
+            if len(model.tail) and "yl0" in col:
+                # A real touchdown replayed from farther out than it started scores only as
+                # often as real plays that got as far went on to the new distance. Otherwise
+                # it stops short, where such plays stopped (models.gain_survival).
+                start = col["yl0"][row]
+                far = np.flatnonzero(td & (lost == 0) & (yl[k] > start))
+                if len(far):
+                    kind = is_run[far]
+                    reach = model.tail[kind, start[far]] * rng.random(len(far))
+                    stop = np.empty(len(far), dtype=np.int64)
+                    for kd in (0, 1):
+                        m = kind == kd
+                        stop[m] = np.searchsorted(-model.tail[kd], -reach[m], side="left") - 1
+                    short = stop < yl[k][far]
+                    gain[far[short]] = stop[short]
+                    td[far[short]] = False
             spot = yl[k] - gain
-            scored = (col["td"][row] | (spot <= 0)) & (lost == 0)
+            scored = (td | (spot <= 0)) & (lost == 0)
             gain = np.where(scored, yl[k], gain)
             spot = np.where(scored, 0.0, spot)
             safety = (spot >= 100) & (lost == 0)
