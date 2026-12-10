@@ -1,9 +1,9 @@
 """Everything the simulator draws on, fitted from real games.
 
-Decisions with many interacting conditions (timeouts, kneels, going for two, and what the
-offence does when a play ends: huddle, hurry, spike or call a timeout) are
-gradient-boosted classifiers on the game situation. Pass or run and fourth-down calls are
-logistic regressions. Play results are not modelled by formula: a simulated play takes
+Decisions with many interacting conditions (timeouts, kneels, fourth downs, going for two,
+and what the offence does when a play ends: huddle, hurry, spike or call a timeout) are
+gradient-boosted classifiers on the game situation. Pass or run is a logistic
+regression. Play results are not modelled by formula: a simulated play takes
 the result of a real play run in a similar situation, so yardage, sacks, turnovers and big
 plays come in their real proportions. The clock between snaps is split into how long the
 play itself lasted and how long the offence let the play clock run before the next snap.
@@ -75,21 +75,33 @@ def pass_features(s: dict) -> np.ndarray:
         s["last5"] * s["lead"] * s["yl"],
         l5 * two_down, l5 * three_down, l5 * small_lead, l5 * tied, q4_two * two_down, q4_two * three_down,
         q4_two * small_lead,
+        # Backed up: real offences throw on 56% of plays at their own 6-10, 50% at their
+        # own 3-5 and 40% at their own 1-2.
+        (s["yl"] >= 0.95), (s["yl"] >= 0.98),
     ])
 
 
 DOWN_GROUP = np.array([0, 0, 1, 2, 2])
 
 
+# Field zones for play results, by yards to the opponent's goal line. They mirror each
+# other: 1-5, 6-10, 11-20 and 21-50 yards from either goal line. Backed up near its own goal
+# line an offence passes less, is sacked less and loses fewer yards on a sack: real ones
+# are sacked on 7% of dropbacks around midfield, 6% at their own 11-20, 4.5% at their own
+# 6-10 and 3% inside the 5.
+ZONE_EDGES = (5, 10, 20, 50, 79, 89, 94)
+N_ZONES = len(ZONE_EDGES) + 1
+
+
 def bucket_index(kind, down, togo, yl) -> np.ndarray:
     """Which pool of real plays a situation draws from: kind (0 dropback, 1 run), down
-    (1st, 2nd, 3rd/4th), distance (1-2, 3-6, 7-10, 11+) and field position."""
+    (1st, 2nd, 3rd/4th), distance (1-2, 3-6, 7-10, 11+) and field zone."""
     dist = np.searchsorted([2, 6, 10], np.asarray(togo), side="left")
-    zone = np.searchsorted([5, 10, 20, 50], np.asarray(yl), side="left")
-    return ((np.asarray(kind) * 3 + DOWN_GROUP[np.asarray(down).astype(int)]) * 4 + dist) * 5 + zone
+    zone = np.searchsorted(ZONE_EDGES, np.asarray(yl), side="left")
+    return ((np.asarray(kind) * 3 + DOWN_GROUP[np.asarray(down).astype(int)]) * 4 + dist) * N_ZONES + zone
 
 
-N_BUCKETS = 2 * 3 * 4 * 5
+N_BUCKETS = 2 * 3 * 4 * N_ZONES
 
 # Late in a half real plays go differently from the same downs, distances and field
 # positions earlier on: a leading offence's runs gain less and seldom go out of bounds, a
@@ -114,7 +126,7 @@ def play_bucket_distance(a: int, b: int) -> float:
     (sa, a), (sb, b) = divmod(a, N_BUCKETS), divmod(b, N_BUCKETS)
     if sb not in (0, sa):
         return 1e9
-    part = lambda v: (v // 60, (v // 20) % 3, (v // 5) % 4, v % 5)
+    part = lambda v: (v // (12 * N_ZONES), (v // (4 * N_ZONES)) % 3, (v // N_ZONES) % 4, v % N_ZONES)
     (ka, da, la, za), (kb, db, lb, zb) = part(a), part(b)
     near = 1000 * (ka != kb) + 3 * abs(za - zb) + 2 * abs(la - lb) + 4 * abs(da - db)
     return near + (5 if sb != sa else 5000 if sa else 0)

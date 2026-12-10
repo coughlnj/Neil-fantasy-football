@@ -197,6 +197,20 @@ def test_late_play_buckets():
     assert M.play_bucket_distance(late_q4 + bucket, 4 * M.N_BUCKETS + bucket) > 1e6
 
 
+def test_backed_up_buckets():
+    # Near its own goal line an offence draws from real plays run that close to it: the
+    # field zones mirror each other, 1-5, 6-10, 11-20 and 21-50 yards from either goal line.
+    zone = lambda yl: int(M.bucket_index([0], [1], [10], [yl])[0]) % M.N_ZONES
+    assert [zone(yl) for yl in (1, 6, 11, 21, 51, 80, 90, 95)] == list(range(8)) and M.N_ZONES == 8
+    assert zone(5) == zone(1) and zone(50) == zone(21) and zone(79) == zone(51) and zone(89) == zone(80)
+    assert zone(94) == zone(90) and zone(99) == zone(95)
+    # A thin bucket there draws from the same zone at another distance before it draws from
+    # further up the field, and never from the other kind of play.
+    third = lambda togo, yl, kind=1: int(M.bucket_index([kind], [3], [togo], [yl])[0])
+    assert M.play_bucket_distance(third(12, 97), third(8, 97)) < M.play_bucket_distance(third(12, 97), third(12, 92))
+    assert M.play_bucket_distance(third(12, 97), third(12, 92)) < M.play_bucket_distance(third(12, 97), third(12, 97, 0))
+
+
 @needs_data
 def test_late_game_calls(fitted):
     """Late in a game the margin counts in scores, for pass or run and on fourth down."""
