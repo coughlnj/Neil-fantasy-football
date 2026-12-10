@@ -42,12 +42,15 @@ def test_timeouts_are_put_where_they_were_called():
         ("g1", 11, 4, 0, "TIMEOUT"),     # nothing after it in the quarter
         ("g2", 1, 1, 900, "TIMEOUT"),    # nothing before it in the game
         ("g2", 2, 1, 900, "KICK_OFF"),
+        ("g3", 1, 2, 30, "PASS"),
+        ("g3", 2, 2, 4, "FIELD_GOAL"),
+        ("g3", 3, 2, 4, "TIMEOUT"),      # called before the last-second kick, listed after it
     ]
     p = pd.DataFrame(rows, columns=["game_id", "play_id", "qtr", "quarter_seconds_remaining", "play_type_nfl"])
     out = place_timeouts(p)
     assert list(zip(out["game_id"], out["play_id"])) == [
         ("g1", 1), ("g1", 3), ("g1", 2), ("g1", 4), ("g1", 5), ("g1", 6), ("g1", 8), ("g1", 9), ("g1", 7),
-        ("g1", 10), ("g1", 11), ("g2", 1), ("g2", 2)]
+        ("g1", 10), ("g1", 11), ("g2", 1), ("g2", 2), ("g3", 1), ("g3", 3), ("g3", 2)]
 
 
 @needs_data
@@ -178,6 +181,46 @@ def test_simulated_late_halves(fitted):
     assert ((nxt["event"] == "timeout") & (nxt["by_off"] == 0))[kneels].mean() < 0.1
 
 
+def test_late_play_buckets():
+    late = lambda qtr, half_sec, game_sec, diff: int(M.late_situation([qtr], [half_sec], [game_sec], [diff])[0])
+    assert late(2, 100, 1900, 0) == 1 and late(2, 100, 1900, 3) == 2 and late(2, 130, 1930, -3) == 0
+    assert late(4, 250, 250, 7) == 3 and late(4, 250, 250, 0) == 4 and late(4, 250, 250, -16) == 4
+    assert late(4, 250, 250, -17) == 5 and late(4, 400, 400, 0) == 0 and late(3, 100, 1000, -20) == 0
+    # A thin late bucket draws from the same bucket at other times before a neighbouring late
+    # bucket, and never from another late situation.
+    bucket = int(M.bucket_index([1], [1], [10], [45])[0])
+    near = int(M.bucket_index([1], [1], [10], [55])[0])
+    late_q4 = 3 * M.N_BUCKETS
+    same_at_other_times = M.play_bucket_distance(late_q4 + bucket, bucket)
+    assert same_at_other_times < M.play_bucket_distance(late_q4 + bucket, late_q4 + near)
+    assert same_at_other_times < M.play_bucket_distance(late_q4 + bucket, near)
+    assert M.play_bucket_distance(late_q4 + bucket, 4 * M.N_BUCKETS + bucket) > 1e6
+
+
+@needs_data
+def test_late_game_calls(fitted):
+    """Late in a game the margin counts in scores, for pass or run and on fourth down."""
+    _, model = fitted
+
+    def pass_chance(diff):
+        s = M.situation([1, 2], [10, 7], [50, 50], [diff, diff], [180, 180], [180, 180])
+        return M.predict(M.pass_features(s), model.pass_w).mean()
+
+    assert pass_chance(-12) > 0.85 and pass_chance(-12) > pass_chance(-20)
+    assert pass_chance(4) > pass_chance(12)
+
+    def fourth(diff, togo, yl, game_sec=(150, 210, 270)):
+        rows = [M.decision_frame(4, sec, sec, diff, 2, 2, RUNNING, 4, togo, yl)[0] for sec in game_sec]
+        return M.choice_prob(model.fourth, np.array(rows), len(M.FOURTH)).mean(axis=0)
+
+    # Down by two in field-goal range: kick. Down two scores: far less punting than when tied.
+    assert fourth(-2, 8, 20)[M.FIELD_GOAL] > 0.6
+    assert fourth(-12, 8, 60)[M.PUNT] < fourth(0, 8, 60)[M.PUNT] - 0.3
+    # Early in a game, fourth and long in your own end: punt.
+    early = M.decision_frame(1, 2400, 3300, 0, 3, 3, RUNNING, 4, 8, 70)
+    assert M.choice_prob(model.fourth, early, len(M.FOURTH))[0, M.PUNT] > 0.8
+
+
 def test_increasing_fit():
     assert np.allclose(M.increasing([0.1, 0.3, 0.2, 0.5], [1, 1, 1, 1]), [0.1, 0.25, 0.25, 0.5])
     assert np.allclose(M.increasing([0.4, 0.2, 0.9], [3, 1, 1]), [0.35, 0.35, 0.9])
@@ -201,6 +244,41 @@ def test_quarter_ends(fitted):
         ended = ended.groupby([log["game"], log["qtr"]]).shift()
         again = (log["qtr"].isin([1, 3]) & log["event"].isin(snaps) & (log["clock_before"] != STOPPED)
                  & (ended < M.QUARTER_END - 5))
+        assert (again.sum() > 20) if expect_some else (again.sum() == 0)
+
+
+@needs_data
+def test_half_ends(fitted):
+    """Near the end of each half an offence that neither spikes nor calls a timeout snaps
+    again only with the fitted chance; with none, a moving clock always runs out. (A field
+    goal unit can still hurry on instead of a spike.)"""
+    import dataclasses
+    _, model = fitted
+    # Before the half with 15 seconds left and the clock running, an offence in field-goal
+    # range snaps again far more often than one deep in its own end.
+    frame = lambda yl: M.decision_frame(2, 15, 1815, 0, 1, 1, RUNNING, 1, 10, yl, 1, 0)
+    assert M.boosted_prob(model.half_end, frame(25))[0] > M.boosted_prob(model.half_end, frame(80))[0] + 0.3
+
+    class Always:
+        classes_ = np.array([0, 1])
+
+        def __init__(self, chance):
+            self.chance = chance
+
+        def predict_proba(self, x):
+            return np.column_stack([np.full(len(x), 1 - self.chance), np.full(len(x), self.chance)])
+
+    snaps = ["pass", "run", "sack", "scramble", "punt"]
+    for chance, expect_some in ((0.0, False), (1.0, True)):
+        m = dataclasses.replace(model, half_end=Always(chance))
+        _, log = simulate(m, 400, np.random.default_rng(5), quality=(0.0, 0.0), log_games=400)
+        log = log.sort_values(["game", "seq"])
+        ended = log["clock"] - M.play_duration(log["event"], log["yards"], log["complete"])
+        prev = log.groupby(["game", "qtr"])[["event", "home_off"]].shift()
+        ended = ended.groupby([log["game"], log["qtr"]]).shift()
+        again = ((log["qtr"] == 2) & log["event"].isin(snaps) & (log["clock_before"] != STOPPED)
+                 & prev["event"].isin(["pass", "run", "sack", "scramble"]) & (prev["home_off"] == log["home_off"])
+                 & (ended < M.HALF_END - 5))
         assert (again.sum() > 20) if expect_some else (again.sum() == 0)
 
 

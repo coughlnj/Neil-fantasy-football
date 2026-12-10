@@ -49,15 +49,16 @@ def place_timeouts(p: pd.DataFrame) -> pd.DataFrame:
     nflverse stamps a timeout with the game clock at the moment it was called, but often
     lists it one row late: after the play that was snapped at that very clock. The clock
     cannot run from a timeout to the next snap, so a timeout whose clock equals the
-    event listed before it, while the clock then moves before the event after it, was
-    called before that event. Such a timeout is moved to just before it. `p` holds one
-    row per event, in listed order."""
+    event listed before it, while the clock then moves before the event after it (or the
+    quarter ends: often a timeout before a last-second field goal), was called before
+    that event. Such a timeout is moved to just before it. `p` holds one row per event,
+    in listed order."""
     timeout = (p["play_type_nfl"] == "TIMEOUT").to_numpy()
     key = [p["game_id"], p["qtr"]]
     clock = p["quarter_seconds_remaining"]
     others = clock.where(~timeout)
     before = others.groupby(key).ffill()        # at a timeout: the clock of the event listed before it
-    after = others.groupby(key).bfill()         # ... and of the event listed after it
+    after = others.groupby(key).bfill().fillna(0.0)   # ... and of the event listed after it (0: none)
     position = pd.Series(np.arange(len(p), dtype=float), index=p.index)
     before_at = position.where(~timeout).groupby(key).ffill()
     late = timeout & (after < clock).to_numpy() & (before == clock).to_numpy()

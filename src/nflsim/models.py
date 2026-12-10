@@ -58,6 +58,13 @@ def pass_features(s: dict) -> np.ndarray:
     # The last two minutes of each half apart: before the half, offences throw more the
     # further they have to go; at the end of the game a leading offence runs.
     h1_two, q4_two = s["two_min"] * s["q2"], s["two_min"] * s["q4"]
+    # In the last five minutes the margin counts in scores: two scores down an offence throws
+    # on nearly every play, three or more down a little less, and a small lead throws more
+    # than a big one.
+    sd = s["sd"]
+    two_down, three_down = ((sd <= -0.85) & (sd >= -1.65)).astype(float), (sd < -1.65).astype(float)
+    small_lead, tied = ((sd > 0.05) & (sd < 0.85)).astype(float), (np.abs(sd) < 0.05).astype(float)
+    l5 = s["last5"]
     return np.column_stack([
         np.ones_like(s["yl"]), d2, d3, d4, s["log_togo"], d2 * s["log_togo"], (d3 + d4) * s["log_togo"],
         (s["togo"] <= 1) * (d3 + d4), s["yl"], (s["yl"] <= 0.10), (s["yl"] <= 0.03), (s["yl"] >= 0.90),
@@ -66,22 +73,8 @@ def pass_features(s: dict) -> np.ndarray:
         s["q1"], s["q2"], s["q3"], s["q1"] * (s["down"] == 1),
         h1_two, h1_two * s["yl"], q4_two * s["lead"], q4_two * s["trail"], q4_two * s["lead"] * s["yl"],
         s["last5"] * s["lead"] * s["yl"],
-    ])
-
-
-def go_features(s: dict) -> np.ndarray:
-    return np.column_stack([
-        np.ones_like(s["yl"]), s["log_togo"], (s["togo"] <= 1), (s["togo"] <= 2), s["yl"], s["yl"] ** 2,
-        (s["yl"] <= 0.37), (s["yl"] <= 0.37) * s["log_togo"], (s["yl"] >= 0.60), s["sd"], s["sd"] * s["late"],
-        s["q4"] * s["trail"], s["last5"] * s["trail"], s["last5"] * s["trail"] * (s["sd"] < -0.8),
-        s["q4"] * s["lead"], s["two_min"],
-    ])
-
-
-def kick_features(s: dict) -> np.ndarray:
-    return np.column_stack([
-        np.ones_like(s["yl"]), s["yl"], s["yl"] ** 2, (s["yl"] <= 0.30), (s["yl"] <= 0.37), (s["yl"] <= 0.42),
-        s["log_togo"], s["sd"] * s["late"], s["two_min"],
+        l5 * two_down, l5 * three_down, l5 * small_lead, l5 * tied, q4_two * two_down, q4_two * three_down,
+        q4_two * small_lead,
     ])
 
 
@@ -98,11 +91,33 @@ def bucket_index(kind, down, togo, yl) -> np.ndarray:
 
 N_BUCKETS = 2 * 3 * 4 * 5
 
+# Late in a half real plays go differently from the same downs, distances and field
+# positions earlier on: a leading offence's runs gain less and seldom go out of bounds, a
+# trailing one completes fewer passes and throws more interceptions. Plays there are drawn
+# from real plays in the same situation, by the offence's margin.
+LATE = ("first half, last 2:00, not ahead", "first half, last 2:00, ahead", "fourth quarter, last 5:00, ahead",
+        "fourth quarter, last 5:00, down 0-16", "fourth quarter, last 5:00, down 17+")
+N_PLAY_BUCKETS = N_BUCKETS * (1 + len(LATE))
+
+
+def late_situation(qtr, half_sec, game_sec, diff) -> np.ndarray:
+    """0 for plays at other times, else 1 + the index in LATE. `diff`: the offence's margin."""
+    qtr, half_sec, game_sec, diff = (np.asarray(v) for v in (qtr, half_sec, game_sec, diff))
+    h1 = (qtr == 2) & (half_sec <= 120)
+    q4 = (qtr == 4) & (game_sec <= 300)
+    return np.select([h1 & (diff <= 0), h1, q4 & (diff > 0), q4 & (diff >= -16), q4], [1, 2, 3, 4, 5], 0)
+
 
 def play_bucket_distance(a: int, b: int) -> float:
+    """How far apart two play buckets are (late situation * N_BUCKETS + bucket_index). A thin
+    late bucket draws from the same bucket at other times before any other late one."""
+    (sa, a), (sb, b) = divmod(a, N_BUCKETS), divmod(b, N_BUCKETS)
+    if sb not in (0, sa):
+        return 1e9
     part = lambda v: (v // 60, (v // 20) % 3, (v // 5) % 4, v % 5)
     (ka, da, la, za), (kb, db, lb, zb) = part(a), part(b)
-    return 1000 * (ka != kb) + 3 * abs(za - zb) + 2 * abs(la - lb) + 4 * abs(da - db)
+    near = 1000 * (ka != kb) + 3 * abs(za - zb) + 2 * abs(la - lb) + 4 * abs(da - db)
+    return near + (5 if sb != sa else 5000 if sa else 0)
 
 
 @dataclass
@@ -117,15 +132,16 @@ class Pool:
         return self.start[bucket] + np.minimum((u * self.size[bucket]).astype(np.int64), self.size[bucket] - 1)
 
 
-def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size: int = 30, nearest=None) -> Pool:
-    """Group outcome columns by bucket. A bucket with too few rows borrows the rows of its
-    nearest well-stocked neighbour (`nearest(a, b)` gives the distance; by default the
-    next bucket down, then up)."""
+def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size=30, nearest=None) -> Pool:
+    """Group outcome columns by bucket. A bucket with too few rows (`min_size`, one number or
+    one per bucket) borrows the rows of its nearest well-stocked neighbour (`nearest(a, b)`
+    gives the distance; by default the next bucket down, then up)."""
     bucket = np.asarray(bucket, dtype=np.int64)
     order = np.argsort(bucket, kind="stable")
     counts = np.bincount(bucket, minlength=n_buckets)
     start = np.concatenate([[0], np.cumsum(counts)[:-1]])
     nearest = nearest or (lambda a, b: abs(a - b) + 0.5 * (b > a))
+    min_size = np.broadcast_to(np.asarray(min_size), (n_buckets,))
     full = np.flatnonzero(counts >= min_size)
     if len(full) == 0:
         raise ValueError("no bucket has enough rows")
@@ -181,17 +197,42 @@ def tempo_distance(a: int, b: int) -> float:
     return 10 * (wa != wb) * (1 if (wa, wb) in near_window else 3) + abs(sa - sb)
 
 
+# In the last 30 seconds of a half a timeout comes as soon as the play ends: windows 6 (first
+# half) and 7 (fourth quarter) of the timeout buckets.
+LAST_SECONDS = 30
+N_PARTIAL = (N_WINDOWS + 2) * 2
+
+
 def partial_bucket(qtr, half_sec, game_sec, by_off) -> np.ndarray:
     """Buckets for the seconds a running clock runs before a timeout: the tempo window
-    (judged when the play ended) and who calls it (1 the offence)."""
-    return tempo_window(qtr, half_sec, game_sec) * 2 + np.asarray(by_off, dtype=np.int64)
+    (judged when the play ended), the last 30 seconds of a half apart, and who calls it
+    (1 the offence)."""
+    window = tempo_window(qtr, half_sec, game_sec)
+    window = np.where((window == 1) & (np.asarray(half_sec) <= LAST_SECONDS), N_WINDOWS,
+                      np.where((window == 4) & (np.asarray(game_sec) <= LAST_SECONDS), N_WINDOWS + 1, window))
+    return window * 2 + np.asarray(by_off, dtype=np.int64)
 
 
 def partial_distance(a: int, b: int) -> float:
-    return 100 * (a % 2 != b % 2) + tempo_distance(a // 2 * N_SCORE, b // 2 * N_SCORE)
+    (wa, ca), (wb, cb) = divmod(a, 2), divmod(b, 2)
+    base = lambda w: {N_WINDOWS: 1, N_WINDOWS + 1: 4}.get(w, w)
+    return 100 * (ca != cb) + 5 * (wa != wb) + tempo_distance(base(wa) * N_SCORE, base(wb) * N_SCORE)
 
 
 QUARTER_END = 60                 # seconds: near the end of the first and third quarters
+HALF_END = 30                    # seconds: near the end of each half
+
+
+def snap_rate(ends: np.ndarray, again: np.ndarray, n_sec: int, width: int = 5) -> np.ndarray:
+    """Chance the offence snaps again before the period ends, by whole seconds left when the
+    play ended (0 to n_sec - 1): the share in each 5-second bin, made to rise with the
+    seconds left, then interpolated."""
+    edges = np.arange(0, n_sec + 1, width)
+    k = np.clip(np.digitize(np.asarray(ends), edges) - 1, 0, len(edges) - 2)
+    n_bin = np.bincount(k, minlength=len(edges) - 1)
+    hit = np.bincount(k, weights=np.asarray(again, dtype=float), minlength=len(edges) - 1)
+    rate = increasing(np.where(n_bin > 0, hit / np.maximum(n_bin, 1), 1.0), n_bin)
+    return np.interp(np.arange(n_sec) + 0.5, edges[:-1] + width / 2, rate)
 
 
 def increasing(y: np.ndarray, weight: np.ndarray) -> np.ndarray:
@@ -256,9 +297,14 @@ def boosted_prob(model, x: np.ndarray) -> np.ndarray:
     return model.predict_proba(x)[:, 1]
 
 
-def choice_prob(model, x: np.ndarray) -> np.ndarray:
-    """Chances of each of CHOICES, shape (len(x), len(CHOICES))."""
-    out = np.zeros((len(x), len(CHOICES)))
+# Fourth down.
+FOURTH = ("punt", "field_goal", "go")
+PUNT, FIELD_GOAL, GO = range(len(FOURTH))
+
+
+def choice_prob(model, x: np.ndarray, n: int = len(CHOICES)) -> np.ndarray:
+    """Chances of each of `n` classes (CHOICES by default), shape (len(x), n)."""
+    out = np.zeros((len(x), n))
     if len(x):
         out[:, model.classes_.astype(int)] = model.predict_proba(x)
     return out
@@ -268,8 +314,6 @@ def choice_prob(model, x: np.ndarray) -> np.ndarray:
 @dataclass
 class GameModel:
     pass_w: np.ndarray
-    go_w: np.ndarray
-    kick_w: np.ndarray
     fg_w: np.ndarray
     plays: Pool                  # results of real dropbacks and runs, by situation
     hail: Pool                   # last-second throws from far out
@@ -284,6 +328,7 @@ class GameModel:
     choice: object               # boosted, one of CHOICES: what the offence does when a play ends
     kneel: object                # boosted: offence kneels
     last_kick: object            # boosted: field goal try on first to third down
+    fourth: object               # boosted, one of FOURTH: punt, field goal or go for it on fourth down
     tempo: Pool                  # seconds run off between plays while the clock runs, by tempo_bucket * 2 + hurry
     restart: Pool                # the same when the clock restarts on the referee's signal, by flag * 2 + hurry
     spike_wait: Pool             # seconds run off before a spike
@@ -295,6 +340,10 @@ class GameModel:
     # Chance the offence snaps again before the end of the first or third quarter, by whole
     # seconds left when the play ended (0 to QUARTER_END - 1); otherwise it lets the quarter run out.
     quarter_end: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    # Boosted: the offence snaps again in the last HALF_END seconds of a half (the fourth
+    # quarter: an offence not ahead) when it neither calls a timeout nor spikes, on the
+    # offence's choice inputs; None: it always does.
+    half_end: object = None
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -329,13 +378,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     pass_w = fit_logistic(pass_features(sit(calls)), (calls["event"] != "run").to_numpy(float))
     log_fn(f"pass-or-run model from {len(calls)} plays")
 
-    # Fourth down: go, kick or punt.
-    fourth = e[(e["down"] == 4) & e["event"].isin(["pass", "sack", "scramble", "run", "punt", "field_goal"])
-               & e["yl"].between(1, 99)]
-    went = fourth["event"].isin(["pass", "sack", "scramble", "run"]).to_numpy(float)
-    go_w = fit_logistic(go_features(sit(fourth)), went)
-    kicks = fourth[(went == 0) & (fourth["yl"] <= 47)]
-    kick_w = fit_logistic(kick_features(sit(kicks)), (kicks["event"] == "field_goal").to_numpy(float))
+    # Field-goal accuracy by distance.
     tries = e[(e["event"] == "field_goal") & e["kick_distance"].notna()]
     dist = tries["kick_distance"].to_numpy(float) / 10.0
     fg_w = fit_logistic(np.column_stack([np.ones_like(dist), dist, dist ** 2]), tries["fg_made"].to_numpy(float))
@@ -351,7 +394,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     flipped = (live["next_home_off"] != live["home_off"]) & live["next_event"].isin(SCRIMMAGE + ["punt", "field_goal", "penalty"])
     after = np.where(turnover & flipped & live["next_yl"].notna(), live["next_yl"], np.nan)
     kind = (live["event"] == "run").to_numpy(int)
-    bucket = bucket_index(kind, live["down"].to_numpy(int), live["togo"].to_numpy(), live["yl"].to_numpy())
+    late = late_situation(live["qtr"], live["half_sec"], live["game_sec"], live["diff"])
+    bucket = late * N_BUCKETS + bucket_index(kind, live["down"].to_numpy(int), live["togo"].to_numpy(), live["yl"].to_numpy())
     columns = {
         "gain": gain, "yards": live["yards"].to_numpy(np.int16), "event": live["event"].to_numpy(),
         "complete": live["complete"].to_numpy(np.int8), "interception": live["interception"].to_numpy(np.int8),
@@ -362,8 +406,12 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "no_huddle": live["no_huddle"].to_numpy(np.int8), "shotgun": live["shotgun"].to_numpy(np.int8),
         "next_first": ((live["next_down"] == 1) & continues).to_numpy(np.int8),
     }
-    plays = build_pool(bucket, N_BUCKETS, columns, nearest=play_bucket_distance)
-    log_fn(f"play results from {len(live)} real plays")
+    # A late bucket needs more plays of its own, as its outcomes stand for fewer games.
+    plays = build_pool(bucket, N_PLAY_BUCKETS, columns, min_size=np.where(np.arange(N_PLAY_BUCKETS) < N_BUCKETS, 30, 60),
+                       nearest=play_bucket_distance)
+    own = int((np.bincount(bucket, minlength=N_PLAY_BUCKETS)[N_BUCKETS:] >= 60).sum())
+    log_fn(f"play results from {len(live)} real plays, {int((late > 0).sum())} of them late in a half "
+           f"({own} of {N_PLAY_BUCKETS - N_BUCKETS} late buckets with enough plays of their own)")
 
     hail_rows = e[(e["event"].isin(["pass", "sack", "scramble"])) & (e["half_sec"] <= 8) & (e["yl"] >= 40)
                   & e["qtr"].isin([2, 4, 5])]
@@ -452,21 +500,48 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     def_to = snaps["def_to"].to_numpy() + by_def                     # the counts before the timeout
     off_to = snaps["off_to"].to_numpy() + by_off
     out_when = run_out(when, snaps["down"], def_to, moving)
+    # Plays after which a half ran out with the clock running and time left: neither side
+    # called a timeout, and the offence let the clock run (a huddle). Without these rows the
+    # two models would see the last seconds of a half only when another snap followed, and
+    # would call timeouts there far too often (after a kneel-down, deep in the offence's own
+    # end).
+    ends_at = e["half_sec"] - play_duration(e["event"], e["yards"].fillna(0), e["complete"].fillna(0))
+    gained_first = e["first_down"].fillna(0).to_numpy() == 1
+    down_after = np.where(gained_first, 1, e["down"] + 1)
+    ran_out = (e["event"].isin(["pass", "run", "sack", "scramble", "kneel"]) & e["qtr"].isin([2, 4])
+               & ~((e["event"] == "pass") & (e["complete"] == 0)) & (e["interception"] == 0) & (e["fumble_lost"] == 0)
+               & (e["touchdown"] == 0) & (e["safety"] == 0) & (e["penalty"] == 0) & (e["oob"] == 0)
+               & (e["next_qtr"] != e["qtr"]) & (ends_at > 0) & (down_after <= 4)).to_numpy()
+    r = e[ran_out]
+    r_yl = (r["yl"] - r["yards"].fillna(0)).clip(1, 99).to_numpy()
+    r_down = down_after[ran_out]
+    r_togo = np.where(gained_first[ran_out], np.minimum(10, r_yl), (r["togo"] - r["yards"].fillna(0)).clip(lower=1))
+    r_when = ends_at[ran_out].to_numpy()
+    r_gs = r_when + 1800 * (r["qtr"].to_numpy() <= 2)
+    r_out = run_out(r_when, r_down, r["def_to"], True)
+    r_knelt = (r["event"] == "kneel").to_numpy(int)
     # The defence decides first whether to call a timeout.
     x = decision_frame(snaps["qtr"], when, gs, -snaps["diff"], def_to, off_to, state, snaps["down"], snaps["togo"],
                        snaps["yl"], out_when, knelt)
-    keep = def_to > 0
-    timeout_def = fit_boosted(x[keep], by_def[keep].astype(int), seed)
-    log_fn(f"defence timeouts: {int(by_def[keep].sum())} in {int(keep.sum())} chances")
+    x_r = decision_frame(r["qtr"], r_when, r_gs, -r["diff"], r["def_to"], r["off_to"], RUNNING, r_down, r_togo, r_yl,
+                         r_out, r_knelt)
+    keep, keep_r = def_to > 0, (r["def_to"] > 0).to_numpy()
+    timeout_def = fit_boosted(np.vstack([x[keep], x_r[keep_r]]),
+                              np.r_[by_def[keep].astype(int), np.zeros(int(keep_r.sum()), dtype=int)], seed)
+    log_fn(f"defence timeouts: {int(by_def[keep].sum())} in {int(keep.sum() + keep_r.sum())} chances "
+           f"({int(keep_r.sum())} as a half ran out)")
     # If it does not, the offence huddles, hurries to the line (no huddle), spikes the ball or
     # calls a timeout. A kneel-down counts as a huddle: the offence lets the clock run.
     x = decision_frame(snaps["qtr"], when, gs, snaps["diff"], off_to, def_to, state, snaps["down"], snaps["togo"],
                        snaps["yl"], out_when, knelt)
+    x_r = decision_frame(r["qtr"], r_when, r_gs, r["diff"], r["off_to"], r["def_to"], RUNNING, r_down, r_togo, r_yl,
+                         r_out, r_knelt)
     event = snaps["event"].to_numpy()
     hurried = (snaps["no_huddle"].fillna(0).to_numpy() == 1) & (event != "kneel")
     y = np.select([by_off, event == "spike", hurried], [TIMEOUT, SPIKE, HURRY], HUDDLE)
-    choice = fit_boosted(x[~by_def], y[~by_def], seed)
-    log_fn("offence choices: " + ", ".join(f"{name} {int((y[~by_def] == i).sum())}" for i, name in enumerate(CHOICES)))
+    choice = fit_boosted(np.vstack([x[~by_def], x_r]), np.r_[y[~by_def], np.full(len(x_r), HUDDLE)], seed)
+    log_fn("offence choices: " + ", ".join(f"{name} {int((y[~by_def] == i).sum())}" for i, name in enumerate(CHOICES))
+           + f", and {len(x_r)} halves run out")
 
     # Kneels and last-second field goals, at the snap, from the offence's point of view.
     out_snap = run_out(snaps["half_sec"], snaps["down"], snaps["def_to"], False)
@@ -475,6 +550,12 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     kneel = fit_boosted(xo, (snaps["event"] == "kneel").to_numpy(int), seed)
     early_fg = (snaps["down"] <= 3).to_numpy()
     last_kick = fit_boosted(xo[early_fg], (snaps["event"] == "field_goal").to_numpy(int)[early_fg], seed)
+    # Fourth down: punt, field goal or go for it. Late in a game the choice turns on the score
+    # and the clock together (down three, kick; down two scores, never punt).
+    on_fourth = ((snaps["down"] == 4) & snaps["event"].isin(["pass", "sack", "scramble", "run", "punt", "field_goal"])
+                 & snaps["yl"].between(1, 99)).to_numpy()
+    call = np.select([snaps["event"] == "punt", snaps["event"] == "field_goal"], [PUNT, FIELD_GOAL], GO)
+    fourth = fit_boosted(xo[on_fourth], call[on_fourth], seed)
 
     # Seconds the offence lets run before snapping, after a play that left the clock running.
     dur = play_duration(e["event"], e["yards"], e["complete"])
@@ -514,7 +595,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     nxt_by_off = _next(log, "by_off")
     who = nxt_by_off[to_next].fillna(0).astype(int).to_numpy()
     pb = partial_bucket(e.loc[to_next, "qtr"], sec_after[to_next], game_after[to_next], who)
-    partial = build_pool(pb, N_WINDOWS * 2, {"seconds": runoff[to_next].to_numpy(float)}, min_size=20,
+    partial = build_pool(pb, N_PARTIAL, {"seconds": runoff[to_next].to_numpy(float)}, min_size=20,
                          nearest=partial_distance)
     # Near the end of the first and third quarters: snap again, or let the quarter run out?
     # By the seconds left when a play that kept the clock moving ended, in 5-second bins.
@@ -523,19 +604,35 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         & (e["fumble_lost"] == 0) & (e["touchdown"] == 0) & (e["def_td"] == 0) & (e["safety"] == 0) & (e["penalty"] == 0)
     near = moving & e["qtr"].isin([1, 3]) & (ends > 0) & (ends < QUARTER_END) & e["next_event"].notna() \
         & (e["next_event"] != "timeout")
-    edges = np.arange(0, QUARTER_END + 1, 5)
-    k = np.clip(np.digitize(ends[near], edges) - 1, 0, len(edges) - 2)
-    n_bin = np.bincount(k, minlength=len(edges) - 1)
-    again = np.bincount(k, weights=(e["next_qtr"] == e["qtr"])[near].to_numpy(float), minlength=len(edges) - 1)
-    rate = increasing(np.where(n_bin > 0, again / np.maximum(n_bin, 1), 1.0), n_bin)
-    quarter_end = np.interp(np.arange(QUARTER_END) + 0.5, edges[:-1] + 2.5, rate)
+    quarter_end = snap_rate(ends[near], (e["next_qtr"] == e["qtr"])[near], QUARTER_END)
+    # The same in the last 30 seconds of each half, when the offence neither called a timeout
+    # nor spiked the ball: the second quarter (any offence) and the fourth (one not ahead).
+    # Here the field position decides more than the seconds: inside the opponent's 35 an
+    # offence snaps again four times in five, from its own 30 or deeper hardly ever, and two
+    # scores down it often lets the game end. So a boosted model on the situation as the play
+    # left it (the offence's choice inputs). A play after which the game ended counts as not
+    # snapping again. Out of bounds stops the clock there.
+    game_over = e["next_event"].isna() & (e["qtr"] == 4)
+    near_half = (moving & (e["oob"] == 0) & ((e["qtr"] == 2) | ((e["qtr"] == 4) & (e["diff"] <= 0))) & (ends > 0)
+                 & (ends < HALF_END) & (e["next_event"].notna() | game_over)
+                 & ~e["next_event"].isin(["timeout", "spike", "kneel"]) & (down_after <= 4)).to_numpy()
+    h = e[near_half]
+    h_yl = (h["yl"] - h["yards"].fillna(0)).clip(1, 99).to_numpy()
+    h_down = down_after[near_half]
+    h_togo = np.where(gained_first[near_half], np.minimum(10, h_yl), (h["togo"] - h["yards"].fillna(0)).clip(lower=1))
+    h_when = ends[near_half].to_numpy()
+    x = decision_frame(h["qtr"], h_when, h_when + 1800 * (h["qtr"].to_numpy() <= 2), h["diff"], h["off_to"], h["def_to"],
+                       RUNNING, h_down, h_togo, h_yl, run_out(h_when, h_down, h["def_to"], True), 0)
+    again = ((h["next_qtr"] == h["qtr"]) & (h["next_home_off"] == h["home_off"])).to_numpy(int)
+    half_end = fit_boosted(x, again, seed)
+    log_fn(f"end of each half: snapped again after {int(again.sum())} of {len(again)} plays that left the clock running")
     punt_seconds = punted["elapsed"].fillna(9).clip(4, 20).to_numpy(float)
 
     summary = {"games": int(log["game"].nunique()), "plays": int(rp.sum()), "seasons": [int(s) for s in seasons],
                "pass_rate": float((calls["event"] != "run").mean()), "penalty_rate": penalty_rate}
-    return GameModel(pass_w=pass_w, go_w=go_w, kick_w=kick_w, fg_w=fg_w, plays=plays, hail=hail, penalties=penalties,
+    return GameModel(pass_w=pass_w, fg_w=fg_w, plays=plays, hail=hail, penalties=penalties,
                      penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
-                     kneel=kneel, last_kick=last_kick, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
-                     quarter_end=quarter_end,
+                     kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
+                     quarter_end=quarter_end, half_end=half_end,
                      punt_seconds=punt_seconds, summary=summary)

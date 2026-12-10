@@ -45,7 +45,7 @@ def plays_and_clock(e: pd.DataFrame) -> pd.Series:
         "punts": (e["event"] == "punt").sum() / n,
         "safeties": (e["safety"] == 1).sum() / n,
     }
-    last = e[e["last_in_q"] & (e["qtr"] <= 4)]
+    last = e[(e["event"] != "timeout") & (e["qtr"] <= 4)].groupby(["game", "qtr"]).tail(1)
     left = last.groupby("qtr")["clock"].mean()
     for q in (1, 2, 3, 4):
         out[f"seconds left at the end of Q{q} (last snap)"] = left.get(q, np.nan)
@@ -91,6 +91,8 @@ def late_game(e: pd.DataFrame) -> pd.Series:
     deep = h1[(h1["start_half_sec"] > 45) & (h1["start_yl"] >= 60)]
     out["first-half drives started in the last 2:00"] = len(h1) / n
     out["  of those, field goals"] = (h1["result"] == "field_goal").mean() if len(h1) else np.nan
+    out["  started 0:45-2:00 at own 40 or worse: scored"] = (
+        deep["result"].isin(["touchdown", "field_goal"]).mean() if len(deep) else np.nan)
     out["  started 0:45-2:00 at own 40 or worse: half ran out"] = (
         (deep["result"] == "end_of_half").mean() if len(deep) else np.nan)
     kneels = e[(e["event"] == "kneel") & e["qtr"].isin([2, 4])]

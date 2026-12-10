@@ -333,9 +333,9 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
             p = np.zeros(len(g))
             p[can_def] = M.boosted_prob(model.timeout_def, x[can_def])
             call_def = can_def & (rng.random(len(g)) < p)
-        x = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g],
-                             can_kneel_out, knelt_last)
-        prob = M.choice_prob(model.choice, x)
+        xc = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g],
+                              can_kneel_out, knelt_last)
+        prob = M.choice_prob(model.choice, xc)
         prob[:, M.TIMEOUT] *= can_off & ~call_def
         prob[:, M.SPIKE] *= moving & (down[g] <= 3) & (hs <= 150) & ~call_def
         cum = np.cumsum(prob, axis=1)
@@ -370,14 +370,25 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         # After a kneel the offence lets the whole play clock run.
         knelt = (state == RUNNING) & kneeling[g]
         runoff[knelt] = np.clip(40.0 - np.abs(rng.normal(0.8, 0.8, int(knelt.sum()))), 0.0, 44.0)
-        # Near the end of the first and third quarters the offence snaps again only as often
-        # as real offences do with that many seconds left, and otherwise lets the quarter run
-        # out. When it does snap, it is before time runs out.
+        # Near the end of the first and third quarters (by the seconds left), and of each half
+        # for an offence that neither calls a timeout nor spikes (in the fourth quarter, one
+        # not ahead; by the situation), the offence snaps again only as often as real offences
+        # do, and otherwise lets the time run out. When it does snap, it is before time runs out.
         before = clock[g]
-        near = (state != STOPPED) & np.isin(qtr[g], [1, 3]) & (before < len(model.quarter_end)) & ~knelt
+        near_q = (state != STOPPED) & np.isin(qtr[g], [1, 3]) & (before < len(model.quarter_end)) & ~knelt
+        near_h = (state != STOPPED) & ((qtr[g] == 2) | ((qtr[g] == 4) & (diff <= 0))) & (before < M.HALF_END) \
+            & ~knelt & ~call_def & ~call_off & ~spiking & (model.half_end is not None)
+        near = near_q | near_h
         if near.any():
             left = before[near]
-            snap = rng.random(len(left)) < model.quarter_end[left.astype(int)]
+            sec = left.astype(int)
+            half = near_h[near]
+            rate = np.zeros(len(left))
+            if half.any():
+                rate[half] = M.boosted_prob(model.half_end, xc[near_h])
+            if (~half).any():
+                rate[~half] = model.quarter_end[sec[~half]]
+            snap = rng.random(len(left)) < rate
             w = runoff[near]
             idx = np.flatnonzero(near)
             short = snap & (w >= left)
@@ -388,8 +399,16 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
                 m[idx[short]] = True
                 w[short] = wait(m)
                 short = snap & (w >= left)
-            w[~snap | short] = np.maximum(w[~snap | short], left[~snap | short])
+            # At the end of a half the offence hurrying to snap gets it off in time.
+            hurried = short & half
+            w[hurried] = left[hurried] * rng.uniform(0.4, 0.9, int(hurried.sum()))
+            out = ~snap | (short & ~half)
+            w[out] = np.maximum(w[out], left[out])
             runoff[near] = w
+        # So does an offence spiking the ball: real ones spike with as little as a second left
+        # (about two thirds of the time left goes before the spike when under ten remain).
+        late_spike = spiking & (state != STOPPED) & (runoff >= before) & np.isin(qtr[g], [2, 4, 5])
+        runoff[late_spike] = before[late_spike] * rng.uniform(0.4, 0.9, int(late_spike.sum()))
 
         # Timeouts: a side may stop the clock (or just take one) before the snap.
         called = call_def | call_off
@@ -457,12 +476,15 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         todo &= ~kneel
         spike = todo & spiking & (state != STOPPED)
         todo &= ~spike
-        sit = M.situation(down[g], togo[g], yl[g], diff, gs, hs)
         fourth = todo & (down[g] == 4)
-        go = fourth & (rng.random(len(g)) < M.predict(M.go_features(sit), model.go_w))
-        in_range = yl[g] <= 47
-        fg = late_fg | (fourth & ~go & in_range & (rng.random(len(g)) < M.predict(M.kick_features(sit), model.kick_w)))
-        punt = fourth & ~go & ~fg
+        call = np.full(len(g), M.GO)
+        if fourth.any():
+            p = M.choice_prob(model.fourth, xo[fourth], len(M.FOURTH))
+            p[:, M.FIELD_GOAL] *= yl[g][fourth] <= 47          # a 65-yard try at most
+            cum = np.cumsum(p, axis=1)
+            call[fourth] = (rng.random(int(fourth.sum()))[:, None] * cum[:, -1:] > cum).sum(axis=1)
+        fg = late_fg | (fourth & (call == M.FIELD_GOAL))
+        punt = fourth & (call == M.PUNT)
         todo &= ~fg & ~punt
         flag = todo & (rng.random(len(g)) < model.penalty_rate)
         todo &= ~flag
@@ -550,7 +572,7 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         logit = M.pass_features(sit) @ model.pass_w + lean[t, k]
         is_run = (rng.random(len(k)) >= 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
         hail = (is_run == 0) & (hs <= 8) & (yl[k] >= 40) & np.isin(qtr[k], [2, 4, 5])
-        bucket = M.bucket_index(is_run, down[k], togo[k], yl[k])
+        bucket = M.bucket_index(is_run, down[k], togo[k], yl[k]) + M.N_BUCKETS * M.late_situation(qtr[k], hs, gs, diff)
         row = model.plays.draw(bucket, rng.random(len(k)))
         q = quality[t, k] * np.where(is_run == 1, run_quality, 1.0)
         if (q != 0).any():
