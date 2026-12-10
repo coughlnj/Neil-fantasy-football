@@ -1,0 +1,273 @@
+"""Team and coach habits (phase 2): how far each team's calls differ from the league's in
+the same situations, real against simulated.
+
+One season of a team's games mixes its habits with chance. So each season is split in two
+(even and odd weeks), and a habit is what carries over from one half to the other: across
+teams, the covariance of their figures in the two halves is the variance of their lasting
+habits, free of the chance in either half. To check that the engine gives each team its
+own habits, each half is replayed with the habits measured on the other half
+(`replay_halves`) and compared with the real games of the same half.
+
+Half a season only shows part of a habit. The share of a half's variance between teams
+that the other half predicts is the half's reliability. A habit taken from the other
+half's figure and shrunk by the right amount reproduces that share of the lasting habit,
+and the real figures then move one for one with the simulated ones (a calibration slope
+of 1; above 1, the engine plays habits too timidly). Read the share with the slope:
+playing habits harder reproduces more of them but pushes the slope below 1. A habit
+measured on more plays than the figure counts can beat the reliability at a slope of 1
+(the engine's pace is measured against the league in the same situation, and its
+no-huddle habit when trailing leans on the team's no-huddle use at every score).
+
+    python -m nflsim teams          # replay 2021-26 this way and print the tables
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from . import models as M
+from . import teams as T
+from .benchmark import team_points
+from .log import RUNNING, STOPPED, drives
+
+RP = ["pass", "sack", "scramble", "run"]
+
+
+def name_teams(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
+    """Add season, week, offence and defence to an event log, real or simulated (simulated
+    games are named '<game>#<rep>')."""
+    base = log["game"].astype(str).str.split("#").str[0]
+    g = games.set_index("game")
+    home = base.map(g["home_team"]).replace(T.TEAM_ALIASES).to_numpy()
+    away = base.map(g["away_team"]).replace(T.TEAM_ALIASES).to_numpy()
+    at_home = log["home_off"].to_numpy() == 1
+    return log.assign(season=base.map(g["season"]).to_numpy(), week=base.map(g["week"]).to_numpy(),
+                      offence=np.where(at_home, home, away), defence=np.where(at_home, away, home))
+
+
+# The habits, in the order they are reported. Pass rates are over what the league does in
+# the same situation (the engine's pass-or-run model); fourth downs and two-point tries over
+# the engine's models of those calls.
+HABITS = ["pass rate over expected", "  early downs, within 8 points", "  third and fourth downs, within 8",
+          "  inside the opponent's 20", "  last 2:00 of the first half", "  ahead by 9+", "  behind by 9+",
+          "no-huddle share", "  within 8 points", "  behind by 9+ ", "seconds between snaps, huddled",
+          "seconds between snaps, no huddle", "shotgun share, within 8 points",
+          "fourth downs: goes for it over expected", "two-point tries over expected"]
+
+
+def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
+    """One row per play and habit it counts toward: habit, season, half (week % 2), offence,
+    rep (which replay of the game, from a simulated game's name; 0 for real games) and the
+    play's value. The log needs season, week and offence (`name_teams`)."""
+    e = log.sort_values(["game", "seq"], kind="stable").reset_index(drop=True)
+    diff = (e["off_score"] - e["def_score"]).to_numpy()
+    close = np.abs(diff) <= 8
+    normal = (e["late"].to_numpy() == 0) & (e["qtr"].to_numpy() <= 4)
+    rp = e["event"].isin(RP).to_numpy()
+    parts = []
+
+    name_rep = e["game"].astype(str).str.split("#")
+    rep = name_rep.str[1].fillna(0).astype(int).to_numpy() if name_rep.str.len().max() > 1 else np.zeros(len(e), int)
+
+    def add(name, mask, value):
+        mask = np.asarray(mask, bool) & np.isfinite(value)
+        parts.append(pd.DataFrame({"habit": name, "season": e["season"].to_numpy()[mask],
+                                   "half": e["week"].to_numpy()[mask] % 2, "offence": e["offence"].to_numpy()[mask],
+                                   "rep": rep[mask], "value": np.asarray(value, float)[mask]}))
+
+    # Pass or run, over the league in the same situation.
+    scrim = rp & e["down"].between(1, 4).to_numpy() & e["yl"].between(1, 99).to_numpy()
+    p = e[scrim]
+    sit = M.situation(p["down"], p["togo"], p["yl"], p["off_score"] - p["def_score"], p["game_sec"], p["half_sec"])
+    over = np.full(len(e), np.nan)
+    over[scrim] = (p["event"] != "run").to_numpy(float) - M.predict(M.pass_features(sit), model.pass_w)
+    down, yl, qtr, half_sec = (e[c].to_numpy() for c in ("down", "yl", "qtr", "half_sec"))
+    add(HABITS[0], scrim, over)
+    add(HABITS[1], scrim & (down <= 2) & close & normal, over)
+    add(HABITS[2], scrim & (down >= 3) & close & normal, over)
+    add(HABITS[3], scrim & (yl <= 20) & normal, over)
+    add(HABITS[4], scrim & (qtr == 2) & (half_sec <= 120), over)
+    add(HABITS[5], scrim & (diff >= 9) & normal, over)
+    add(HABITS[6], scrim & (diff <= -9) & normal, over)
+
+    # Tempo.
+    hurry = e["no_huddle"].fillna(0).to_numpy(float)
+    add(HABITS[7], rp & normal, hurry)
+    add(HABITS[8], rp & normal & close, hurry)
+    add(HABITS[9], rp & normal & (diff <= -9), hurry)
+    nxt = e.groupby("game", sort=False).shift(-1)
+    runoff = (e["elapsed"] - M.play_duration(e["event"], e["yards"].fillna(0), e["complete"].fillna(0))).to_numpy()
+    paced = (rp & (M.tempo_window(e["qtr"], e["half_sec"], e["game_sec"]) == 0) & (np.abs(diff) <= 14)
+             & (nxt["qtr"] == e["qtr"]).to_numpy() & (nxt["clock_before"] == RUNNING).to_numpy()
+             & nxt["event"].isin(RP + ["punt", "field_goal", "penalty"]).to_numpy()
+             & (nxt["home_off"] == e["home_off"]).to_numpy())
+    next_hurry = nxt["no_huddle"].fillna(0).to_numpy() == 1
+    add(HABITS[10], paced & ~next_hurry, runoff)
+    add(HABITS[11], paced & next_hurry, runoff)
+    add(HABITS[12], rp & normal & close, e["shotgun"].fillna(0).to_numpy(float))
+
+    # Fourth down: punt, field goal or go, over the engine's model of the call.
+    fourth = (down == 4) & e["event"].isin(RP + ["punt", "field_goal"]).to_numpy() & (yl >= 1) & (yl <= 99)
+    f = e[fourth]
+    if len(f):
+        x = M.decision_frame(f["qtr"], f["half_sec"], f["game_sec"], f["off_score"] - f["def_score"], f["off_to"],
+                             f["def_to"], f["clock_before"], f["down"], f["togo"], f["yl"],
+                             M.run_out(f["half_sec"], f["down"], f["def_to"], False), 0)
+        prob = M.choice_prob(model.fourth, x, len(M.FOURTH))
+        prob[:, M.FIELD_GOAL] *= f["yl"].to_numpy() <= 47              # as the engine asks it
+        go = np.full(len(e), np.nan)
+        go[fourth] = f["event"].isin(RP).to_numpy(float) - prob[:, M.GO] / prob.sum(axis=1)
+        add(HABITS[13], fourth, go)
+    # Two-point tries after touchdowns.
+    pat = e["event"].isin(["extra_point", "two_point"]).to_numpy()
+    t = e[pat]
+    if len(t):
+        x = M.decision_frame(t["qtr"], t["half_sec"], t["game_sec"], t["off_score"] - t["def_score"], t["off_to"],
+                             t["def_to"], STOPPED, 0, 0, 0)
+        two = np.full(len(e), np.nan)
+        two[pat] = (t["event"] == "two_point").to_numpy(float) - M.boosted_prob(model.two_point, x)
+        add(HABITS[14], pat, two)
+    return pd.concat(parts, ignore_index=True)
+
+
+def team_figures(rows: pd.DataFrame) -> pd.DataFrame:
+    """Each team's mean of each habit by season, half and replay: index (habit, season,
+    offence), columns (half, rep)."""
+    return rows.groupby(["habit", "season", "offence", "half", "rep"])["value"].mean().unstack(["half", "rep"])
+
+
+def _cov(a, b) -> float:
+    return float(np.cov(a, b)[0, 1])
+
+
+def _moments(r: np.ndarray, s: np.ndarray) -> np.ndarray:
+    """r: real figures, shape (teams, 2 halves); s: simulated, shape (teams, 2 halves, reps).
+    Returns [real across halves, real within a half, simulated across halves, real with
+    simulated in the same half, simulated replay with replay in the same half]."""
+    sm = s.mean(axis=2)
+    within = [_cov(s[:, h, 0], s[:, h, 1]) for h in (0, 1)] if s.shape[2] > 1 else [np.nan]
+    return np.array([_cov(r[:, 0], r[:, 1]), (np.var(r[:, 0], ddof=1) + np.var(r[:, 1], ddof=1)) / 2,
+                     _cov(sm[:, 0], sm[:, 1]), (_cov(r[:, 0], sm[:, 0]) + _cov(r[:, 1], sm[:, 1])) / 2,
+                     np.mean(within)])
+
+
+def compare(real_rows: pd.DataFrame, sim_rows: pd.DataFrame, boot: int = 200, seed: int = 0) -> pd.DataFrame:
+    """For each habit: the league's average, real and simulated; how much teams' lasting
+    habits differ from the rest of the league that season (sd), real and simulated; the
+    half-season figure's reliability (the share of its variance between teams that the
+    other half predicts); the share of each real team's lasting habit that its simulated
+    games reproduce, replayed with the habits of the other half (1: all of it, 0: none); and
+    the calibration slope of real figures on simulated ones (1: habits played at the right
+    strength). Shares and slopes are left out where real teams, or simulated ones, barely
+    differ. Standard errors from resampling team-seasons."""
+    real, sim = team_figures(real_rows), team_figures(sim_rows)
+    reps = sorted(sim.columns.get_level_values("rep").unique())
+    rng = np.random.default_rng(seed)
+    sd = lambda v: np.sqrt(np.maximum(v, 0.0))
+    out = {}
+    for habit in HABITS:
+        if habit not in real.index.get_level_values(0) or habit not in sim.index.get_level_values(0):
+            continue
+        r = real.loc[habit].reindex(columns=pd.MultiIndex.from_product([[0, 1], [0]]))
+        s = sim.loc[habit].reindex(r.index).reindex(columns=pd.MultiIndex.from_product([[0, 1], reps]))
+        ok = r.notna().all(axis=1) & s.notna().all(axis=1)
+        if ok.sum() < 10:
+            continue
+        # Teams against the rest of the league that season: the whole league's drift from
+        # season to season is not a team's habit.
+        r, s = r[ok], s[ok]
+        r, s = r - r.groupby(level="season").transform("mean"), s - s.groupby(level="season").transform("mean")
+        r = r.to_numpy().reshape(-1, 2)
+        s = s.to_numpy().reshape(-1, 2, len(reps))
+        m = _moments(r, s)
+        draws = np.array([_moments(r[i], s[i]) for i in rng.integers(0, len(r), (boot, len(r)))])
+        se = np.nanstd(draws, axis=0)
+        real_differ = m[0] > 2 * se[0]
+        sim_differ = m[4] > 2 * se[4]
+        share = lambda v: v[3] / v[0] if v[0] > 0 else np.nan
+        slope = lambda v: v[3] / v[4] if v[4] > 0 else np.nan
+        shares = np.array([share(v) for v in draws])
+        slopes = np.array([slope(v) for v in draws])
+        out[habit] = {
+            "league, real": real_rows.loc[real_rows["habit"] == habit, "value"].mean(),
+            "league, sim": sim_rows.loc[sim_rows["habit"] == habit, "value"].mean(),
+            "teams differ, real (sd)": sd(m[0]), "+/-": np.nanstd(sd(draws[:, 0])),
+            "teams differ, sim (sd)": sd(m[2]), "+/- ": np.nanstd(sd(draws[:, 2])),
+            "reliability": m[0] / m[1] if real_differ else np.nan,
+            "share reproduced": share(m) if real_differ else np.nan, "+/-  ": np.nanstd(shares) if real_differ else np.nan,
+            "slope": slope(m) if real_differ and sim_differ else np.nan,
+            "+/-   ": np.nanstd(slopes) if real_differ and sim_differ else np.nan,
+            "team-seasons": len(r)}
+    return pd.DataFrame(out).T
+
+
+def pair_stats(log: pd.DataFrame) -> pd.DataFrame:
+    """Per game, each team's plays, pass share, no-huddle share, first downs, yards per play,
+    seconds per play at normal tempo and points: columns '<stat>_h' and '<stat>_a'."""
+    e = log.reset_index(drop=True)
+    scrim = e[e["event"].isin(RP)]
+    key = [scrim["game"], scrim["home_off"]]
+    sums = pd.DataFrame({
+        "plays": 1.0, "yards": scrim["yards"].astype(float), "dropbacks": (scrim["event"] != "run").astype(float),
+        "first_downs": scrim["first_down"].astype(float), "no_huddle": scrim["no_huddle"].fillna(0).astype(float),
+    }).groupby(key).sum()
+    t = pd.DataFrame(index=sums.index)
+    t["plays"] = sums["plays"]
+    t["pass share"] = sums["dropbacks"] / sums["plays"]
+    t["no-huddle share"] = sums["no_huddle"] / sums["plays"]
+    t["first downs"] = sums["first_downs"]
+    t["yards per play"] = sums["yards"] / sums["plays"]
+    neutral = scrim[(scrim["late"] == 0) & ((scrim["off_score"] - scrim["def_score"]).abs() <= 8)
+                    & scrim["elapsed"].notna() & (scrim["oob"] == 0)
+                    & ~((scrim["event"] == "pass") & (scrim["complete"] == 0)) & (scrim["touchdown"] == 0)
+                    & (scrim["interception"] == 0) & (scrim["fumble_lost"] == 0)]
+    t["seconds per play"] = neutral.groupby([neutral["game"], neutral["home_off"]])["elapsed"].mean()
+    d = drives(e)
+    d = d[d["half"] <= 2]
+    t["drives"] = d.groupby([d["game"], d["home_off"]]).size()
+    w = t.unstack("home_off")
+    out = pd.DataFrame(index=w.index)
+    for c in t.columns:
+        out[f"{c}_h"], out[f"{c}_a"] = w[(c, 1)], w[(c, 0)]
+    pts = team_points(e)
+    out["points_h"], out["points_a"] = pts["home"].reindex(out.index), pts["away"].reindex(out.index)
+    return out
+
+
+PAIRS = ["plays", "pass share", "no-huddle share", "first downs", "yards per play", "seconds per play", "drives",
+         "points"]
+
+
+def pair_correlations(stats: pd.DataFrame) -> pd.Series:
+    """How the two teams in a game move together: the correlation of each statistic."""
+    out = {}
+    for s in PAIRS:
+        a, b = stats[f"{s}_h"], stats[f"{s}_a"]
+        ok = a.notna() & b.notna()
+        out[s] = np.corrcoef(a[ok], b[ok])[0, 1]
+    return pd.Series(out)
+
+
+def pair_table(real: pd.DataFrame, sim: pd.DataFrame, boot: int = 200, seed: int = 0) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    se = pd.concat([pair_correlations(real.iloc[rng.integers(0, len(real), len(real))]) for _ in range(boot)],
+                   axis=1).std(axis=1)
+    return pd.DataFrame({"real": pair_correlations(real), "+/-": se, "simulated": pair_correlations(sim)})
+
+
+def replay_halves(model: M.GameModel, real: pd.DataFrame, games: pd.DataFrame, seasons, reps: int = 2, seed: int = 0,
+                  qmap: T.QualityMap | None = None, log=lambda msg: None) -> pd.DataFrame:
+    """Replay each half of each season (even or odd weeks) with every team's habits measured
+    on the other half. `real`: the real event log with season, week and offence. Returns the
+    simulated log with teams named (`name_teams`)."""
+    qmap = qmap or T.QualityMap(model, seed=seed)
+    logs = []
+    for season in seasons:
+        for half in (0, 1):
+            other = real[(real["season"] == season) & (real["week"] % 2 != half)]
+            style = T.team_style(other, model)
+            part = games[(games["season"] == season) & (games["week"] % 2 == half)]
+            _, sim = T.replay(model, part, style, reps=reps, seed=seed * 10000 + season * 2 + half, qmap=qmap)
+            logs.append(sim)
+        log(f"replayed {season}")
+    return name_teams(pd.concat(logs, ignore_index=True), games)

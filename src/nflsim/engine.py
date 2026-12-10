@@ -93,8 +93,8 @@ class _Recorder:
 
 
 def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = 0.5,
-             pass_lean=0.0, pace=0.0, season_type: str = "REG", log_games: int = 0, on_play=None,
-             max_steps: int = 700, threads: int | None = 1):
+             pass_lean=0.0, pace=0.0, hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, season_type: str = "REG",
+             log_games: int = 0, on_play=None, max_steps: int = 700, threads: int | None = 1):
     """Simulate one matchup n times.
 
     quality: each offence's edge, -1 to 1 (a second real play is drawn and the better, or
@@ -102,7 +102,12 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       adds its own draws around it: model.team_sd for each offence, model.game_sd for both.
     run_quality: how strongly quality applies to designed runs relative to dropbacks.
     pass_lean: added to each offence's pass-or-run log-odds; one per team or shape (2, n).
-    pace: seconds each offence takes between plays over the league average (normal tempo).
+    pace: seconds each offence takes before a huddled snap over the league average (normal
+      tempo, or the clock restarting on the referee's signal); hurry_pace: the same before
+      a snap without a huddle.
+    hurry: added to each offence's log-odds of going to the line without a huddle before
+      first to third down, outside the last two minutes of the first half and the last five
+      of the game; hurry_behind: the same when down 9 or more. Each per team or shape (2, n).
     log_games: keep the event log of this many games (see log.py).
     on_play: optional callback(games, offence, rows, gain, scored, is_run, yl, half) for the
       dropbacks and runs of each step, to attach players (rows index model.plays).
@@ -114,22 +119,25 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
 
     Returns (stats, log): stats[name] has shape (2, n); log is a DataFrame (empty unless
     log_games > 0)."""
+    style = {"lean": pass_lean, "pace": pace, "hurry": hurry, "hurry_behind": hurry_behind, "hurry_pace": hurry_pace}
     if threads is not None:
         from threadpoolctl import threadpool_limits
 
         with threadpool_limits(limits=threads, user_api="openmp"):
-            return _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type, log_games, on_play,
-                             max_steps)
-    return _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type, log_games, on_play, max_steps)
+            return _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, max_steps)
+    return _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, max_steps)
 
 
-def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type, log_games, on_play, max_steps):
+def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, max_steps):
     quality = _per_game(quality, n)
     if model.team_sd > 0 or model.game_sd > 0:
         # What the line doesn't know: each offence's form on the day, and conditions both share.
         quality = quality + model.team_sd * rng.standard_normal((2, n)) + model.game_sd * rng.standard_normal(n)
     quality = np.clip(quality, -0.95, 0.95)
-    lean, pace = _per_game(pass_lean, n), _per_game(pace, n)
+    lean, pace, hurry_pace = (_per_game(style[k], n) for k in ("lean", "pace", "hurry_pace"))
+    # Named apart from `hurry`, each step's choice to go to the line without a huddle.
+    habit_close, habit_behind = _per_game(style["hurry"], n), _per_game(style["hurry_behind"], n)
+    hurry_habit = bool(np.any(habit_close != 0) or np.any(habit_behind != 0))
     post = season_type == "POST"
     col = model.plays.columns
     codes = {"plays": np.array([CODE[e] for e in col["event"]]),
@@ -341,6 +349,12 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         xc = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g],
                               can_kneel_out, knelt_last)
         prob = M.choice_prob(model.choice, xc)
+        if hurry_habit:
+            # Each offence's habit of going to the line without a huddle, outside the late
+            # windows, before first to third down (no one hurries out to punt).
+            free = ~late_window(qtr[g], hs, gs) & (qtr[g] <= 4) & (down[g] <= 3)
+            habit = np.where(diff <= -9, habit_behind[off, g], habit_close[off, g])
+            prob[:, M.HURRY] *= np.where(free, np.exp(habit), 1.0)
         prob[:, M.TIMEOUT] *= can_off & ~call_def
         prob[:, M.SPIKE] *= moving & (down[g] <= 3) & (hs <= 150) & ~call_def
         cum = np.cumsum(prob, axis=1)
@@ -360,11 +374,13 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
                 tb = M.tempo_bucket(q, h, s, diff[m][run]) * 2 + hu[run]
                 rows = model.tempo.draw(tb, rng.random(int(run.sum())))
                 normal = M.tempo_window(q, h, s) == 0
-                out[run] = model.tempo.columns["seconds"][rows] + normal * pace[om[run], gm[run]]
+                own = np.where(hu[run] == 1, hurry_pace[om[run], gm[run]], pace[om[run], gm[run]])
+                out[run] = model.tempo.columns["seconds"][rows] + normal * own
             rs = (st == RESTART) & ~sp
             if rs.any():
                 rows = model.restart.draw(after_flag[gm[rs]].astype(int) * 2 + hu[rs], rng.random(int(rs.sum())))
-                out[rs] = model.restart.columns["seconds"][rows] + pace[om[rs], gm[rs]]
+                own = np.where(hu[rs] == 1, hurry_pace[om[rs], gm[rs]], pace[om[rs], gm[rs]])
+                out[rs] = model.restart.columns["seconds"][rows] + own
             sp = sp & (st != STOPPED)
             if sp.any():
                 rows = model.spike_wait.draw(np.zeros(int(sp.sum()), int), rng.random(int(sp.sum())))
@@ -522,7 +538,7 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
             moved = yl[k] - spot
             fresh = model.penalties.columns["first_down"][row] | (moved >= togo[k])
             record(k, "penalty", penalty=1, pen_yards=moved, first_down=fresh.astype(int), pre_snap=pre.astype(int),
-                   clock_before=state[flag])
+                   clock_before=state[flag], no_huddle=hurry[flag].astype(int))
             crossed = run_clock(k, model.penalties.columns["seconds"][row])
             togo[k] -= moved
             yl[k] = spot

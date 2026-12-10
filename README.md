@@ -335,7 +335,10 @@ Known gaps: teammates still move together a little less than in real games, sinc
 ```
 pip install -e ".[dev,sim]"
 python -m nflsim check        # replay the 2025-26 games and report how real the simulated ones look, and the known gaps
+python -m nflsim teams        # each team's habits (pass rates, no-huddle use, pace, fourth downs), real against simulated
 ```
+
+Each team plays its own habits: how much it passes over the league in the same situation, how often it goes without a huddle, and how fast it snaps, huddled or not. `teams` replays each half of every 2021-26 season with the habits measured on the other half, and reports how much of each real team's lasting habits the simulated games reproduce.
 
 ## Testing the simulators on past weeks
 

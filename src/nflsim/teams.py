@@ -1,9 +1,16 @@
 """Team tendencies and strengths: how a team differs from the league.
 
-  lean     how much more (or less) a team passes than the league in the same situations
-  pace     seconds a team lets run between plays over the league, at normal tempo
-  quality  how much better (or worse) an offence's plays turn out, set so the simulated
-           scoring matches what the betting line expects
+A team's style (`team_style`), one column per habit:
+  lean          how much more (or less) a team passes than the league in the same situations
+  pace          seconds a team lets run before a huddled snap over the league, at normal tempo
+  hurry         how much more often (log-odds) it goes to the line without a huddle before
+                first to third down, outside the late windows of each half, unless down 9
+                or more
+  hurry_behind  the same when down 9 or more
+  hurry_pace    seconds it lets run before a snap without a huddle, over the league
+And its strength:
+  quality       how much better (or worse) an offence's plays turn out, set so the simulated
+                scoring matches what the betting line expects
 """
 from __future__ import annotations
 
@@ -12,9 +19,16 @@ import pandas as pd
 
 from . import models as M
 from .engine import simulate
-from .log import RUNNING
+from .log import RUNNING, late_window
 
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX", "OAK": "LV", "SD": "LAC", "STL": "LAR"}
+STYLE = ("lean", "pace", "hurry", "hurry_behind", "hurry_pace")
+ENGINE_NAMES = {"lean": "pass_lean"}            # the engine's keyword where it differs
+
+
+def engine_style(style: dict | None) -> dict:
+    """A style as keywords for `simulate`."""
+    return {ENGINE_NAMES.get(k, k): v for k, v in (style or {}).items()}
 
 
 def with_teams(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
@@ -35,23 +49,83 @@ def team_lean(log: pd.DataFrame, model: M.GameModel, shrink: float = 250.0) -> p
     return (lean["mean"] * lean["size"] / (lean["size"] + shrink) / 0.24).rename("lean")
 
 
-def team_pace(log: pd.DataFrame, shrink: float = 150.0) -> pd.Series:
-    """Seconds per play a team lets run over the league average, at normal tempo, after
-    plays that leave the clock running."""
-    e = log.copy()
-    nxt = e.groupby("game")
-    e["next_clock_before"] = nxt["clock_before"].shift(-1)
-    e["next_event"] = nxt["event"].shift(-1)
-    e["next_home_off"] = nxt["home_off"].shift(-1)
-    normal = (M.tempo_window(e["qtr"], e["half_sec"], e["game_sec"]) == 0) & ((e["off_score"] - e["def_score"]).abs() <= 14)
-    ok = (e["event"].isin(["pass", "sack", "scramble", "run"]) & normal & (e["next_clock_before"] == RUNNING)
-          & e["next_event"].isin(["pass", "sack", "scramble", "run", "punt", "field_goal", "penalty"])
-          & (e["next_home_off"] == e["home_off"]) & e["elapsed"].notna())
-    e = e[ok]
-    runoff = e["elapsed"] - M.play_duration(e["event"], e["yards"], e["complete"])
-    resid = runoff - runoff.mean()
-    stats = resid.groupby(e["offence"].to_numpy()).agg(["mean", "size"])
-    return (stats["mean"] * stats["size"] / (stats["size"] + shrink)).rename("pace")
+# How much real teams' tempo habits differ, lasting from one half of a season to the other
+# (2021-26, against the rest of the league each season): the no-huddle shift in log-odds,
+# and seconds before huddled and no-huddle snaps (which barely go together: correlation
+# 0.13). Down 9 or more, the no-huddle habit is 0.74 of the usual one (correlation 0.87)
+# plus a small part of its own.
+HURRY_SD, BEHIND_SLOPE, BEHIND_SD = 1.15, 0.74, 0.5
+PACE_SD, HURRY_PACE_SD = 1.0, 2.4
+
+
+def _logit_shift(logit: np.ndarray, y: np.ndarray, team: np.ndarray, prior_sd: float) -> pd.Series:
+    """Each team's shift to the log-odds `logit` that best fits its choices `y` (0/1), shrunk
+    toward 0 by a normal prior with sd `prior_sd`."""
+    codes, names = pd.factorize(team)
+    n = len(names)
+    b = np.zeros(n)
+    for _ in range(60):
+        q = 1.0 / (1.0 + np.exp(-np.clip(logit + b[codes], -30, 30)))
+        grad = np.bincount(codes, y - q, n) - b / prior_sd ** 2
+        hess = np.bincount(codes, q * (1 - q), n) + 1.0 / prior_sd ** 2
+        # Newton steps of at most one unit: a few choices the model thought certain can
+        # otherwise throw a step far past the answer.
+        step = np.clip(grad / hess, -1.0, 1.0)
+        b = b + step
+        if np.abs(step).max() < 1e-6:
+            break
+    return pd.Series(b, index=names)
+
+
+def _shrunk_mean(resid: pd.Series, team: np.ndarray, prior_sd: float) -> pd.Series:
+    """Each team's mean of `resid`, shrunk toward 0 by its spread within teams and how much
+    teams really differ (`prior_sd`)."""
+    g = resid.groupby(team)
+    within = float((resid - g.transform("mean")).var())
+    stats = g.agg(["mean", "size"])
+    return stats["mean"] * stats["size"] / (stats["size"] + within / prior_sd ** 2)
+
+
+def team_tempo(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
+    """Each team's tempo habits from real games (log must have `offence` and `season`):
+    hurry, hurry_behind, pace and hurry_pace (see the module docstring). The no-huddle habits
+    are fitted over the engine's model of the offence's choice, the paces over the league
+    that season in the same score group."""
+    e = log.reset_index(drop=True)
+    e = e.assign(diff=e["off_score"] - e["def_score"])
+    snaps = M.before_snaps(e)
+    x, y = M.offence_choice(snaps)
+    free = (~snaps["by_def"].to_numpy() & ~late_window(snaps["qtr"], snaps["when"], snaps["when_game"])
+            & (snaps["qtr"].to_numpy() <= 4) & (snaps["down"].to_numpy() <= 3))
+    p = np.clip(M.choice_prob(model.choice, x[free])[:, M.HURRY], 1e-6, 1 - 1e-6)
+    logit, hurried = np.log(p / (1 - p)), (y[free] == M.HURRY).astype(float)
+    team, behind = snaps["offence"].to_numpy()[free], snaps["diff"].to_numpy()[free] <= -9
+    hurry = _logit_shift(logit[~behind], hurried[~behind], team[~behind], HURRY_SD)
+    base = BEHIND_SLOPE * hurry.reindex(team[behind]).fillna(0.0).to_numpy()
+    own = _logit_shift(logit[behind] + base, hurried[behind], team[behind], BEHIND_SD)
+    hurry_behind = (BEHIND_SLOPE * hurry).add(own, fill_value=0.0)
+
+    # Seconds from the end of a play that leaves the clock running to the next snap, at
+    # normal tempo, against the league in the same score group, huddled or not.
+    nxt = e.groupby("game", sort=False).shift(-1)
+    runoff = e["elapsed"] - M.play_duration(e["event"], e["yards"].fillna(0), e["complete"].fillna(0))
+    ok = (e["event"].isin(["pass", "sack", "scramble", "run"])
+          & (M.tempo_window(e["qtr"], e["half_sec"], e["game_sec"]) == 0) & (e["diff"].abs() <= 14)
+          & (nxt["qtr"] == e["qtr"]) & (nxt["clock_before"] == RUNNING) & (nxt["home_off"] == e["home_off"])
+          & nxt["event"].isin(["pass", "sack", "scramble", "run", "punt", "field_goal", "penalty"]) & runoff.notna())
+    f = pd.DataFrame({"season": e["season"], "team": e["offence"], "hurry": nxt["no_huddle"].fillna(0).astype(int),
+                      "group": M.score_group(e["diff"]), "runoff": runoff.clip(0, 45)})[ok]
+    f["resid"] = f["runoff"] - f.groupby(["season", "hurry", "group"])["runoff"].transform("mean")
+    huddled, fast = f[f["hurry"] == 0], f[f["hurry"] == 1]
+    pace = _shrunk_mean(huddled["resid"], huddled["team"].to_numpy(), PACE_SD)
+    hurry_pace = _shrunk_mean(fast["resid"], fast["team"].to_numpy(), HURRY_PACE_SD)
+    out = pd.DataFrame({"pace": pace, "hurry": hurry, "hurry_behind": hurry_behind, "hurry_pace": hurry_pace})
+    return out.fillna(0.0)
+
+
+def team_style(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
+    """Every team's style (one row per team, columns STYLE) from its real games."""
+    return team_tempo(log, model).join(team_lean(log, model), how="outer").fillna(0.0)[list(STYLE)]
 
 
 class QualityMap:
@@ -60,35 +134,47 @@ class QualityMap:
 
     A line already prices in how a team plays: a pass-happy or fast team needs less quality
     to score what its line expects. So the map is fitted on simulated games with random
-    qualities, pass leans and paces. Each side's points are regressed on its own and its
-    opponent's quality, lean and pace, with the bend when the offences are far from neutral
-    (two good offences score more together than their separate edges add up to). Each
-    game's two qualities are then solved for together, by Newton's method."""
+    qualities and styles. Each side's points are regressed on its own and its opponent's
+    quality and style, with the bend when the offences are far from neutral (two good
+    offences score more together than their separate edges add up to) and when a style is
+    far from the league's (very fast and very slow teams both run more plays than a
+    straight line says). Each game's two qualities are then solved for together, by
+    Newton's method."""
 
-    LEAN_SD, PACE_SD = 0.2, 1.2         # a little wider than real teams' (0.15 and 0.9)
-    TERMS = ["base", "own quality", "opponent's quality", "own x opponent's", "own squared", "opponent's squared",
-             "own lean", "opponent's lean", "own pace", "opponent's pace"]
+    # A little wider than real teams' (lean 0.15, pace 0.9 to 1.0, hurry 1.2, the rest below).
+    STYLE_SD = {"lean": 0.2, "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8}
+    QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
+                     "opponent's squared")
 
     def __init__(self, model: M.GameModel, n: int = 40000, seed: int = 0, run_quality: float = 0.5):
         rng = np.random.default_rng(seed)
+        self.names = tuple(self.STYLE_SD)
         q = rng.uniform(-0.8, 0.8, (2, n))
-        lean, pace = self.LEAN_SD * rng.standard_normal((2, n)), self.PACE_SD * rng.standard_normal((2, n))
-        stats, _ = simulate(model, n, rng, quality=q, pass_lean=lean, pace=pace, run_quality=run_quality)
-        x = np.vstack([_terms(q, lean, pace, 0), _terms(q, lean, pace, 1)])
+        style = {k: sd * rng.standard_normal((2, n)) for k, sd in self.STYLE_SD.items()}
+        stats, _ = simulate(model, n, rng, quality=q, run_quality=run_quality, **engine_style(style))
+        x = np.vstack([_terms(q, style, self.names, 0), _terms(q, style, self.names, 1)])
         y = np.r_[stats["points"][0], stats["points"][1]]
         self.coef = np.linalg.lstsq(x, y, rcond=None)[0]
         # Both offences neutral, and how a side's points move with each quality near there.
         self.base, self.a, self.b = (float(v) for v in self.coef[:3])
 
-    def __call__(self, implied_home, implied_away, lean=None, pace=None) -> np.ndarray:
-        """Shape (2, len) array of qualities for home (row 0) and away (row 1). lean, pace:
-        each team's, shape (2, len); None for the league's."""
+    @property
+    def terms(self) -> list[str]:
+        return [*self.QUALITY_TERMS] + [f"{side} {k}{power}" for k in self.names for power in ("", " squared")
+                                        for side in ("own", "opponent's")]
+
+    def __call__(self, implied_home, implied_away, style: dict | None = None) -> np.ndarray:
+        """Shape (2, len) array of qualities for home (row 0) and away (row 1). style: each
+        team's habits by name, each of shape (2, len); a habit left out is the league's."""
         i = np.vstack([np.asarray(implied_home, float), np.asarray(implied_away, float)])
-        lean = np.zeros_like(i) if lean is None else np.asarray(lean, float)
-        pace = np.zeros_like(i) if pace is None else np.asarray(pace, float)
         c = self.coef
         # What each side needs from quality: its line, less what both teams' styles give it.
-        r = i - (c[0] + c[6] * lean + c[7] * lean[::-1] + c[8] * pace + c[9] * pace[::-1])
+        given = np.full_like(i, c[0])
+        for j, k in enumerate(self.names):
+            v = np.zeros_like(i) if style is None or k not in style else np.asarray(style[k], float)
+            own, opp, own2, opp2 = c[6 + 4 * j: 10 + 4 * j]
+            given += own * v + opp * v[::-1] + own2 * v ** 2 + opp2 * v[::-1] ** 2
+        r = i - given
         det = self.a * self.a - self.b * self.b
         q = np.vstack([self.a * r[0] - self.b * r[1], self.a * r[1] - self.b * r[0]]) / det
         for _ in range(8):
@@ -102,11 +188,15 @@ class QualityMap:
         return q
 
 
-def _terms(q, lean, pace, side) -> np.ndarray:
-    """The QualityMap's regression terms for one side of each game (shape (n, 10))."""
+def _terms(q, style: dict, names, side) -> np.ndarray:
+    """The QualityMap's regression terms for one side of each game (shape (n, 6 + 4 * habits)):
+    the quality terms, then for each habit its own and the opponent's value and their squares."""
     o, p = side, 1 - side
-    return np.column_stack([np.ones(q.shape[1]), q[o], q[p], q[o] * q[p], q[o] ** 2, q[p] ** 2,
-                            lean[o], lean[p], pace[o], pace[p]])
+    cols = [np.ones(q.shape[1]), q[o], q[p], q[o] * q[p], q[o] ** 2, q[p] ** 2]
+    for k in names:
+        v = style[k] if k in style else np.zeros_like(q)
+        cols += [v[o], v[p], v[o] ** 2, v[p] ** 2]
+    return np.column_stack(cols)
 
 
 def implied_points(games: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
@@ -115,23 +205,23 @@ def implied_points(games: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return total / 2 + spread / 2, total / 2 - spread / 2
 
 
-def replay(model: M.GameModel, games: pd.DataFrame, lean: pd.Series | None = None, pace: pd.Series | None = None,
-           reps: int = 2, seed: int = 0, qmap: QualityMap | None = None, run_quality: float = 0.5,
-           log_games: bool = True):
+def replay(model: M.GameModel, games: pd.DataFrame, style: pd.DataFrame | None = None, reps: int = 2, seed: int = 0,
+           qmap: QualityMap | None = None, run_quality: float = 0.5, log_games: bool = True):
     """Simulate real games again, each `reps` times, with their betting lines and the
-    teams' tendencies. Returns (stats, log); log games are named '<game id>#<rep>'."""
+    teams' styles (one row per team, columns from STYLE; a team or habit left out is the
+    league's). Returns (stats, log); log games are named '<game id>#<rep>'."""
     games = games.dropna(subset=["spread_line", "total_line"]).reset_index(drop=True)
     qmap = qmap or QualityMap(model, seed=seed, run_quality=run_quality)
     ih, ia = implied_points(games)
-    home = games["home_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy()
-    away = games["away_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy()
-    per_team = lambda s: np.zeros((2, len(home))) if s is None else np.vstack(
-        [pd.Series(home).map(s).fillna(0.0).to_numpy(), pd.Series(away).map(s).fillna(0.0).to_numpy()])
-    lean, pace = per_team(lean), per_team(pace)
-    quality = qmap(np.repeat(ih, reps), np.repeat(ia, reps), lean, pace)
+    home = pd.Series(games["home_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
+    away = pd.Series(games["away_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
+    habits = {} if style is None else {
+        k: np.vstack([home.map(style[k]).fillna(0.0).to_numpy(), away.map(style[k]).fillna(0.0).to_numpy()])
+        for k in STYLE if k in style}
+    quality = qmap(np.repeat(ih, reps), np.repeat(ia, reps), habits)
     n = len(home)
-    stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, pass_lean=lean,
-                          pace=pace, run_quality=run_quality, log_games=n if log_games else 0)
+    stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, run_quality=run_quality,
+                          log_games=n if log_games else 0, **engine_style(habits))
     names = np.char.add(np.char.add(games["game"].repeat(reps).to_numpy().astype(str), "#"),
                         np.tile(np.arange(reps), len(games)).astype(str))
     if len(log):

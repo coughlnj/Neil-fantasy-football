@@ -430,8 +430,6 @@ class GameModel:
     spike_wait: Pool             # seconds run off before a spike
     partial: Pool                # seconds run off before a timeout stops a running clock, by partial_bucket
     punt_seconds: np.ndarray
-    team_pace: dict = field(default_factory=dict)      # seconds a team takes over the league average, normal tempo
-    team_lean: dict = field(default_factory=dict)      # pass-or-run log-odds shift
     summary: dict = field(default_factory=dict)
     # Chance the offence snaps again before the end of the first or third quarter, by whole
     # seconds left when the play ended (0 to QUARTER_END - 1); otherwise it lets the quarter run out.
@@ -454,6 +452,59 @@ PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligib
 
 def _next(log: pd.DataFrame, col: str) -> pd.Series:
     return log.groupby("game")[col].shift(-1)
+
+
+def before_snaps(e: pd.DataFrame) -> pd.DataFrame:
+    """Each snap of a scrimmage play, punt or field goal on downs 1-4, with the situation as
+    the previous play left it. That is when the defence, and then the offence, decide
+    whether to call a timeout, and the offence whether to hurry to the line or spike the
+    ball. `e`: an event log with a `diff` column (the offence's score minus the defence's).
+
+    Added columns: by_def and by_off (a timeout came right before the snap, and who called
+    it); choice_state (the clock as the previous play left it); when and when_game (seconds
+    left in the half and in regulation when it ended); knelt (the offence's last snap in
+    the half was a kneel-down); def_to_then and off_to_then (timeouts left before any
+    called here); out_then (the offence could kneel out the half from there: `run_out`)."""
+    snaps = e[e["event"].isin(SCRIMMAGE + ["punt", "field_goal"]) & e["down"].between(1, 4)].copy()
+    shift = lambda col, k: e.groupby("game")[col].shift(k).reindex(snaps.index)
+    called = shift("event", 1) == "timeout"
+    prev_by_off = shift("by_off", 1)
+    # The clock as the previous play left it, and the seconds left when it ended: that is
+    # when a timeout to stop the clock is called.
+    state = np.where(called, shift("clock_before", 1), snaps["clock_before"])
+    prev_half = np.where(called, shift("half_sec", 2), shift("half_sec", 1))
+    prev_qtr = np.where(called, shift("qtr", 2), shift("qtr", 1))
+    prev_event = np.where(called, shift("event", 2), shift("event", 1))
+    prev_yards = np.where(called, shift("yards", 2), shift("yards", 1))
+    prev_complete = np.where(called, shift("complete", 2), shift("complete", 1))
+    ended = prev_half - play_duration(prev_event, np.nan_to_num(prev_yards), np.nan_to_num(prev_complete))
+    usable = (prev_qtr == snaps["qtr"]) & np.isfinite(ended) & (state != STOPPED)
+    when = np.where(usable, np.maximum(ended, snaps["half_sec"]), snaps["half_sec"])
+    moving = state != STOPPED
+    half_of = lambda q: np.where(q <= 2, 1, np.where(q <= 4, 2, 3))
+    prev_snap = snaps.groupby("game")[["event", "home_off", "qtr"]].shift(1)
+    by_def = (called & (prev_by_off == 0)).to_numpy()
+    by_off = (called & (prev_by_off == 1)).to_numpy()
+    snaps["by_def"], snaps["by_off"], snaps["choice_state"], snaps["when"] = by_def, by_off, state, when
+    snaps["when_game"] = np.where(snaps["qtr"] <= 4, when + 1800 * (snaps["qtr"] <= 2), 0.0)
+    snaps["knelt"] = ((prev_snap["event"] == "kneel") & (prev_snap["home_off"] == snaps["home_off"])
+                      & (half_of(prev_snap["qtr"].fillna(0)) == half_of(snaps["qtr"]))).to_numpy(int)
+    snaps["def_to_then"] = snaps["def_to"].to_numpy() + by_def          # the counts before the timeout
+    snaps["off_to_then"] = snaps["off_to"].to_numpy() + by_off
+    snaps["out_then"] = run_out(when, snaps["down"], snaps["def_to_then"], moving)
+    return snaps
+
+
+def offence_choice(snaps: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """The offence's choice when a play ends (one of CHOICES; a kneel-down counts as a
+    huddle) and the decision frame it was made in, for each of `before_snaps`."""
+    x = decision_frame(snaps["qtr"], snaps["when"], snaps["when_game"], snaps["diff"], snaps["off_to_then"],
+                       snaps["def_to_then"], snaps["choice_state"], snaps["down"], snaps["togo"], snaps["yl"],
+                       snaps["out_then"], snaps["knelt"])
+    event = snaps["event"].to_numpy()
+    hurried = (snaps["no_huddle"].fillna(0).to_numpy() == 1) & (event != "kneel")
+    y = np.select([snaps["by_off"].to_numpy(), event == "spike", hurried], [TIMEOUT, SPIKE, HURRY], HUDDLE)
+    return x, y
 
 
 def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=None, recent_seasons=None,
@@ -584,33 +635,11 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     two_point = fit_boosted(x, (pat_all["event"] == "two_point").to_numpy(int), seed)
 
     # The clock. Before each snap: who called a timeout, if anyone.
-    snaps = e[e["event"].isin(SCRIMMAGE + ["punt", "field_goal"]) & e["down"].between(1, 4)].copy()
-    shift = lambda col, k: log.groupby("game")[col].shift(k).reindex(snaps.index)
-    called = shift("event", 1) == "timeout"
-    prev_by_off = shift("by_off", 1)
-    # The clock as the previous play left it, and the seconds left when it ended: that is
-    # when a timeout to stop the clock is called.
-    state = np.where(called, shift("clock_before", 1), snaps["clock_before"])
-    k = np.where(called, 2, 1)
-    prev_half = np.where(called, shift("half_sec", 2), shift("half_sec", 1))
-    prev_qtr = np.where(called, shift("qtr", 2), shift("qtr", 1))
-    prev_event = np.where(called, shift("event", 2), shift("event", 1))
-    prev_yards = np.where(called, shift("yards", 2), shift("yards", 1))
-    prev_complete = np.where(called, shift("complete", 2), shift("complete", 1))
-    ended = prev_half - play_duration(prev_event, np.nan_to_num(prev_yards), np.nan_to_num(prev_complete))
-    usable = (prev_qtr == snaps["qtr"]) & np.isfinite(ended) & (state != STOPPED)
-    when = np.where(usable, np.maximum(ended, snaps["half_sec"]), snaps["half_sec"])
-    gs = np.where(snaps["qtr"] <= 4, when + 1800 * (snaps["qtr"] <= 2), 0.0)
-    moving = state != STOPPED
-    half_of = lambda q: np.where(q <= 2, 1, np.where(q <= 4, 2, 3))
-    prev_snap = snaps.groupby("game")[["event", "home_off", "qtr"]].shift(1)
-    knelt = ((prev_snap["event"] == "kneel") & (prev_snap["home_off"] == snaps["home_off"])
-             & (half_of(prev_snap["qtr"].fillna(0)) == half_of(snaps["qtr"]))).to_numpy(int)
-    by_def = (called & (prev_by_off == 0)).to_numpy()
-    by_off = (called & (prev_by_off == 1)).to_numpy()
-    def_to = snaps["def_to"].to_numpy() + by_def                     # the counts before the timeout
-    off_to = snaps["off_to"].to_numpy() + by_off
-    out_when = run_out(when, snaps["down"], def_to, moving)
+    snaps = before_snaps(e)
+    state, when, gs = snaps["choice_state"].to_numpy(), snaps["when"].to_numpy(), snaps["when_game"].to_numpy()
+    knelt, out_when = snaps["knelt"].to_numpy(), snaps["out_then"].to_numpy()
+    by_def = snaps["by_def"].to_numpy()
+    def_to, off_to = snaps["def_to_then"].to_numpy(), snaps["off_to_then"].to_numpy()
     # Plays after which a half ran out with the clock running and time left: neither side
     # called a timeout, and the offence let the clock run (a huddle). Without these rows the
     # two models would see the last seconds of a half only when another snap followed, and
@@ -643,13 +672,9 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
            f"({int(keep_r.sum())} as a half ran out)")
     # If it does not, the offence huddles, hurries to the line (no huddle), spikes the ball or
     # calls a timeout. A kneel-down counts as a huddle: the offence lets the clock run.
-    x = decision_frame(snaps["qtr"], when, gs, snaps["diff"], off_to, def_to, state, snaps["down"], snaps["togo"],
-                       snaps["yl"], out_when, knelt)
+    x, y = offence_choice(snaps)
     x_r = decision_frame(r["qtr"], r_when, r_gs, r["diff"], r["off_to"], r["def_to"], RUNNING, r_down, r_togo, r_yl,
                          r_out, r_knelt)
-    event = snaps["event"].to_numpy()
-    hurried = (snaps["no_huddle"].fillna(0).to_numpy() == 1) & (event != "kneel")
-    y = np.select([by_off, event == "spike", hurried], [TIMEOUT, SPIKE, HURRY], HUDDLE)
     choice = fit_boosted(np.vstack([x[~by_def], x_r]), np.r_[y[~by_def], np.full(len(x_r), HUDDLE)], seed)
     log_fn("offence choices: " + ", ".join(f"{name} {int((y[~by_def] == i).sum())}" for i, name in enumerate(CHOICES))
            + f", and {len(x_r)} halves run out")

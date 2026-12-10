@@ -250,21 +250,25 @@ def test_long_gains(fitted):
 def test_quality_map_solves_both_sides_together():
     from nflsim import teams as T
     qmap = object.__new__(T.QualityMap)
-    qmap.coef = np.array([23.0, 20.3, -3.9, 1.3, 0.0, 2.2, 2.7, 1.6, -0.2, -0.17])
+    qmap.names = ("lean", "pace")
+    qmap.coef = np.array([23.0, 20.3, -3.9, 1.3, 0.0, 2.2, 2.7, 1.6, 0.0, 0.0, -0.2, -0.17, 0.05, 0.04])
     qmap.base, qmap.a, qmap.b = 23.0, 20.3, -3.9
     implied = np.array([[28.0, 23.0, 23.0, 30.0], [17.0, 23.0, 23.0, 26.0]])
-    lean = np.array([[0.0, 0.0, 0.3, 0.1], [0.0, 0.0, 0.0, -0.2]])
-    pace = np.array([[0.0, 0.0, 0.0, -1.5], [0.0, 0.0, 0.0, 2.0]])
-    q = qmap(implied[0], implied[1], lean, pace)
+    style = {"lean": np.array([[0.0, 0.0, 0.3, 0.1], [0.0, 0.0, 0.0, -0.2]]),
+             "pace": np.array([[0.0, 0.0, 0.0, -1.5], [0.0, 0.0, 0.0, 2.0]])}
+    q = qmap(implied[0], implied[1], style)
     # The curve at the qualities found gives back each side's line.
     for side in (0, 1):
-        x = T._terms(q, lean, pace, side)
+        x = T._terms(q, style, qmap.names, side)
         assert np.allclose(x @ qmap.coef, implied[side], atol=1e-6)
     assert abs(q[0, 1]) < 1e-9 and abs(q[1, 1]) < 1e-9          # a line at the base: both neutral
     # A pass-happy team needs less quality for the same line, and so (a little) does its
     # opponent, whose points its passing also lifts.
     assert q[0, 2] < q[1, 2] < 0
-    assert np.allclose(qmap(implied[0], implied[1]), qmap(implied[0], implied[1], 0 * lean, 0 * pace))
+    neutral = {k: 0 * v for k, v in style.items()}
+    assert np.allclose(qmap(implied[0], implied[1]), qmap(implied[0], implied[1], neutral))
+    assert np.allclose(qmap(implied[0], implied[1], {"lean": style["lean"]}),
+                       qmap(implied[0], implied[1], {"lean": style["lean"], "pace": neutral["pace"]}))
 
 
 @needs_data
@@ -373,3 +377,73 @@ def test_classifier_cannot_tell_real_from_real(fitted):
     half = np.random.default_rng(0).random(len(games)) < 0.5
     result = B.classifier_test(games[half], games[~half], importance=False)
     assert result["auc"] < 0.62
+
+
+def test_lasting_habits_are_told_from_chance():
+    """The habit table finds how much teams really differ, how much of that half a season
+    can show, and whether simulated habits are played at the right strength."""
+    from nflsim import tendencies as H
+    rng = np.random.default_rng(0)
+    teams = pd.MultiIndex.from_product([range(2021, 2027), [f"T{i}" for i in range(32)]], names=["season", "offence"])
+    habit = 0.05 * rng.standard_normal(len(teams))            # each team's lasting habit
+    plays, noise = 400, 0.5                                   # half a season: chance 0.025, reliability 0.8
+
+    def half_season(team_value, half, rep):
+        return pd.DataFrame({"season": np.repeat(teams.get_level_values(0), plays),
+                             "offence": np.repeat(teams.get_level_values(1), plays), "half": half, "rep": rep,
+                             "value": np.repeat(team_value, plays) + noise * rng.standard_normal(len(teams) * plays)})
+
+    real = [half_season(habit, half, 0) for half in (0, 1)]
+    seen = [r.groupby(["season", "offence"])["value"].mean().reindex(teams).to_numpy() for r in real]
+    # Each half replayed with the other half's figure, shrunk as the evidence warrants.
+    sim = [half_season(0.8 * seen[1 - half], half, rep) for half in (0, 1) for rep in (0, 1)]
+    real = pd.concat(real).assign(habit=H.HABITS[0])
+    sim = pd.concat(sim).assign(habit=H.HABITS[0])
+    row = H.compare(real, sim, boot=50).loc[H.HABITS[0]]
+    assert abs(row["teams differ, real (sd)"] - 0.05) < 0.008
+    assert abs(row["reliability"] - 0.8) < 0.1
+    assert abs(row["share reproduced"] - 0.8) < 0.15
+    assert abs(row["slope"] - 1.0) < 0.25
+
+
+@needs_data
+def test_team_tempo_is_read_back_from_simulated_games(fitted):
+    """Games simulated with known tempo habits give them back, and the habits stay out of
+    the late windows of each half."""
+    from nflsim import teams as T
+    _, model = fitted
+    style = {"hurry": (1.5, -1.0), "hurry_behind": (1.5, -1.0), "pace": (1.0, -1.0), "hurry_pace": (2.0, -2.0)}
+    _, log = simulate(model, 600, np.random.default_rng(3), quality=(0.0, 0.0), log_games=600, **style)
+    log = log.assign(season=2025, offence=np.where(log["home_off"] == 1, "A", "B"))
+    got = T.team_tempo(log, model)
+    assert abs(got.loc["A", "hurry"] - 1.5) < 0.2 and abs(got.loc["B", "hurry"] + 1.0) < 0.25
+    assert abs(got.loc["A", "hurry_behind"] - 1.5) < 0.5 and abs(got.loc["B", "hurry_behind"] + 1.0) < 0.5
+    assert abs(got.loc["A", "pace"] - got.loc["B", "pace"] - 2.0) < 0.3
+    assert abs(got.loc["A", "hurry_pace"] - got.loc["B", "hurry_pace"] - 4.0) < 0.8
+    # In the last two minutes of the first half both teams go without a huddle as often as
+    # the league does.
+    _, plain = simulate(model, 600, np.random.default_rng(3), quality=(0.0, 0.0), log_games=600)
+    late = lambda g: g[g["event"].isin(["pass", "run", "sack", "scramble"]) & (g["qtr"] == 2) & (g["half_sec"] <= 110)]
+    for side in (0, 1):
+        assert abs(late(log)[late(log)["home_off"] == 1 - side]["no_huddle"].mean()
+                   - late(plain)["no_huddle"].mean()) < 0.05
+
+
+@needs_data
+def test_replayed_teams_keep_their_tempo(fitted):
+    """Replaying a season, each half with the habits of the other: teams go without a huddle
+    as differently from each other as real teams do, and one team's no-huddle use no
+    longer pushes the other's down."""
+    from nflsim import teams as T
+    from nflsim import tendencies as H
+    events, model = fitted
+    _, games = load_events(REAL_DATA, [2025])
+    games = games[games["season_type"] == "REG"]
+    real = H.name_teams(events, games)
+    sim = H.replay_halves(model, real, games, [2025], reps=2, qmap=T.QualityMap(model, n=8000))
+    rows = H.habit_rows(sim, model), H.habit_rows(real, model)
+    table = H.compare(rows[1], rows[0], boot=20)
+    nohuddle = table.loc["no-huddle share"]
+    assert nohuddle["teams differ, sim (sd)"] > 0.6 * nohuddle["teams differ, real (sd)"]
+    pairs = H.pair_correlations(H.pair_stats(sim))
+    assert pairs["no-huddle share"] > -0.2

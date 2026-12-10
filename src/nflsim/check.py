@@ -2,6 +2,7 @@
 the simulated games look.
 
     python -m nflsim check --test-seasons 2025 2026
+    python -m nflsim teams                       # team habits and how the two teams in a game move together
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from . import benchmark as B
 from . import gaps as G
 from . import models as M
 from . import teams as T
+from . import tendencies as H
 from .realdata import load_events
 
 
@@ -36,8 +38,8 @@ def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, rece
     logs = []
     for season in test_seasons:
         part = named[named["season"] == season]
-        lean, pace = T.team_lean(part, model), T.team_pace(part)
-        _, sim = T.replay(model, games[games["season"] == season], lean, pace, reps=reps, seed=seed + season, qmap=qmap)
+        style = T.team_style(part, model)
+        _, sim = T.replay(model, games[games["season"] == season], style, reps=reps, seed=seed + season, qmap=qmap)
         logs.append(sim)
     sim = pd.concat(logs, ignore_index=True)
     log(f"replayed {sim['game'].nunique()} games ({reps} per real game) in {time.time() - t:.0f}s")
@@ -52,6 +54,25 @@ def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, rece
     return out
 
 
+def run_teams(pbp_dir: str = "data/raw/pbp", seasons=None, reps: int = 2, seed: int = 0, log=print) -> dict:
+    """Replay every game of `seasons`, each half-season with the teams' habits measured on the
+    other half, and compare team habits and how the two teams in a game move together."""
+    seasons = list(seasons or range(2021, 2027))
+    t = time.time()
+    events, games = load_events(pbp_dir, seasons)
+    events = events[events["season_type"] == "REG"].reset_index(drop=True)
+    games = games[games["season_type"] == "REG"]
+    model = M.fit(events, recent_seasons=seasons[-2:])
+    log(f"fitted on {len(seasons)} seasons in {time.time() - t:.0f}s")
+    real = H.name_teams(events, games)
+    sim = H.replay_halves(model, real, games, seasons, reps=reps, seed=seed,
+                          log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
+    real_rows, sim_rows = H.habit_rows(real, model), H.habit_rows(sim, model)
+    return {"model": model, "real_log": real, "sim_log": sim, "real_rows": real_rows, "sim_rows": sim_rows,
+            "habits": H.compare(real_rows, sim_rows, seed=seed),
+            "pairs": H.pair_table(H.pair_stats(real), H.pair_stats(sim), seed=seed)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m nflsim")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -61,9 +82,21 @@ def main(argv=None):
     check.add_argument("--test-seasons", type=int, nargs="*", default=[2025, 2026])
     check.add_argument("--reps", type=int, default=2)
     check.add_argument("--seed", type=int, default=0)
+    teams = sub.add_parser("teams", help="team habits, real against simulated")
+    teams.add_argument("--pbp-dir", default="data/raw/pbp")
+    teams.add_argument("--seasons", type=int, nargs="*", default=list(range(2021, 2027)))
+    teams.add_argument("--reps", type=int, default=2)
+    teams.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
     pd.set_option("display.width", 200)
     pd.set_option("display.max_rows", 200)
+    if args.command == "teams":
+        out = run_teams(args.pbp_dir, args.seasons, reps=args.reps, seed=args.seed)
+        print("\n== team habits: each half-season replayed with the habits of the other half")
+        print(out["habits"].round(3).to_string())
+        print("\n== how the two teams in a game move together (correlation)")
+        print(out["pairs"].round(3).to_string())
+        return
     out = run(args.pbp_dir, args.fit_seasons, args.test_seasons, reps=args.reps, seed=args.seed)
     for level in ("game", "drive", "play"):
         test = out[f"{level}_test"]
