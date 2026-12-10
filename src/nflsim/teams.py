@@ -66,9 +66,12 @@ class QualityMap:
             stats, _ = simulate(model, n, rng, quality=(q, 0.0), run_quality=run_quality)
             own.append(stats["points"][0].mean())
             other.append(stats["points"][1].mean())
+            if abs(q) < 1e-9:
+                # Both offences are neutral here, so both sides' points estimate the base: to
+                # about 0.1 points over 4,000 games, against 0.15 from one side alone.
+                self.base = float(stats["points"].mean())
         self.a = float(np.polyfit(grid, own, 1)[0])
         self.b = float(np.polyfit(grid, other, 1)[0])
-        self.base = float(np.interp(0.0, grid, own))
 
     def __call__(self, implied_home, implied_away) -> np.ndarray:
         """Shape (2, len) array of qualities for home (row 0) and away (row 1)."""

@@ -4,9 +4,12 @@ Decisions with many interacting conditions (timeouts, kneels, fourth downs, goin
 and what the offence does when a play ends: huddle, hurry, spike or call a timeout) are
 gradient-boosted classifiers on the game situation. Pass or run is a logistic
 regression. Play results are not modelled by formula: a simulated play takes
-the result of a real play run in a similar situation, so yardage, sacks, turnovers and big
-plays come in their real proportions. The clock between snaps is split into how long the
-play itself lasted and how long the offence let the play clock run before the next snap.
+the result of a real play run in a similar situation, nearest the same yard line and, where
+there are enough, with the same yards to go, so yardage, sacks, turnovers and big plays
+come in their real proportions. A real touchdown replayed from farther out than it started
+scores only as often as real plays go the extra distance (gain_survival). The clock
+between snaps is split into how long the play itself lasted and how long the offence let
+the play clock run before the next snap.
 """
 from __future__ import annotations
 
@@ -138,18 +141,62 @@ class Pool:
     start: np.ndarray
     size: np.ndarray
     columns: dict = field(default_factory=dict)
+    # Pools built with `near`: each row's bucket * 256 + near value, in row order (rows are
+    # sorted by both); the bucket whose rows each bucket uses; how many of them a draw uses.
+    key: np.ndarray | None = None
+    owner: np.ndarray | None = None
+    window: np.ndarray | None = None
+    near_min: int = 200
+    near_share: float = 0.2
+    # Pools built with `exact` too: row numbers sorted by bucket, exact value and near value,
+    # and their keys ((bucket * 256 + exact) * 256 + near).
+    by_exact: np.ndarray | None = None
+    exact_key: np.ndarray | None = None
+    exact_min: int = 0
 
     def draw(self, bucket, u) -> np.ndarray:
         bucket = np.asarray(bucket, dtype=np.int64)
         return self.start[bucket] + np.minimum((u * self.size[bucket]).astype(np.int64), self.size[bucket] - 1)
 
+    def draw_near(self, bucket, u, at, exact=None) -> np.ndarray:
+        """Like draw, from the rows of the bucket whose near value is closest to `at`: the
+        `near_share` of them, at least `near_min`. With `exact`, only rows with that exact
+        value, when the bucket has `exact_min` of them."""
+        bucket, u = np.asarray(bucket, dtype=np.int64), np.asarray(u)
+        at = np.rint(np.asarray(at)).astype(np.int64)
+        owner = self.owner[bucket]
+        target = owner * 256 + at
+        centre = (np.searchsorted(self.key, target, side="left") + np.searchsorted(self.key, target, side="right")) // 2
+        k = self.window[bucket]
+        first = np.clip(centre - k // 2, self.start[bucket], self.start[bucket] + self.size[bucket] - k)
+        rows = first + np.minimum((u * k).astype(np.int64), k - 1)
+        if exact is None or self.by_exact is None:
+            return rows
+        base = (owner * 256 + np.clip(np.rint(np.asarray(exact)).astype(np.int64), 0, 255)) * 256
+        lo, hi = np.searchsorted(self.exact_key, base, side="left"), np.searchsorted(self.exact_key, base + 256, side="left")
+        ok = (hi - lo) >= self.exact_min
+        if ok.any():
+            lo, hi, n, t = lo[ok], hi[ok], (hi - lo)[ok], base[ok] + at[ok]
+            centre = (np.searchsorted(self.exact_key, t, side="left") + np.searchsorted(self.exact_key, t, side="right")) // 2
+            k = np.minimum(n, np.maximum(self.near_min, (self.near_share * n).astype(np.int64)))
+            first = np.clip(centre - k // 2, lo, hi - k)
+            rows[ok] = self.by_exact[first + np.minimum((u[ok] * k).astype(np.int64), k - 1)]
+        return rows
 
-def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size=30, nearest=None) -> Pool:
+
+def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size=30, nearest=None, near=None,
+               near_min: int = 200, near_share: float = 0.2, exact=None, exact_min: int = 50) -> Pool:
     """Group outcome columns by bucket. A bucket with too few rows (`min_size`, one number or
     one per bucket) borrows the rows of its nearest well-stocked neighbour (`nearest(a, b)`
-    gives the distance; by default the next bucket down, then up)."""
+    gives the distance; by default the next bucket down, then up).
+
+    near: an optional integer value per row from 0 to 255 (a yard line). Rows are then sorted
+    by it within each bucket, and draw_near uses the `near_share` of a bucket's rows (at least
+    `near_min`) whose value is closest to the one asked for.
+    exact: with `near`, another value per row from 0 to 255 (yards to go). draw_near then keeps
+    to rows with the value asked for when the bucket has at least `exact_min` of them."""
     bucket = np.asarray(bucket, dtype=np.int64)
-    order = np.argsort(bucket, kind="stable")
+    order = np.argsort(bucket, kind="stable") if near is None else np.lexsort((np.asarray(near), bucket))
     counts = np.bincount(bucket, minlength=n_buckets)
     start = np.concatenate([[0], np.cumsum(counts)[:-1]])
     nearest = nearest or (lambda a, b: abs(a - b) + 0.5 * (b > a))
@@ -157,11 +204,41 @@ def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size=30, n
     full = np.flatnonzero(counts >= min_size)
     if len(full) == 0:
         raise ValueError("no bucket has enough rows")
-    start, size = start.copy(), counts.copy()
+    start, size, owner = start.copy(), counts.copy(), np.arange(n_buckets)
     for b in np.flatnonzero(counts < min_size):
         donor = full[np.argmin([nearest(b, other) for other in full])]
-        start[b], size[b] = start[donor], counts[donor]
-    return Pool(start, size, {name: np.asarray(values)[order] for name, values in columns.items()})
+        start[b], size[b], owner[b] = start[donor], counts[donor], donor
+    pool = Pool(start, size, {name: np.asarray(values)[order] for name, values in columns.items()})
+    if near is not None:
+        b, v = bucket[order], np.asarray(near, dtype=np.int64)[order]
+        pool.key, pool.owner, pool.near_min, pool.near_share = b * 256 + v, owner, near_min, near_share
+        pool.window = np.minimum(size, np.maximum(near_min, (near_share * size).astype(np.int64)))
+        if exact is not None:
+            x = np.clip(np.asarray(exact, dtype=np.int64)[order], 0, 255)
+            pool.by_exact = np.lexsort((v, x, b))
+            pool.exact_key = ((b * 256 + x) * 256 + v)[pool.by_exact]
+            pool.exact_min = exact_min
+    return pool
+
+
+# A touchdown cuts a play short at the goal line: it shows only that the play would have
+# gone at least that far. Run farther from the goal line than it really was, it should
+# score only as often as real plays that went that far went on to the new distance, and
+# otherwise stop short. How often a play that has gone x yards goes on to x + d hardly
+# depends on where it was run (passes that reach 10 yards reach 20 a third of the time,
+# in the red zone, in the opponent's half and in the offence's own), so one table per kind
+# of play does.
+def gain_survival(yards, touchdown, top: int = 100) -> np.ndarray:
+    """S[x], x = 0..top + 1: the chance a play goes at least x yards, given it went at least
+    0 (Kaplan-Meier, with touchdowns cut short at the goal line)."""
+    g, cut = np.asarray(yards, dtype=np.int64), np.asarray(touchdown, dtype=bool)
+    g, cut = np.minimum(g[g >= 0], top + 1), cut[g >= 0]
+    ends = np.bincount(g[~cut], minlength=top + 2)          # plays stopped after exactly x yards
+    cuts = np.bincount(g[cut], minlength=top + 2)           # touchdowns from x yards out
+    # Still going at x: stopped plays that reached x, and touchdowns from beyond x.
+    at_risk = np.cumsum(ends[::-1])[::-1] + np.cumsum(cuts[::-1])[::-1] - cuts
+    hazard = np.divide(ends, at_risk, out=np.zeros(top + 2), where=at_risk > 0)
+    return np.concatenate([[1.0], np.cumprod(1.0 - hazard)[:-1]])
 
 
 # ---------------------------------------------------------------- clock
@@ -356,6 +433,9 @@ class GameModel:
     # quarter: an offence not ahead) when it neither calls a timeout nor spikes, on the
     # offence's choice inputs; None: it always does.
     half_end: object = None
+    # Chance a play goes at least x yards (models.gain_survival), for dropbacks (row 0) and
+    # runs (row 1); empty: touchdowns score wherever they are drawn.
+    tail: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -417,10 +497,18 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "pen_yards": live["pen_yards"].to_numpy(np.int16), "air_yards": live["air_yards"].fillna(0).to_numpy(np.int16),
         "no_huddle": live["no_huddle"].to_numpy(np.int8), "shotgun": live["shotgun"].to_numpy(np.int8),
         "next_first": ((live["next_down"] == 1) & continues).to_numpy(np.int8),
+        "yl0": live["yl"].to_numpy(np.int16),
     }
-    # A late bucket needs more plays of its own, as its outcomes stand for fewer games.
+    # How far plays would have gone, for touchdowns run farther from the goal line than they
+    # were (0: dropbacks, 1: runs; turnovers left out).
+    kept = ((live["interception"] == 0) & (live["fumble_lost"] == 0)).to_numpy()
+    tail = np.vstack([gain_survival(live["yards"].to_numpy()[kept & (kind == k)],
+                                    live["touchdown"].to_numpy()[kept & (kind == k)]) for k in (0, 1)])
+    # A late bucket needs more plays of its own, as its outcomes stand for fewer games. A play
+    # is drawn from those of its bucket run nearest the same yard line, with the same yards
+    # to go when the bucket has enough (Pool.draw_near).
     plays = build_pool(bucket, N_PLAY_BUCKETS, columns, min_size=np.where(np.arange(N_PLAY_BUCKETS) < N_BUCKETS, 30, 60),
-                       nearest=play_bucket_distance)
+                       nearest=play_bucket_distance, near=live["yl"].to_numpy(), exact=live["togo"].to_numpy())
     own = int((np.bincount(bucket, minlength=N_PLAY_BUCKETS)[N_BUCKETS:] >= 60).sum())
     log_fn(f"play results from {len(live)} real plays, {int((late > 0).sum())} of them late in a half "
            f"({own} of {N_PLAY_BUCKETS - N_BUCKETS} late buckets with enough plays of their own)")
@@ -436,7 +524,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "oob": hail_rows["oob"].to_numpy(np.int8), "penalty": hail_rows["penalty"].to_numpy(np.int8),
         "pen_yards": hail_rows["pen_yards"].to_numpy(np.int16), "air_yards": hail_rows["air_yards"].fillna(0).to_numpy(np.int16),
         "no_huddle": hail_rows["no_huddle"].to_numpy(np.int8), "shotgun": hail_rows["shotgun"].to_numpy(np.int8),
-        "next_first": np.zeros(len(hail_rows), np.int8),
+        "next_first": np.zeros(len(hail_rows), np.int8), "yl0": hail_rows["yl"].to_numpy(np.int16),
     }, min_size=10)
 
     # Flags that wipe out the snap: yards (+ helps the offence), automatic first down, and
@@ -646,5 +734,5 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
-                     quarter_end=quarter_end, half_end=half_end,
+                     quarter_end=quarter_end, half_end=half_end, tail=tail,
                      punt_seconds=punt_seconds, summary=summary)

@@ -573,10 +573,12 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         is_run = (rng.random(len(k)) >= 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
         hail = (is_run == 0) & (hs <= 8) & (yl[k] >= 40) & np.isin(qtr[k], [2, 4, 5])
         bucket = M.bucket_index(is_run, down[k], togo[k], yl[k]) + M.N_BUCKETS * M.late_situation(qtr[k], hs, gs, diff)
-        row = model.plays.draw(bucket, rng.random(len(k)))
+        draw = (lambda u: model.plays.draw_near(bucket, u, yl[k], togo[k])) if model.plays.key is not None \
+            else (lambda u: model.plays.draw(bucket, u))
+        row = draw(rng.random(len(k)))
         q = quality[t, k] * np.where(is_run == 1, run_quality, 1.0)
         if (q != 0).any():
-            other = model.plays.draw(bucket, rng.random(len(k)))
+            other = draw(rng.random(len(k)))
             value = lambda r: col["gain"][r] + 25.0 * col["td"][r] - 20.0 * ((col["interception"][r] + col["fumble_lost"][r]) > 0)
             swap = (rng.random(len(k)) < np.abs(q)) & (np.sign(q) * (value(other) - value(row)) > 0)
             row = np.where(swap, other, row)
@@ -595,6 +597,21 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         complete, intercepted, fumbled = column("complete"), column("interception"), column("fumble_lost")
         td, def_td, oob, penalty = column("td"), column("def_td"), column("oob"), column("penalty")
         lost = (intercepted + fumbled) > 0
+        # A real touchdown replayed from farther out than it started scores only as often as
+        # real plays that got as far went on to the new distance. Otherwise it stops short,
+        # where such plays stopped (models.gain_survival).
+        start = column("yl0")
+        far = np.flatnonzero((td == 1) & ~lost & (yl[k] > start))
+        if len(far) and len(model.tail):
+            kind = is_run[far]
+            reach = model.tail[kind, start[far]] * rng.random(len(far))
+            stop = np.empty(len(far), dtype=np.int64)
+            for kd in (0, 1):
+                m = kind == kd
+                stop[m] = np.searchsorted(-model.tail[kd], -reach[m], side="left") - 1
+            short = stop < yl[k][far]
+            gain[far[short]] = stop[short]
+            td[far[short]] = 0
         spot = yl[k] - gain
         scored = ((td == 1) | (spot <= 0)) & ~lost
         gain = np.where(scored, yl[k], gain)

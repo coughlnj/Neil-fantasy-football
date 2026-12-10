@@ -66,40 +66,50 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | The offence's choice after each play, run-out inputs, late pass-or-run (phase 1b step 4) | 0.72 ± 0.04 | 0.60 | 0.64 |
 | Late-game plays, fourth down, the last seconds of each half (phase 1b step 4b) | 0.69 ± 0.03 | 0.60 | 0.64 |
 | Field zones near the offence's own goal line (phase 1b step 5) | 0.70 ± 0.03 | 0.60 | 0.63 |
+| Real plays replayed where they happened; team strength recalibrated (phase 1b step 6) | 0.66 ± 0.03 | 0.58 | 0.63 |
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
-2025–26 games were each replayed four times; 902 real team-games:
+2025–26 games were each replayed four times; 930 real team-games:
 
-| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 |
-|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|
-| Classifier AUC (real vs real: 0.48) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 |
-| Points | 22.8 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 |
-| Plays | 60.7 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 |
-| Dropbacks | 36.5 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 |
-| Completion rate | 64.6% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% |
-| Yards per pass attempt | 7.18 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 |
-| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 |
-| Sacks | 2.39 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 |
-| Punts | 3.66 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 |
-| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 |
-| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 |
-| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 |
+| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 |
+|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|
+| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 |
+| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 |
+| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 |
+| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 |
+| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% |
+| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 |
+| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 |
+| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 |
+| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 |
+| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 |
+| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 |
+| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 |
 
-The new engine's box scores are as realistic as the old engine's, and it also
-produces a full play-by-play the old engine cannot: the game clock and play clock,
-timeouts, the two-minute warning, hurry-up, spikes, kneel-downs and overtime rules.
-It is not yet better on box scores. It still runs a play more per team than real
-games, and its offences complete fewer passes and take more sacks and interceptions:
-the handicap that matches the betting lines (gap 1 below). The handicap is −0.10
-(−0.11 at first). Steps 4, 4b and 5 left the box scores where they were; this
-box-score AUC moves by about 0.03 between runs (one step-4 run gave 0.57). The spread of
-game totals moves too: in `check`, two step-4b versions that differ only in the last
-seconds of a half gave 13.4 and 14.0. Over 7,200 replayed games each, step 5 averages
-13.6 and step 4b 13.8. And the real spread itself differs between seasons: 13.6 in
-2021–24, 14.0 in 2025–26.
+The real column changed with step 6. It has 28 more team-games (the 2026 season has
+gone on; the earlier columns were measured against 902). Its points are now the final
+scores. The box scores took the score shown before each snap, which misses a game's
+last score when no snap follows it (56 of 930 team-games), so real points read 22.8
+instead of 23.0. `ffsim.pbp.validate.real_box_scores` still does this; the step 6
+column was measured against the final scores, and its AUC is 0.57 either way.
 
-The engine plays 2,000 games in about 4.6 seconds on one thread (5.9 measured after
-step 4, 4.8 before it; timings move by about half a second between runs).
+The new engine's box scores are now a little closer to real than the old engine's,
+and it also produces a full play-by-play the old engine cannot: the game clock and
+play clock, timeouts, the two-minute warning, hurry-up, spikes, kneel-downs and
+overtime rules. It still runs a play more per team than real games (gap 1 below). Its
+points follow the betting lines, which in 2025–26 implied 22.4 points a team while the
+teams scored 23.0. Until step 6 the offences were handicapped even further, to make up
+for an engine that scored too much (average quality −0.11). That cost completions and
+added sacks and interceptions. Step 6 took most of it away: the handicap is now
+−0.04. This box-score AUC moves by about 0.03 between runs (one step-4 run gave 0.57).
+The spread of game totals moves too: in `check`, two step-4b versions that differ only
+in the last seconds of a half gave 13.4 and 14.0. Over 7,200 replayed games each,
+step 5 averages 13.6 and step 4b 13.8. And the real spread itself differs between
+seasons: 13.6 in 2021–24, 14.0 in 2025–26.
+
+The engine plays 2,000 games in about 5.8 seconds on one thread. Step 5's code takes
+5.3 on the same machine, and took 4.6 on an earlier one. Timings move by about half a
+second between runs.
 
 ## What the engine does now
 
@@ -142,7 +152,12 @@ step 4, 4.8 before it; timings move by about half a second between runs).
 - **Outcomes.** Play results are real plays drawn from 168 situations (play type ×
   down × distance × field zone). The field zones mirror each other: 1–5, 6–10, 11–20
   and 21–50 yards from either goal line. This covers yards, completions, sacks,
-  scrambles, turnovers, touchdowns, penalties and out-of-bounds. In the last two
+  scrambles, turnovers, touchdowns, penalties and out-of-bounds. Within a situation, a
+  play is drawn from the fifth of its plays (at least 200) that started nearest the
+  ball. Where at least 50 of the situation's plays had the same yards to go, it is
+  drawn from those. A real touchdown that started closer to the goal line than the ball
+  is now scores only as often as real runs or dropbacks that went that far went on to
+  the new distance; otherwise it stops short (step 6). In the last two
   minutes of the first half and the last five of the fourth quarter they come from
   real plays in the
   same situation at the same point in the game and score: before the half, the offence
@@ -152,62 +167,67 @@ step 4, 4.8 before it; timings move by about half a second between runs).
   current kickoff rules) and penalties are drawn from their own real pools.
 - **Team strength.** A team's edge is set from the spread and total. It draws a
   second play and keeps the better one (or the worse one) in proportion to that edge.
-  Each team also gets its own pass lean and pace from the season so far.
+  The edge a line calls for comes from simulated games (the QualityMap): how a team's
+  points move with its own edge and its opponent's, starting from what both teams
+  score with both offences neutral. Each team also gets its own pass lean and pace
+  from the season so far.
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
 
 ## Known gaps, biggest first
 
-Measured by `check`, which prints all of these, on the 2025–26 replays (each game
+Measured by `check`, which prints most of these, on the 2025–26 replays (each game
 twice, averaged over two seeds) against the real games. Figures are per game, real
-first.
+first, and after step 6 unless marked.
 
-1. **Too many plays:** 121.3 against 123.8 (rush and pass plays in regulation: 120.5
-   against 123.0), 21.0 drives against 22.1, 7.3 punts against 8.2. Steps 1–3 of
-   phase 1b took away 40% of the extra plays; steps 4, 4b and 5 left the count where it
-   was. Step 4b added 0.15 punts: its fourth-down model calls as offences did over
-   2021–26, and 2025–26 offences go for it more often in midfield (27% of fourth downs
-   between the 45s against 24% in 2021–24). Weighting recent seasons in the fit did not
-   predict 2025–26 better. The pace at normal tempo is right. Most of the rest comes
-   from weaker offences. To score the points the betting lines imply, the offences are
-   handicapped: average quality −0.10. The handicap adds incompletions (64.0% completed
-   against 65.3% in the first three quarters of close games), interceptions and sacks.
-   Those stop the clock or end drives early, so the handicap feeds the extra plays.
-   Extra safeties no longer add to it: step 5 brought them from 0.14 a game to 0.05
-   (real 0.04).
+1. **Too many plays:** 121.2 against 123.2 (rush and pass plays in regulation: 120.4
+   against 122.5), 21.0 drives against 21.5, 7.3 punts against 7.6. Steps 1–3 of
+   phase 1b took away 40% of the extra plays and step 6 another 20%. The pace at
+   normal tempo is right. The handicap that used to feed the extra plays is nearly
+   gone (step 6), and the extra plays are there with both offences neutral too: the
+   engine then runs 61.7 plays a team, as many as the 2021–26 offences whose plays it
+   draws (61.6), but 2025–26 offences ran 60.6. They had fewer drives (10.4 a team
+   against 10.6 over 2021–26; the engine 10.5) and fewer first downs (17.8 against
+   18.2; the engine 18.5). Weighting the play pools toward 2025–26 was not needed for
+   points and has not been tried for plays. Step 4b added 0.15 punts: its fourth-down
+   model calls as offences did over 2021–26, and 2025–26 offences go for it more often
+   in midfield (27% of fourth downs between the 45s against 24% in 2021–24). Weighting
+   recent seasons in that model did not predict 2025–26 better.
 2. **The end of each half.** Steps 4 and 4b fixed how offences choose between
    huddling, hurrying, spiking and a timeout, how often they pass, what they do on
    fourth down, how late plays turn out, and when they let a half run out. What is
    left:
    - **Games don't tighten late.** Real games are within 8 points 47% of the time
      with 5:00 left and 51% with 2:00 left (2021–24: 49% and 50%); simulated games
-     50% and 48%. From 5:00 to 2:00 real games tighten by 2 to 5 points; simulated
-     ones loosen by 2. Simulated leaders still run 3.5 plays a game between 5:00 and
+     49% and 48%. From 5:00 to 2:00 real games tighten by 2 to 5 points; simulated
+     ones loosen by 1. Simulated leaders still run 3.5 plays a game between 5:00 and
      2:00 (real 3.0). After 5:00 they add 2.5 points (real 2.2), trailers 3.2 (real
-     3.3–3.6).
+     3.3–3.6). These last two were measured after step 4b.
    - **Fourth-quarter timeouts.** Defences take each chance to stop the clock at the
      real rate, but the leaders' extra plays give them more chances: 1.25 timeouts
-     between 5:00 and 2:00 (real 0.98), leaving 0.74 for the last two minutes (real
-     1.05). Offences call 0.47 there (real 0.58). The last snap of a game comes with
-     18.5 seconds left (real 22.7).
+     between 5:00 and 2:00 (real 1.00), leaving 0.73 for the last two minutes (real
+     1.03). Offences call 0.46 there (real 0.57). The last snap of a game comes with
+     18.6 seconds left (real 23.1).
    - **The last seconds of the first half.** Take first-half drives that start with
-     0:45–2:00 left at the offence's own 40 or worse. Real offences score on 35% and
-     let the half run out on 14%; simulated ones score on 26% and run out on 20%. In
-     the last two minutes of the half offences call 1.52 timeouts (real 1.38) and
-     defences 1.12 (real 1.46). The last snap comes with 7.4 seconds left (real 8.4).
-   - **Spikes:** 0.27 a game against 0.32.
+     0:45–2:00 left at the offence's own 40 or worse. Real offences score on 36% and
+     let the half run out on 13%; simulated ones score on 27% and run out on 19%. In
+     the last two minutes of the half offences call 1.45 timeouts (real 1.39) and
+     defences 1.17 (real 1.44). The last snap comes with 7.3 seconds left (real 8.3).
+   - **Spikes:** 0.30 a game against 0.32.
    - **Timeouts while the clock is stopped** in the last two minutes of each half
      (after an incompletion, icing the kicker, two in a row): 0.71 a game against 0.94,
-     and 0.10 against 0.12 right before a field goal.
-3. **Carry-over: closed for now.** Consecutive plays in real drives are no more related
-   than in the engine: the correlation of yards beyond expectation is +0.001 in both.
-   Between the two teams in a game, the engine's scores used to pull apart: total
-   points sd 13.6 against 14.0, winning margin sd 14.5 against 14.0. After step 5,
-   over 7,200 replayed games, they are 13.6 and 14.2, and the two teams' points
-   correlate −0.04: just as in 2021–24 (13.6, 14.2 and −0.04), a little apart from
-   2025–26 (14.0, 13.9 and +0.01). All three move between runs: step 5's `check` with
-   two seeds gave 13.4, 14.2 and −0.06, step 4b's 14.0, 13.7 and +0.02.
+     and 0.10 against 0.12 right before a field goal (after step 4b).
+3. **The spread of scores.** Consecutive plays in real drives are no more related than
+   in the engine: the correlation of yards beyond expectation is +0.001 in both. Between
+   the two teams in a game, after step 6, `check` gives a total points sd of 13.6
+   against 14.0 and a winning margin sd of 14.1 against 13.9, and the two teams' points
+   correlate −0.04 (real +0.01). The box-score replays give 13.3 and 13.6 (real 14.0
+   and 14.0). These move between runs by a few tenths: step 5's `check` gave 13.4, 14.2
+   and −0.06 at the time and 13.7, 14.0 and −0.02 on today's data. The real spread
+   differs between seasons too: 2021–24 had 13.6, 14.2 and −0.04. Even so, the total
+   has been below real in every run since step 5, and in `check` the margin is now
+   above it: step 7's trigger.
 
 ## Plan
 
@@ -215,7 +235,7 @@ first.
 
 Do these in order. Measure each step three ways:
 
-- `check`'s classifier AUCs, now 0.70 for games, 0.60 for drives and 0.63 for plays.
+- `check`'s classifier AUCs, now 0.66 for games, 0.58 for drives and 0.63 for plays.
   With each game replayed twice, the games AUC moves by about 0.02 between seeds:
   measure with two.
 - The box-score table above.
@@ -459,21 +479,135 @@ The gap comes from a few long stoppages, not a rule to fit.
    Two small differences remain inside the own 5. The engine snaps there a little
    too often, as before the step. And it completes 58% of passes there: the
    2021–24 rate, which dominates the pool, while 2025–26 has 68% on only 208 passes.
-6. **Recalibrate team strength.** Re-run the QualityMap. The handicap should move
-   toward zero. If the engine still scores too much at neutral quality, weight the
-   play pools toward recent seasons. Targets per team per game:
-   - 60.7 plays
-   - 3.66 punts
-   - 64.6% completions
-   - 2.39 sacks
-   - 0.72 interceptions
+6. **Recalibrate team strength.** Done. Re-running the QualityMap alone would not
+   have moved the handicap. With both offences neutral the engine scored 24.1 points
+   a team, more than the 2021–26 offences whose plays it draws (22.6) and more than
+   2025–26 offences (23.0). To score what the lines imply, the offences had to be
+   handicapped. The planned fallback, weighting the play pools toward recent seasons,
+   would have pushed the wrong way: 2025–26 offences scored more, not less.
 
-   Small.
-7. **Game conditions.** After step 5 this gap is still closed (gap 3). Check it
-   again after step 6. If total points sd falls below real and margin sd rises above it,
-   add a per-game factor that moves both offences together. Size it so the two teams'
-   points are uncorrelated, as in real games. Plays within a drive stay independent.
-   Small.
+   The extra points came from how real plays are replayed. A play is drawn from one
+   of 168 situations, whose field zones are up to 30 yards wide, and is replayed from
+   where the ball is now. Three things went wrong, and the engine now does this:
+   - **A touchdown replayed from farther out still scored**, as if the play had gone
+     as far as it needed to. At the opponent's 41–50, 2.2% of snaps scored, against
+     1.1% in real games. The engine now keeps how far real runs and dropbacks go: for
+     each distance, the share of plays that gain at least that much. A touchdown shows
+     only that the play went at least to the goal line, so it counts that far and no
+     further (a Kaplan–Meier curve). How often a play that got some distance goes 10
+     yards further hardly depends on where it started: a third of the passes that
+     gain 10 yards gain 20, in every zone. A touchdown replayed from farther out now
+     scores only as often as real plays go the extra distance. Otherwise the play
+     stops where such plays stopped.
+   - **Field position within a zone.** Plays are now drawn from the fifth of the
+     situation's plays (at least 200) that started nearest the ball.
+   - **Yards to go within a distance group.** The groups are 1–2, 3–6, 7–10 and 11 or
+     more yards, so a third-and-6 drew third-and-3s, which convert more often. Drawing
+     for every real snap of 2021–26 from the plays nearest its yard line in its
+     situation gave 0.44 more first downs a team a game than the real snaps gained.
+     Where at least 50 of the situation's plays had the same yards to go, the play is
+     now drawn from those: 0.10 extra first downs are left. A minimum of 100 plays
+     leaves 0.12, and 200 leaves 0.17.
+
+   The QualityMap's starting point, the points a team scores with both offences
+   neutral, was one team's points over 4,000 games, which is uncertain by 0.15 points.
+   It is now both teams' average (about 0.1).
+
+   Not the cause: yards rounded to whole numbers (in real data a gain equal to the
+   yards to go is always a first down, one yard short almost never), and the rule for
+   a first down after a penalty (0.008 a team a game).
+
+   With both offences neutral, 3,000 games, per team per game:
+
+   | Per team per game | Real 2021–26 | Real 2025–26 | Before | After |
+   |-------------------|-------------:|-------------:|-------:|------:|
+   | Points | 22.6 | 23.0 | 24.1 | 23.2 |
+   | Offensive touchdowns | 2.39 | 2.44 | 2.64 | 2.48 |
+   | … of 0–5 yards | 1.00 | 1.02 | 0.89 | 1.00 |
+   | … of 6–20 yards | 0.84 | 0.84 | 1.01 | 0.90 |
+   | … of 21–40 yards | 0.33 | 0.37 | 0.41 | 0.35 |
+   | … of 41 or more | 0.22 | 0.21 | 0.33 | 0.23 |
+   | Field goals | 1.69 | 1.75 | 1.65 | 1.72 |
+   | First downs | 18.2 | 17.8 | 18.8 | 18.5 |
+   | Plays | 61.6 | 60.6 | 61.9 | 61.7 |
+
+   The QualityMap before and after. The 2025–26 lines imply 22.4 points a team.
+
+   | | Before | After |
+   |-|-------:|------:|
+   | Points a team with both offences neutral | 24.25 | 22.99 |
+   | Points per unit of the team's own quality / the opponent's | 20.41 / −4.34 | 19.73 / −4.33 |
+   | Average quality in the 2025–26 replays | −0.112 | −0.036 |
+
+   `check` with two seeds, per game: real, then step 5's code and step 6's on the same
+   data.
+
+   | Per game | Real | Before | After |
+   |----------|-----:|-------:|------:|
+   | Classifier AUC: games | – | 0.71 | 0.66 |
+   | Classifier AUC: drives | – | 0.59 | 0.58 |
+   | Classifier AUC: plays | – | 0.64 | 0.63 |
+   | Rush and pass plays in regulation | 120.4 | 123.3 | 122.5 |
+   | Drives | 21.0 | 22.3 | 21.5 |
+   | Punts | 7.3 | 8.4 | 7.6 |
+   | Completion rate, first three quarters of close games | 65.2% | 63.0% | 64.6% |
+   | Yards per pass attempt | 7.17 | 6.81 | 7.02 |
+   | Sacks per dropback | 6.2% | 6.9% | 6.5% |
+   | Turnovers | 2.39 | 2.63 | 2.44 |
+   | Fourth-down tries | 3.07 | 2.82 | 2.98 |
+   | Spikes | 0.32 | 0.26 | 0.30 |
+   | Late first-half drives from deep: scored | 36% | 26% | 27% |
+   | Kneel-downs | 1.60 | 1.63 | 1.69 |
+   | Games within 8 points with 5:00 left | 47% | 50% | 49% |
+   | … with 2:00 left | 51% | 50% | 48% |
+   | Game total points, sd | 14.0 | 13.7 | 13.6 |
+   | Winning margin, sd | 13.9 | 14.0 | 14.1 |
+   | Correlation of the two teams' points | +0.01 | −0.02 | −0.04 |
+
+   The box scores, on the same data: real, then step 5's code and step 6's.
+
+   | Per team per game | Real | Before | After |
+   |-------------------|-----:|-------:|------:|
+   | Classifier AUC | – | 0.61 | 0.57 |
+   | Points | 23.0 | 22.0 | 22.4 |
+   | Plays | 60.6 | 61.8 | 61.7 |
+   | Completion rate | 64.4% | 62.7% | 64.1% |
+   | Yards per pass attempt | 7.12 | 6.79 | 7.00 |
+   | Interceptions | 0.72 | 0.85 | 0.78 |
+   | Sacks | 2.38 | 2.70 | 2.45 |
+   | Punts | 3.65 | 4.15 | 3.81 |
+   | Rushing yards | 116.2 | 116.4 | 117.8 |
+   | Game total points, sd | 14.0 | 13.4 | 13.3 |
+   | Winning margin, sd | 14.0 | 14.1 | 13.6 |
+
+   Step 5's code gives different box scores today than in its column of the table at
+   the top (completion rate 62.7% against 63.3%, AUC 0.61 against 0.58): the fit has
+   14 more games and the replays other random draws.
+
+   The step is kept. The handicap fell from −0.11 to −0.04, the classifier AUCs fell
+   (games from 0.71 to 0.66, box scores from 0.61 to 0.57), and completions, sacks,
+   interceptions, punts and drives moved most of the way to real. Touchdowns by length
+   now match real games, except for 0.06 a team too many from 6–20 yards. The rest of
+   the handicap is the lines: they imply 22.4 points a team, the 2025–26 teams scored
+   23.0, and the engine with both offences neutral scores 23.0–23.2. Plays hardly
+   moved: 61.7 a team against 60.6 (gap 1). Some measures got a little worse:
+   - Rushing yards: 117.8 a team against 116.4 (real 116.2). With less handicap runs
+     gain more, while passing is still a little short (7.00 yards per attempt against
+     7.12).
+   - Games within 8 points with 2:00 left: 48% against 50% (real 51%), though step 6's
+     two seeds give 49% and 46%. With 5:00 left the share moved toward real (49%; real
+     47%).
+   - Kneel-downs: 1.69 against 1.63 (real 1.60).
+   - The two teams' points correlate −0.04 against −0.02 (real +0.01), and the total
+     points sd stays low (gap 3).
+
+   Drawing near the ball costs a few lookups per play: 2,000 games take 5.8 seconds
+   against 5.3 for step 5's code on the same machine.
+7. **Game conditions.** After step 6 `check` meets this step's trigger (gap 3): total
+   points sd 13.6 against 14.0, winning margin sd 14.1 against 13.9, and the two
+   teams' points correlate −0.04 against +0.01. Add a per-game factor that moves both
+   offences together. Size it so the two teams' points are uncorrelated, as in real
+   games. Plays within a drive stay independent. Small.
 
 Steps 1–3 came first because they fix how the data are read and how the clock runs.
 Every extra play also adds to the handicap in step 6, and the handicap in turn adds

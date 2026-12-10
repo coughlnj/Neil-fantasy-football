@@ -211,6 +211,42 @@ def test_backed_up_buckets():
     assert M.play_bucket_distance(third(12, 97), third(12, 92)) < M.play_bucket_distance(third(12, 97), third(12, 97, 0))
 
 
+def test_draws_near_the_same_spot():
+    # A play is drawn from the real plays of its bucket run nearest the same yard line, and
+    # with the same yards to go when the bucket has enough of them.
+    yl = np.arange(1, 101)
+    togo = yl % 2
+    pool = M.build_pool(np.zeros(100, int), 2, {"yl": yl}, min_size=50, near=yl, near_min=10, near_share=0.1,
+                        exact=togo, exact_min=20)
+    u = np.linspace(0, 0.999, 50)
+    got = lambda bucket, at, ex=None: pool.columns["yl"][pool.draw_near(
+        np.full(50, bucket), u, np.full(50, at), None if ex is None else np.full(50, ex))]
+    assert set(got(0, 50)) <= set(range(45, 56)) and set(got(0, 1)) == set(range(1, 11))
+    assert (got(1, 50) == got(0, 50)).all()                  # an empty bucket uses its neighbour's plays
+    odd = got(0, 50, 1)
+    assert (odd % 2 == 1).all() and set(odd) <= set(range(41, 60))
+    pool.exact_min = 60                                      # too few with that many yards to go
+    assert set(got(0, 50, 1)) <= set(range(45, 56))
+
+
+def test_how_far_plays_go():
+    # A touchdown shows only that the play would have gone at least that far: survival of
+    # gains with touchdowns cut short (Kaplan-Meier). Four plays: 1, 2, a touchdown from the
+    # 2, and 4 yards.
+    S = M.gain_survival([1, 2, 2, 4], [0, 0, 1, 0], top=6)
+    assert np.allclose(S[:6], [1, 1, 0.75, 0.375, 0.375, 0])
+
+
+@needs_data
+def test_long_gains(fitted):
+    _, model = fitted
+    S = model.tail
+    # Passes that reach 10 yards reach 20 about a third of the time; the chance only falls.
+    assert 0.25 < S[0, 20] / S[0, 10] < 0.45 and (np.diff(S, axis=1) <= 1e-12).all()
+    # Run from the 40, a touchdown pass from the 20 scores about a fifth of the time.
+    assert 0.12 < S[0, 40] / S[0, 20] < 0.3
+
+
 @needs_data
 def test_late_game_calls(fitted):
     """Late in a game the margin counts in scores, for pass or run and on fourth down."""
