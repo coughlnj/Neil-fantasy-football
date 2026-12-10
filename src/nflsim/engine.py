@@ -4,9 +4,11 @@ Every simulated game carries its own state: quarter and game clock, whether the 
 running, the two-minute warning, each side's timeouts, who has the ball, down, distance,
 field position and score. Each step, every game still going takes its next event:
 
-  between plays   the offence lets the play clock run (its tempo depends on the score,
-                  the time left and the team), unless a timeout, the two-minute warning
-                  or the end of the quarter stops it first;
+  between plays   when a play ends, the defence may call a timeout; otherwise the offence
+                  huddles, hurries to the line, spikes the ball or calls a timeout. It lets
+                  the play clock run for as long as real offences did with that choice in
+                  that situation, unless the two-minute warning or the end of the quarter
+                  comes first;
   the snap        kneel, spike, field goal, punt, pass or run, chosen from the situation;
                   the result is a real play from a similar situation;
   after the play  the play's own seconds come off, and the clock stops or keeps running
@@ -313,24 +315,55 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         off, de = pos[g], 1 - pos[g]
         diff = score[off, g] - score[de, g]
         state = cstate[g].copy()
-
-        # Between plays: how long the offence lets the clock run.
+        moving = state != STOPPED
         hs, gs = half_sec(g), game_sec(g)
 
+        # When the play ends, the defence may call a timeout. Otherwise the offence huddles,
+        # hurries to the line, spikes the ball or calls a timeout itself. Both decide on the
+        # situation as the play left it.
+        knelt_last = kneeling[g].astype(float)
+        can_kneel_out = M.run_out(hs, down[g], tos[de, g], moving)
+        # A defence two scores down lets a kneel-down run, as the kneel rule below expects.
+        can_def = (tos[de, g] > 0) & ~(kneeling[g] & (diff > 8))
+        can_off = tos[off, g] > 0
+        call_def = np.zeros(len(g), dtype=bool)
+        if can_def.any():
+            x = M.decision_frame(qtr[g], hs, gs, -diff, tos[de, g], tos[off, g], state, down[g], togo[g], yl[g],
+                                 can_kneel_out, knelt_last)
+            p = np.zeros(len(g))
+            p[can_def] = M.boosted_prob(model.timeout_def, x[can_def])
+            call_def = can_def & (rng.random(len(g)) < p)
+        x = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g],
+                             can_kneel_out, knelt_last)
+        prob = M.choice_prob(model.choice, x)
+        prob[:, M.TIMEOUT] *= can_off & ~call_def
+        prob[:, M.SPIKE] *= moving & (down[g] <= 3) & (hs <= 150) & ~call_def
+        cum = np.cumsum(prob, axis=1)
+        choice = (rng.random(len(g))[:, None] * cum[:, -1:] > cum).sum(axis=1)
+        call_off = choice == M.TIMEOUT
+        hurry = choice == M.HURRY
+        spiking = choice == M.SPIKE
+
         def wait(m):
-            """Seconds the offence lets run before the snap, for the games in mask `m`."""
+            """Seconds the offence lets run before the snap, for the games in mask `m`: drawn
+            from real snaps after the same choice."""
             out = np.zeros(int(m.sum()))
-            st, gm, om = state[m], g[m], off[m]
-            run = st == RUNNING
+            st, gm, om, hu, sp = state[m], g[m], off[m], hurry[m].astype(int), spiking[m]
+            run = (st == RUNNING) & ~sp
             if run.any():
                 q, h, s = qtr[gm][run], hs[m][run], gs[m][run]
-                rows = model.tempo.draw(M.tempo_bucket(q, h, s, diff[m][run]), rng.random(int(run.sum())))
+                tb = M.tempo_bucket(q, h, s, diff[m][run]) * 2 + hu[run]
+                rows = model.tempo.draw(tb, rng.random(int(run.sum())))
                 normal = M.tempo_window(q, h, s) == 0
                 out[run] = model.tempo.columns["seconds"][rows] + normal * pace[om[run], gm[run]]
-            rs = st == RESTART
+            rs = (st == RESTART) & ~sp
             if rs.any():
-                rows = model.restart.draw(after_flag[gm[rs]].astype(int), rng.random(int(rs.sum())))
+                rows = model.restart.draw(after_flag[gm[rs]].astype(int) * 2 + hu[rs], rng.random(int(rs.sum())))
                 out[rs] = model.restart.columns["seconds"][rows] + pace[om[rs], gm[rs]]
+            sp = sp & (st != STOPPED)
+            if sp.any():
+                rows = model.spike_wait.draw(np.zeros(int(sp.sum()), int), rng.random(int(sp.sum())))
+                out[sp] = model.spike_wait.columns["seconds"][rows]
             return np.clip(out, 0.0, 44.0)
 
         runoff = wait(np.ones(len(g), dtype=bool))
@@ -359,19 +392,6 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
             runoff[near] = w
 
         # Timeouts: a side may stop the clock (or just take one) before the snap.
-        call_def = np.zeros(len(g), dtype=bool)
-        call_off = np.zeros(len(g), dtype=bool)
-        can_def, can_off = tos[de, g] > 0, tos[off, g] > 0
-        if can_def.any():
-            x = M.decision_frame(qtr[g], hs, gs, -diff, tos[de, g], tos[off, g], state, down[g], togo[g], yl[g])
-            p = np.zeros(len(g))
-            p[can_def] = M.boosted_prob(model.timeout_def, x[can_def])
-            call_def = can_def & (rng.random(len(g)) < p)
-        if can_off.any():
-            x = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g])
-            p = np.zeros(len(g))
-            p[can_off] = M.boosted_prob(model.timeout_off, x[can_off])
-            call_off = can_off & ~call_def & (rng.random(len(g)) < p)
         called = call_def | call_off
         if called.any() and (state[called] != STOPPED).any():
             # How long the clock runs before the timeout, from real timeouts at that stage of
@@ -405,13 +425,15 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         state = np.where(stopped_now, STOPPED, state)
         keep = ~expire
         g, off, de, diff, state = g[keep], off[keep], de[keep], diff[keep], state[keep]
+        hurry, spiking = hurry[keep], spiking[keep]
         if len(g) == 0:
             return
         cstate[g] = state
         hs, gs = half_sec(g), game_sec(g)
 
         # The call.
-        xo = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g])
+        xo = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g],
+                              M.run_out(hs, down[g], tos[de, g], False), kneeling[g].astype(float))
         todo = np.ones(len(g), dtype=bool)
         late_fg = (down[g] <= 3) & (yl[g] <= 50) & (hs <= 40)
         if late_fg.any():
@@ -433,11 +455,7 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
             kneel &= (rng.random(len(g)) < p) | kneeling[g]
         kneel |= formation
         todo &= ~kneel
-        spike = todo & (state != STOPPED) & (hs <= 150) & (down[g] <= 3)
-        if spike.any():
-            p = np.zeros(len(g))
-            p[spike] = M.boosted_prob(model.spike, xo[spike])
-            spike &= rng.random(len(g)) < p
+        spike = todo & spiking & (state != STOPPED)
         todo &= ~spike
         sit = M.situation(down[g], togo[g], yl[g], diff, gs, hs)
         fourth = todo & (down[g] == 4)
@@ -522,11 +540,11 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
                 phase[kb] = PAT
                 check_touchdown_win(kb, 1 - t[back])
         if todo.any():
-            scrimmage(g[todo], off[todo], diff[todo], state[todo])
+            scrimmage(g[todo], off[todo], diff[todo], state[todo], hurry[todo])
         check_overtime(g)
         stop_if_expired(g)
 
-    def scrimmage(k, t, diff, state):
+    def scrimmage(k, t, diff, state, hurry):
         hs, gs = half_sec(k), game_sec(k)
         sit = M.situation(down[k], togo[k], yl[k], diff, gs, hs)
         logit = M.pass_features(sit) @ model.pass_w + lean[t, k]
@@ -567,7 +585,7 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
         record(k, "pass", event=event, yards=gain,
                complete=complete, interception=intercepted, fumble_lost=fumbled, touchdown=scored.astype(int),
                def_td=house.astype(int), safety=safety.astype(int), oob=oob, first_down=first.astype(int), penalty=penalty,
-               pen_yards=column("pen_yards"), air_yards=column("air_yards"), no_huddle=column("no_huddle"),
+               pen_yards=column("pen_yards"), air_yards=column("air_yards"), no_huddle=hurry.astype(int),
                shotgun=column("shotgun"), clock_before=state)
         add_box(k, t, event, gain, complete, intercepted, fumbled, scored)
         if on_play is not None:

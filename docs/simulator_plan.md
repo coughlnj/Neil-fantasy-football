@@ -62,32 +62,36 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Clock, timeout and kneel-down rules | 0.80 | 0.62 | 0.95 |
 | Clock recorded in whole seconds, as the official play-by-play does | 0.79 ± 0.06 | 0.61 | 0.65 |
 | Timeouts where they were called, time before a timeout, quarter ends (phase 1b steps 1–3) | 0.73 ± 0.04 | 0.61 | 0.65 |
+| The offence's choice after each play, run-out inputs, late pass-or-run (phase 1b step 4) | 0.72 ± 0.04 | 0.60 | 0.64 |
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 902 real team-games:
 
-| Per team per game | Real | Old engine | New engine | New, after 1b steps 1–3 |
-|-------------------|-----:|-----------:|-----------:|------------------------:|
-| Classifier AUC (real vs real: 0.48) | – | 0.61 | 0.63 | 0.61 |
-| Points | 22.8 | 22.3 | 22.4 | 22.1 |
-| Plays | 60.7 | 61.3 | 62.6 | 61.7 |
-| Dropbacks | 36.5 | 37.0 | 37.9 | 37.4 |
-| Completion rate | 64.6% | 64.1% | 62.9% | 63.3% |
-| Yards per pass attempt | 7.18 | 7.08 | 6.86 | 6.92 |
-| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 |
-| Sacks | 2.39 | 2.48 | 2.70 | 2.64 |
-| Punts | 3.66 | 4.05 | 4.20 | 4.05 |
-| Rushing yards | 116 | 118 | 117 | 117 |
-| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 |
-| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 |
+| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 |
+|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|
+| Classifier AUC (real vs real: 0.48) | – | 0.61 | 0.63 | 0.61 | 0.61 |
+| Points | 22.8 | 22.3 | 22.4 | 22.1 | 22.3 |
+| Plays | 60.7 | 61.3 | 62.6 | 61.7 | 61.8 |
+| Dropbacks | 36.5 | 37.0 | 37.9 | 37.4 | 37.4 |
+| Completion rate | 64.6% | 64.1% | 62.9% | 63.3% | 63.2% |
+| Yards per pass attempt | 7.18 | 7.08 | 6.86 | 6.92 | 6.88 |
+| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 |
+| Sacks | 2.39 | 2.48 | 2.70 | 2.64 | 2.66 |
+| Punts | 3.66 | 4.05 | 4.20 | 4.05 | 4.07 |
+| Rushing yards | 116 | 118 | 117 | 117 | 117 |
+| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 |
+| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 |
 
-The new engine's box scores are now as realistic as the old engine's, and it also
+The new engine's box scores are as realistic as the old engine's, and it also
 produces a full play-by-play the old engine cannot: the game clock and play clock,
 timeouts, the two-minute warning, hurry-up, spikes, kneel-downs and overtime rules.
 It is not yet better on box scores. It still runs a play more per team than real
 games, and its offences complete fewer passes and take more sacks and interceptions:
-the handicap that matches the betting lines (gap 1 below). The handicap is now
-smaller, −0.09 against −0.11.
+the handicap that matches the betting lines (gap 1 below). The handicap is −0.10
+(−0.11 at first). Step 4 left the box scores where they were; this box-score AUC
+moves by about 0.03 between runs (one step-4 run gave 0.57).
+
+The engine plays 2,000 games in 5.9 seconds on one thread (4.8 before step 4).
 
 ## What the engine does now
 
@@ -95,17 +99,27 @@ smaller, −0.09 against −0.11.
   yards, fitted from plays that ended with the clock stopped. Time between plays is
   drawn from real snaps in the same situation: whether the clock was running,
   stopped or restarting after the ball went out of bounds; six windows of the game;
-  five score groups. Recent seasons only. The time that runs before a timeout comes
-  from real timeouts called by the same side in the same window. Near the end of the
-  first and third quarters the offence snaps again only as often as real offences do
+  five score groups; and whether the offence hurried to the line (no-huddle) or
+  huddled. Recent seasons only. The time before a spike comes from real spikes. The
+  time that runs before a timeout comes from real timeouts called by the same side in
+  the same window. Near the end of the first and third quarters the offence snaps again only as often as real offences do
   with that many seconds left; otherwise it lets the quarter run out. The engine has
   the two-minute warning, the out-of-bounds rule inside the last two minutes of the
   first half and the last five of the second, and full play-clock runoff after a
   kneel-down.
-- **Decisions.** All fitted to real games: pass or run; fourth down (go, field goal or
-  punt); field-goal accuracy; going for two. Timeouts by the defence and by the
-  offence. Kneel-downs, including the victory formation when the clock can be run
-  out. Spikes. Last-second field goals on early downs.
+- **Decisions.** All fitted to real games: pass or run (with its own terms for the
+  last two minutes of each half and for a leading offence late in the game); fourth
+  down (go, field goal or punt); field-goal accuracy; going for two. When a play
+  ends, the defence may call a timeout. Otherwise the offence makes one choice,
+  fitted to real snaps: huddle, hurry to the line, spike, or call a timeout. This
+  sets no-huddle use at every score, not only late. The defence's timeout, the
+  offence's choice, the kneel-down and the last-second field goal all know whether
+  the offence could kneel out the clock whatever the defence does with its timeouts,
+  and whether it just knelt.
+  Kneel-downs, including the victory formation when the clock can be run out; a
+  defence two scores down lets it run. Last-second field goals on early downs. The
+  boosted models are 60 rounds of 31 leaves: as accurate on later seasons as 120 of
+  15, and quicker to ask after every play.
 - **Outcomes.** Play results are real plays drawn from 120 situations (play type ×
   down × distance × field zone). This covers yards, completions, sacks, scrambles,
   turnovers, touchdowns, penalties and out-of-bounds. Punts, kickoffs (under the
@@ -124,47 +138,53 @@ twice, averaged over two seeds) against the real games. Figures are per game, re
 first.
 
 1. **Too many plays:** 121.3 against 123.7 (rush and pass plays in regulation: 120.5
-   against 123.1), 21.0 drives against 22.1, 7.3 punts against 8.2. Steps 1–3 of
-   phase 1b took away 40% of the extra plays. The pace at normal tempo is right. Most
-   of the rest comes from:
+   against 123.2), 21.0 drives against 22.2, 7.3 punts against 8.1. Steps 1–3 of
+   phase 1b took away 40% of the extra plays; step 4 left the count where it was. The
+   pace at normal tempo is right. Most of the rest comes from:
    - **Weaker offences.** To score the points the betting lines imply, the offences
-     are handicapped: average quality −0.09. The handicap adds incompletions (63.2%
+     are handicapped: average quality −0.10. The handicap adds incompletions (62.9%
      completed against 65.3% in the first three quarters of close games),
      interceptions and sacks. Those stop the clock or end drives early, so the
      handicap feeds the extra plays.
    - **Backed-up offences.** Inside their own 5, real offences are sacked on 0.8% of
-     snaps and simulated ones on 3.7%. Safeties: 0.04 a game against 0.14.
-2. **Clock management late in a half.** Simulated teams don't manage the clock the
-   way real ones do:
-   - **The two-minute drill is slow.** Take first-half drives that start with
-     0:45–2:00 left at the offence's own 40 or worse. Real offences run 5.2 plays on
-     them and score on 35%; simulated ones run 4.7 and score on 19%. 14% of real ones
-     let the half run out, against 29% simulated. With all three timeouts in hand at
-     the start, it is 7% against 23%. The engine draws the wait before each snap from
-     all real snaps in that window and score group, whether the offence was hurrying
-     or not: 19 seconds on average since step 1 took out the snaps that were really
-     stopped by a timeout listed late (13 before).
-   - **Timeouts are right in number but not in place:** 7.3 in regulation against
-     7.1. Defences call 1.0 in the fourth quarter between 5:00 and 2:00; simulated ones
-     call 1.3. In the last two minutes it is 1.05 against 0.85. Real defences call a
-     timeout after 2% of kneel-downs, when the offence can run out the clock anyway;
-     simulated ones after 10%.
-   - **Kneel-downs:** 1.6 a game against 1.9. Real games leave 23 seconds on the
-     clock at the end of the fourth quarter, the engine 16.
-   - **Spikes:** 0.32 a game against 0.22. A chance to spike is a snap on a running
-     clock in the last two minutes of a half, with the offence not ahead in the fourth
-     quarter. Real offences spike on 9% of chances and simulated ones on 6%. With no
-     timeouts left, it is 34% against 23%. The engine draws the time before the next
-     snap before it decides to spike. So a team that should hurry and spike lets the
-     clock run instead, sometimes until it runs out.
-   - **No-huddle** is a flat 10% of plays at every score. Real offences use it on 5%
-     of plays when ahead and 14% when down 9 or more.
+     snaps and simulated ones on 3.1%. Safeties: 0.04 a game against 0.12.
+2. **The end of each half.** Step 4 fixed how offences choose between huddling,
+   hurrying, spiking and a timeout, and how often they pass late in a half. What is
+   left is mostly how plays turn out in those minutes, and timing near the final
+   whistle:
+   - **Games don't tighten late.** Real games are within 8 points 47% of the time
+     with 5:00 left and 51% with 2:00 left; simulated games 46% and 44%. The play
+     pools don't know the score or the clock. In the last five minutes, real leading
+     offences convert fewer first downs than the pools give for the same downs,
+     distances and field positions (22.8% against 25.6%). They gain 0.7 yards a carry
+     less and seldom go out of bounds (4% of plays against the pools' 8%). Real
+     trailing offences complete 59% of passes (pools 65%) and are intercepted on 3.5%
+     (pools 2.3%). Simulated leaders keep the ball longer: 3.7 plays a game between
+     5:00 and 2:00, against 2.9.
+   - **Fourth-quarter timeouts.** Those extra plays give defences more chances to
+     stop the clock. Defences take each chance at the real rate, but call 1.25
+     timeouts between 5:00 and 2:00 (real 0.98). That leaves fewer for the last two
+     minutes: 0.64 against 1.05 by defences, and 0.46 against 0.58 by offences.
+     Leaders can then kneel sooner: 1.8 kneel-downs a game against 1.6, and 19
+     seconds left at the end of the game against 23. The engine also has no timeouts
+     while the clock is stopped, such as icing the kicker or two in a row. Real games
+     have 0.28 a game of these in the last two minutes, simulated 0.11.
+   - **The last seconds of a half.** Take first-half drives that start with 0:45–2:00
+     left at the offence's own 40 or worse. Real offences score on 35% and let the
+     half run out on 14%; simulated ones score on 22% and run out on 21% (29% before
+     step 4). The wait before a snap or timeout is drawn without regard to the seconds
+     left. With under 30 seconds to go, a real timeout comes about a second after the
+     play ends, a simulated one after three or four. With under 10 seconds left and
+     no timeouts, real offences still get a snap off 48% of the time, simulated ones
+     28%. Before the half, real passes are completed 60% of the time (pools 65%), and
+     more plays go out of bounds.
+   - **Spikes:** 0.32 a game against 0.27 (0.22 before step 4).
 3. **Carry-over: closed for now.** Consecutive plays in real drives are no more related
    than in the engine: the correlation of yards beyond expectation is +0.001 in both.
    Between the two teams in a game, the engine's scores used to pull apart: total
-   points sd 13.6 against 14.0, winning margin sd 14.5 against 14.0. After steps 1–3
-   they are 14.1 and 14.3 (box-score run above). The two teams' points are now
-   uncorrelated, as in real games: −0.01 against 0.00.
+   points sd 13.6 against 14.0, winning margin sd 14.5 against 14.0. After step 4
+   they are 14.1 and 14.2 (box-score run above). The two teams' points are
+   uncorrelated, as in real games: −0.01 against 0.01.
 
 ## Plan
 
@@ -172,7 +192,7 @@ first.
 
 Do these in order. Measure each step three ways:
 
-- `check`'s classifier AUCs, now 0.73 for games, 0.61 for drives and 0.65 for plays.
+- `check`'s classifier AUCs, now 0.72 for games, 0.60 for drives and 0.64 for plays.
   With each game replayed twice, the games AUC moves by about 0.02 between seeds:
   measure with two.
 - The box-score table above.
@@ -234,31 +254,79 @@ clock at its end, the engine 20. But the real median is 21 seconds in both the f
 and third quarters, and the real third-quarter mean swings from 21 to 31 by season.
 The gap comes from a few long stoppages, not a rule to fit.
 
-4. **Clock management late in a half.** This is the main step, and it also fixes
-   spikes. After each play that leaves the clock running late in a half, the offence
-   makes one choice: hurry (no-huddle), normal, spike or timeout. The choice is fitted
-   to real snaps. The time before the snap is then drawn for that choice, from real
-   no-huddle snaps, real spikes or step 2's timeout pool. The defence's timeout
-   decision still comes first.
+4. **Clock management late in a half.** Done. When a play ends, the defence may call
+   a timeout, as before. Otherwise the offence makes one choice: huddle, hurry to the
+   line (no-huddle), spike, or call a timeout. One model makes it, fitted to 205,000
+   real snaps from 2021–26 (gradient-boosted trees with four classes). It is asked after every play,
+   so it also sets no-huddle use at normal tempo. The time before the snap is then
+   drawn for that choice: from real snaps after a huddle or after a hurry (the tempo
+   pools are now split by the two), from real spikes, or from step 2's timeout pool.
+   The defence's timeout, the offence's choice, the kneel-down and the last-second
+   field goal get two new inputs: whether the offence could kneel out the clock
+   whatever the defence does with its timeouts (the victory-formation arithmetic), and
+   whether the last snap was a kneel-down. A defence two scores down lets a kneel-down run, as the victory-formation
+   rule already assumed.
 
-   The timeout and kneel models get two new inputs: whether the offence can run out
-   the clock (the victory-formation arithmetic) and whether the last snap was a
-   kneel-down. The hurry-or-normal choice also applies at normal tempo. Real no-huddle
-   use runs from 5% of plays when ahead to 14% when down 9 or more; the engine's is a
-   flat 10%. Targets:
-   - 7.3 timeouts a game, 2.8 of them in the last two minutes of the first half, and
-     1.0 by defences between 5:00 and 2:00 of the fourth quarter
-   - 0.32 spikes a game
-   - late first-half drives from deep (gap 2): 5.2 plays, 35% scoring, 14% letting
-     the half run out
-   - defence timeouts after 2% of kneel-downs, and 1.6 kneel-downs a game
-   - 23 seconds left on the clock at the end of the fourth quarter
-   - no-huddle use by score as in real games
+   Two more changes came out of the measurements:
+   - Pass or run has its own terms for the last two minutes of each half and for a
+     leading offence late in the game. Simulated leaders passed on 30–46% of plays in
+     the last two minutes (real 13–19%, now 14–21%) and on 19–22% between 5:00 and
+     2:00 (real 27–33%, now 26–30%). Before the half, simulated offences in midfield
+     passed on 73–76% of plays (real 82–86%, now 80–82%). Fitted on 2025–26 and
+     scored on 2021–24, the new terms also predict better.
+   - The boosted decision models are smaller: 60 rounds of 31 leaves. The four-class
+     choice model had made the engine twice as slow: 9.1 seconds for 2,000 games,
+     against 4.8 before. It now takes 5.9.
 
-   Then check how close games are with 2:00 left. Real games tighten between 5:00 and
-   2:00: within 8 points 47% of the time at 5:00 and 51% at 2:00. Simulated ones still
-   loosen, from 50% to 48%. If that persists, draw plays in the last five minutes
-   from real late-game plays, by score. Medium to large.
+   Results from `check` with two seeds: real, then before and after the step.
+
+   | Per game | Real | Before | After |
+   |----------|-----:|-------:|------:|
+   | Classifier AUC: games | – | 0.73 | 0.72 |
+   | Classifier AUC: drives | – | 0.61 | 0.60 |
+   | Classifier AUC: plays | – | 0.65 | 0.64 |
+   | Timeouts in regulation | 7.3 | 7.1 | 7.0 |
+   | … in the last two minutes of the first half | 2.8 | 2.5 | 2.6 |
+   | … by defences, fourth quarter 5:00–2:00 | 0.98 | 1.34 | 1.25 |
+   | … in the last two minutes of the game | 1.63 | 1.38 | 1.10 |
+   | Defence timeouts right after a kneel-down | 2.4% | 10% | 2.1% |
+   | Kneel-downs | 1.57 | 1.90 | 1.81 |
+   | Spikes | 0.32 | 0.22 | 0.27 |
+   | Seconds left at the end of the fourth quarter | 23 | 16 | 19 |
+   | Late first-half drives from deep: half ran out | 14% | 29% | 21% |
+   | No-huddle when ahead / down 9+ (not late) | 4.9% / 14.0% | 10% / 10% | 6.1% / 14.2% |
+   | Games within 8 points with 5:00 left | 47% | 50% | 46% |
+   | … with 2:00 left | 51% | 48% | 44% |
+   | Snaps in the last two minutes of the game | 7.7 | 7.7 | 6.9 |
+
+   The step is kept: most targets moved toward real and the classifier AUCs fell a
+   little. Three measures got worse, all in the last two minutes of the game:
+   - Timeouts: 1.10, against 1.38 before (real 1.63). The whole drop is timeouts
+     right after a kneel-down, by either side: 0.32 a game before, 0.04 now, real
+     0.05. Without them the count is 1.06 both before and after. It is low because
+     defences spend their timeouts between 5:00 and 2:00 (gap 2).
+   - Games within 8 points with 2:00 left: 44% against 48% (real 51%). Games were less
+     close at 5:00 too (46% against 50%; real 47%). From 5:00 to 2:00 the share of
+     close games falls by 2 percentage points in the engine and rises by 5 in real
+     games. That is step 4b.
+   - Snaps: 6.9 against 7.7 (real 7.7). Leaders now run there as real ones do, and
+     there are fewer timeouts and fewer close games.
+
+   **4b. Late-game plays and the last seconds of a half.** What is left of gap 2:
+   - Draw plays in the last two minutes of the first half and the last five of the
+     fourth quarter from real plays in the same situation: the offence ahead, behind
+     by up to 16, or behind by more (in the first half, ahead or not). Keep the play
+     type, distance and field-position buckets, coarser where late plays are few.
+   - Near the end of a half, draw the wait before a snap or a timeout by the seconds
+     left, as step 3 does at the end of the first and third quarters.
+   - Timeouts while the clock is stopped (icing the kicker, two in a row), if they
+     are still a visible gap after the first two.
+
+   Targets: games within 8 points rising from 47% with 5:00 left to 51% with 2:00
+   left; 2.9 plays a game by leading offences between 5:00 and 2:00; defence timeouts
+   1.0 between 5:00 and 2:00 and 1.05 in the last two minutes; late first-half drives
+   from deep scoring 35% and running out 14%; 1.6 kneel-downs; 7.7 snaps in the last
+   two minutes of the game. Medium.
 5. **Backed-up offences.** Give the play pools a zone for the offence's own 1–5.
    Targets: sacks on about 1% of snaps there, 0.04 safeties a game. Small.
 6. **Recalibrate team strength.** Re-run the QualityMap. The handicap should move
@@ -271,8 +339,8 @@ The gap comes from a few long stoppages, not a rule to fit.
    - 0.72 interceptions
 
    Small.
-7. **Game conditions.** After steps 1–3 this gap is closed (gap 3). Check it again
-   after steps 4–6. If total points sd falls below real and margin sd rises above it,
+7. **Game conditions.** After step 4 this gap is still closed (gap 3). Check it again
+   after steps 4b–6. If total points sd falls below real and margin sd rises above it,
    add a per-game factor that moves both offences together. Size it so the two teams'
    points are uncorrelated, as in real games. Plays within a drive stay independent.
    Small.

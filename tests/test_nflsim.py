@@ -112,6 +112,72 @@ def test_simulated_games_follow_the_rules(fitted):
     assert 35 < (stats["points"][0] + stats["points"][1]).mean() < 60
 
 
+def test_run_out():
+    """The victory-formation arithmetic: kneels left before fourth down, each burning about
+    1.5 seconds and then 39 of play clock unless the defence has a timeout to stop it."""
+    can = lambda sec, down, def_to, moving: M.run_out([sec], [down], [def_to], [moving])[0] == 1
+    assert can(121, 1, 0, False) and not can(123, 1, 0, False)        # three kneels, no timeouts
+    assert can(4, 1, 3, False) and not can(6, 1, 3, False)            # every kneel's clock stopped
+    assert can(82, 1, 2, True) and not can(84, 1, 2, True)            # running clock: one more to stop
+    assert can(39, 4, 0, True) and not can(1, 4, 1, True)             # fourth down: only the clock now
+
+
+@needs_data
+def test_offence_choices(fitted):
+    """After each play the offence huddles, hurries, spikes or calls a timeout, as real
+    offences do in that situation."""
+    _, model = fitted
+    assert set(model.choice.classes_.astype(int)) <= set(range(len(M.CHOICES)))
+
+    def chances(states, diffs, own_to):
+        """Average chances over (quarter, clock) states, score differences, downs and field
+        positions, on a running clock (one season's fit is noisy state by state)."""
+        def frame(q, clock, diff, down, yl):
+            half_sec = clock + 900 * (q in (1, 3))
+            game_sec = half_sec + 1800 * (q in (1, 2))
+            return M.decision_frame(q, half_sec, game_sec, diff, own_to, 3, RUNNING, down, 10, yl)[0]
+        rows = [frame(q, clock, diff, down, yl)
+                for q, clock in states for diff in diffs for down in (1, 2) for yl in (30, 45, 60)]
+        p = M.choice_prob(model.choice, np.array(rows))
+        assert np.allclose(p.sum(axis=1), 1.0)
+        return p.mean(axis=0)
+
+    # At normal tempo a team two scores down hurries more than one two scores up.
+    normal = [(1, 400), (3, 600), (3, 300)]
+    assert chances(normal, [-14], 3)[M.HURRY] > chances(normal, [14], 3)[M.HURRY]
+    # Late in a half with no timeouts left: hurry or spike, rarely a normal huddle.
+    late = [(q, clock) for q in (2, 4) for clock in (20, 30, 45, 60)]
+    none_left = chances(late, [-3, -7], 0)
+    assert none_left[M.TIMEOUT] < 0.01 and none_left[M.SPIKE] > 0.15
+    assert none_left[M.HURRY] + none_left[M.SPIKE] > 2 * none_left[M.HUDDLE]
+    # With timeouts in hand, mostly a timeout and no spike.
+    two_left = chances(late, [-3, -7], 2)
+    assert two_left[M.TIMEOUT] > 0.4 and two_left[M.SPIKE] < 0.01
+    # Waits before the snap: hurrying is quicker than huddling.
+    seconds = lambda b: model.tempo.columns["seconds"][model.tempo.start[b]:model.tempo.start[b] + model.tempo.size[b]]
+    normal_tied = M.tempo_bucket(3, 1500, 1500, 0) * 2
+    assert seconds(normal_tied + 1).mean() + 5 < seconds(normal_tied).mean()
+
+
+@needs_data
+def test_simulated_late_halves(fitted):
+    """Spikes only on a moving clock late in a half; no-huddle by score; kneel-downs that
+    leave the defence nothing to stop."""
+    _, model = fitted
+    _, log = simulate(model, 400, np.random.default_rng(7), quality=(0.0, 0.0), log_games=400)
+    log = log.sort_values(["game", "seq"])
+    spikes = log[log["event"] == "spike"]
+    assert len(spikes) > 10
+    assert (spikes["clock_before"] != STOPPED).all() and (spikes["half_sec"] <= 150).all() and (spikes["down"] <= 3).all()
+    plays = log[log["event"].isin(["pass", "run", "sack", "scramble"]) & (log["late"] == 0) & (log["qtr"] <= 4)]
+    diff = plays["off_score"] - plays["def_score"]
+    assert plays.loc[diff <= -9, "no_huddle"].mean() > 1.5 * plays.loc[diff > 0, "no_huddle"].mean()
+    nxt = log.groupby("game")[["event", "by_off"]].shift(-1)
+    kneels = log["event"] == "kneel"
+    assert kneels.sum() > 50
+    assert ((nxt["event"] == "timeout") & (nxt["by_off"] == 0))[kneels].mean() < 0.1
+
+
 def test_increasing_fit():
     assert np.allclose(M.increasing([0.1, 0.3, 0.2, 0.5], [1, 1, 1, 1]), [0.1, 0.25, 0.25, 0.5])
     assert np.allclose(M.increasing([0.4, 0.2, 0.9], [3, 1, 1]), [0.35, 0.35, 0.9])
