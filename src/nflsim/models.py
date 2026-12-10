@@ -175,6 +175,32 @@ def tempo_distance(a: int, b: int) -> float:
     return 10 * (wa != wb) * (1 if (wa, wb) in near_window else 3) + abs(sa - sb)
 
 
+def partial_bucket(qtr, half_sec, game_sec, by_off) -> np.ndarray:
+    """Buckets for the seconds a running clock runs before a timeout: the tempo window
+    (judged when the play ended) and who calls it (1 the offence)."""
+    return tempo_window(qtr, half_sec, game_sec) * 2 + np.asarray(by_off, dtype=np.int64)
+
+
+def partial_distance(a: int, b: int) -> float:
+    return 100 * (a % 2 != b % 2) + tempo_distance(a // 2 * N_SCORE, b // 2 * N_SCORE)
+
+
+QUARTER_END = 60                 # seconds: near the end of the first and third quarters
+
+
+def increasing(y: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """The closest non-decreasing sequence to `y` in weighted least squares (pool
+    adjacent violators)."""
+    blocks: list[list[float]] = []               # value, weight, length
+    for value, w in zip(np.asarray(y, float), np.maximum(np.asarray(weight, float), 1e-9)):
+        blocks.append([value, w, 1])
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            v2, w2, n2 = blocks.pop()
+            v1, w1, n1 = blocks.pop()
+            blocks.append([(v1 * w1 + v2 * w2) / (w1 + w2), w1 + w2, n1 + n2])
+    return np.concatenate([np.full(n, v) for v, _, n in blocks])
+
+
 # ---------------------------------------------------------------- decisions (gradient boosting)
 def decision_frame(qtr, half_sec, game_sec, diff, own_to, opp_to, clock_state, down, togo, yl) -> np.ndarray:
     """Situation columns shared by the boosted decision models; `diff`, `own_to` and
@@ -224,11 +250,14 @@ class GameModel:
     last_kick: object            # boosted: field goal try on first to third down
     tempo: Pool                  # seconds run off between plays while the clock runs, by tempo_bucket
     restart: Pool                # the same when the clock restarts on the referee's signal
-    partial: Pool                # seconds run off before a timeout stops a running clock (0 defence, 1 offence)
+    partial: Pool                # seconds run off before a timeout stops a running clock, by partial_bucket
     punt_seconds: np.ndarray
     team_pace: dict = field(default_factory=dict)      # seconds a team takes over the league average, normal tempo
     team_lean: dict = field(default_factory=dict)      # pass-or-run log-odds shift
     summary: dict = field(default_factory=dict)
+    # Chance the offence snaps again before the end of the first or third quarter, by whole
+    # seconds left when the play ended (0 to QUARTER_END - 1); otherwise it lets the quarter run out.
+    quarter_end: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -424,11 +453,27 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     flag_runoff = (e["elapsed"] - np.where(e["pre_snap"] == 1, 0.0, 4.8)).clip(0, 45)
     restart = build_pool(np.r_[np.zeros(int(rs.sum()), int), np.ones(int(flagged.sum()), int)], 2,
                          {"seconds": np.r_[runoff[rs].to_numpy(float), flag_runoff[flagged].to_numpy(float)]})
-    # Before a timeout that stops a running clock.
-    to_next = (e["next_event"] == "timeout") & rp & e["elapsed"].notna() & (after_state != STOPPED)
+    # Before a timeout that stops a running clock, by when and who: in the first three
+    # quarters timeouts come late in the play clock, in the last minutes of a half at once.
+    to_next = (e["next_event"] == "timeout") & rp & e["elapsed"].notna() & (after_state != STOPPED) & ~two_minute
     nxt_by_off = _next(log, "by_off")
     who = nxt_by_off[to_next].fillna(0).astype(int).to_numpy()
-    partial = build_pool(who, 2, {"seconds": runoff[to_next].to_numpy(float)}, min_size=20)
+    pb = partial_bucket(e.loc[to_next, "qtr"], sec_after[to_next], game_after[to_next], who)
+    partial = build_pool(pb, N_WINDOWS * 2, {"seconds": runoff[to_next].to_numpy(float)}, min_size=20,
+                         nearest=partial_distance)
+    # Near the end of the first and third quarters: snap again, or let the quarter run out?
+    # By the seconds left when a play that kept the clock moving ended, in 5-second bins.
+    ends = e["clock"] - dur
+    moving = rp & ~((e["event"] == "pass") & (e["complete"] == 0)) & (e["interception"] == 0) \
+        & (e["fumble_lost"] == 0) & (e["touchdown"] == 0) & (e["def_td"] == 0) & (e["safety"] == 0) & (e["penalty"] == 0)
+    near = moving & e["qtr"].isin([1, 3]) & (ends > 0) & (ends < QUARTER_END) & e["next_event"].notna() \
+        & (e["next_event"] != "timeout")
+    edges = np.arange(0, QUARTER_END + 1, 5)
+    k = np.clip(np.digitize(ends[near], edges) - 1, 0, len(edges) - 2)
+    n_bin = np.bincount(k, minlength=len(edges) - 1)
+    again = np.bincount(k, weights=(e["next_qtr"] == e["qtr"])[near].to_numpy(float), minlength=len(edges) - 1)
+    rate = increasing(np.where(n_bin > 0, again / np.maximum(n_bin, 1), 1.0), n_bin)
+    quarter_end = np.interp(np.arange(QUARTER_END) + 0.5, edges[:-1] + 2.5, rate)
     punt_seconds = punted["elapsed"].fillna(9).clip(4, 20).to_numpy(float)
 
     summary = {"games": int(log["game"].nunique()), "plays": int(rp.sum()), "seasons": [int(s) for s in seasons],
@@ -437,4 +482,5 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, timeout_off=timeout_off,
                      kneel=kneel, spike=spike, last_kick=last_kick, tempo=tempo, restart=restart, partial=partial,
+                     quarter_end=quarter_end,
                      punt_seconds=punt_seconds, summary=summary)

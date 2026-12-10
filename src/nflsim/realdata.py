@@ -18,7 +18,7 @@ COLUMNS = [
     "field_goal_result", "kick_distance", "extra_point_result", "two_point_conv_result", "two_point_attempt",
     "qb_spike", "qb_kneel", "qb_scramble", "sack", "no_huddle", "shotgun", "timeout_team", "posteam_score",
     "defteam_score", "spread_line", "total_line", "air_yards", "pass_attempt", "rush_attempt", "return_touchdown",
-    "touchback", "desc", "aborted_play",
+    "touchback", "desc", "aborted_play", "timeout",
 ]
 NOT_EVENTS = ["GAME_START", "END_QUARTER", "END_GAME", "COMMENT"]
 
@@ -43,19 +43,42 @@ def classify(p: pd.DataFrame) -> np.ndarray:
          "sack", "scramble", "pass", "run", "punt", "field_goal"], "other")
 
 
+def place_timeouts(p: pd.DataFrame) -> pd.DataFrame:
+    """Put each timeout where it was called.
+
+    nflverse stamps a timeout with the game clock at the moment it was called, but often
+    lists it one row late: after the play that was snapped at that very clock. The clock
+    cannot run from a timeout to the next snap, so a timeout whose clock equals the
+    event listed before it, while the clock then moves before the event after it, was
+    called before that event. Such a timeout is moved to just before it. `p` holds one
+    row per event, in listed order."""
+    timeout = (p["play_type_nfl"] == "TIMEOUT").to_numpy()
+    key = [p["game_id"], p["qtr"]]
+    clock = p["quarter_seconds_remaining"]
+    others = clock.where(~timeout)
+    before = others.groupby(key).ffill()        # at a timeout: the clock of the event listed before it
+    after = others.groupby(key).bfill()         # ... and of the event listed after it
+    position = pd.Series(np.arange(len(p), dtype=float), index=p.index)
+    before_at = position.where(~timeout).groupby(key).ffill()
+    late = timeout & (after < clock).to_numpy() & (before == clock).to_numpy()
+    order = np.argsort(np.where(late, before_at - 0.5, position), kind="stable")
+    return p.iloc[order].reset_index(drop=True)
+
+
 def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
     """Turn nflverse rows into the event log. Rows that are not events (game start, end
-    of quarter) are dropped; a timeout belongs to the offence of the next snap."""
+    of quarter) are dropped; timeouts are put where they were called, and a timeout
+    belongs to the offence of the next snap."""
     p = p[p["play_type_nfl"].notna() & ~p["play_type_nfl"].isin(NOT_EVENTS)].copy()
-    p = p[p["qtr"].notna()].reset_index(drop=True)
+    p = place_timeouts(p[p["qtr"].notna()].reset_index(drop=True))
     event = classify(p)
     timeout = event == "timeout"
     # The offence and the score at a timeout come from the next snap in the same game.
     for col in ("posteam", "defteam", "posteam_score", "defteam_score", "down", "ydstogo", "yardline_100"):
         nxt = p[col].where(~timeout).groupby(p["game_id"]).bfill()
         p[col] = p[col].where(~timeout, nxt)
-    # The clock on a timeout row is that of the snap before it; the timeout really came at
-    # the clock of the next snap (the clock does not run from a timeout to the snap).
+    # The clock does not run from a timeout to the next snap: a timeout's clock is that of
+    # the next event. Once timeouts are in place this only changes the few left out of step.
     for col in ("quarter_seconds_remaining", "half_seconds_remaining", "game_seconds_remaining"):
         nxt = p[col].where(~timeout).groupby([p["game_id"], p["qtr"]]).bfill()
         p[col] = p[col].where(~timeout, nxt.fillna(p[col]))
@@ -64,12 +87,16 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
     half = np.where(qtr <= 2, 1, np.where(qtr <= 4, 2, 3))
     home_off = (p["posteam"] == p["home_team"]).astype(int)
 
-    # Timeouts left before each event: three a half, two in (regular-season) overtime.
+    # Timeouts left before each event: three a half, two in (regular-season) overtime. A
+    # lost challenge also costs a timeout; it is flagged on the play itself.
+    charged = timeout | (p["timeout"] == 1).to_numpy()
     by_home = timeout & (p["timeout_team"] == p["home_team"]).to_numpy()
     by_away = timeout & (p["timeout_team"] == p["away_team"]).to_numpy()
+    spent_home = charged & (p["timeout_team"] == p["home_team"]).to_numpy()
+    spent_away = charged & (p["timeout_team"] == p["away_team"]).to_numpy()
     key = [game, half]
-    used_home = pd.Series(by_home.astype(int)).groupby(key).cumsum() - by_home
-    used_away = pd.Series(by_away.astype(int)).groupby(key).cumsum() - by_away
+    used_home = pd.Series(spent_home.astype(int)).groupby(key).cumsum() - spent_home
+    used_away = pd.Series(spent_away.astype(int)).groupby(key).cumsum() - spent_away
     allowed = np.where(half == 3, np.where(p["season_type"] == "POST", 3, 2), 3)
     home_to, away_to = (allowed - used_home).clip(lower=0), (allowed - used_away).clip(lower=0)
     off_to = np.where(home_off == 1, home_to, away_to)

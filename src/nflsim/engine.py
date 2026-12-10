@@ -316,21 +316,47 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
 
         # Between plays: how long the offence lets the clock run.
         hs, gs = half_sec(g), game_sec(g)
-        runoff = np.zeros(len(g))
-        running = state == RUNNING
-        if running.any():
-            tb = M.tempo_bucket(qtr[g][running], hs[running], gs[running], diff[running])
-            rows = model.tempo.draw(tb, rng.random(int(running.sum())))
-            normal = M.tempo_window(qtr[g][running], hs[running], gs[running]) == 0
-            runoff[running] = model.tempo.columns["seconds"][rows] + normal * pace[off[running], g[running]]
-        restart = state == RESTART
-        if restart.any():
-            rows = model.restart.draw(after_flag[g[restart]].astype(int), rng.random(int(restart.sum())))
-            runoff[restart] = model.restart.columns["seconds"][rows] + pace[off[restart], g[restart]]
+
+        def wait(m):
+            """Seconds the offence lets run before the snap, for the games in mask `m`."""
+            out = np.zeros(int(m.sum()))
+            st, gm, om = state[m], g[m], off[m]
+            run = st == RUNNING
+            if run.any():
+                q, h, s = qtr[gm][run], hs[m][run], gs[m][run]
+                rows = model.tempo.draw(M.tempo_bucket(q, h, s, diff[m][run]), rng.random(int(run.sum())))
+                normal = M.tempo_window(q, h, s) == 0
+                out[run] = model.tempo.columns["seconds"][rows] + normal * pace[om[run], gm[run]]
+            rs = st == RESTART
+            if rs.any():
+                rows = model.restart.draw(after_flag[gm[rs]].astype(int), rng.random(int(rs.sum())))
+                out[rs] = model.restart.columns["seconds"][rows] + pace[om[rs], gm[rs]]
+            return np.clip(out, 0.0, 44.0)
+
+        runoff = wait(np.ones(len(g), dtype=bool))
         # After a kneel the offence lets the whole play clock run.
-        knelt = running & kneeling[g]
-        runoff[knelt] = 40.0 - np.abs(rng.normal(0.8, 0.8, int(knelt.sum())))
-        runoff = np.clip(runoff, 0.0, 44.0)
+        knelt = (state == RUNNING) & kneeling[g]
+        runoff[knelt] = np.clip(40.0 - np.abs(rng.normal(0.8, 0.8, int(knelt.sum()))), 0.0, 44.0)
+        # Near the end of the first and third quarters the offence snaps again only as often
+        # as real offences do with that many seconds left, and otherwise lets the quarter run
+        # out. When it does snap, it is before time runs out.
+        before = clock[g]
+        near = (state != STOPPED) & np.isin(qtr[g], [1, 3]) & (before < len(model.quarter_end)) & ~knelt
+        if near.any():
+            left = before[near]
+            snap = rng.random(len(left)) < model.quarter_end[left.astype(int)]
+            w = runoff[near]
+            idx = np.flatnonzero(near)
+            short = snap & (w >= left)
+            for _ in range(20):
+                if not short.any():
+                    break
+                m = np.zeros(len(g), dtype=bool)
+                m[idx[short]] = True
+                w[short] = wait(m)
+                short = snap & (w >= left)
+            w[~snap | short] = np.maximum(w[~snap | short], left[~snap | short])
+            runoff[near] = w
 
         # Timeouts: a side may stop the clock (or just take one) before the snap.
         call_def = np.zeros(len(g), dtype=bool)
@@ -348,14 +374,16 @@ def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type,
             call_off = can_off & ~call_def & (rng.random(len(g)) < p)
         called = call_def | call_off
         if called.any() and (state[called] != STOPPED).any():
+            # How long the clock runs before the timeout, from real timeouts at that stage of
+            # the game by the same side.
             k = called & (state != STOPPED)
-            rows = model.partial.draw(call_off[k].astype(int), rng.random(int(k.sum())))
-            runoff[k] = np.minimum(runoff[k], model.partial.columns["seconds"][rows])
+            pb = M.partial_bucket(qtr[g][k], hs[k], gs[k], call_off[k])
+            rows = model.partial.draw(pb, rng.random(int(k.sum())))
+            runoff[k] = model.partial.columns["seconds"][rows]
         runoff[called & (state == STOPPED)] = 0.0
 
         # The two-minute warning, or the end of the quarter, may come first. A side calling
         # a timeout to stop the clock does so before it runs out.
-        before = clock[g]
         runoff = np.where(called, np.minimum(runoff, np.maximum(before - 1.0, 0.0)), runoff)
         after = before - runoff
         warn = np.isin(qtr[g], [2, 4]) & ~warned[g] & (before > 120) & (after <= 120)

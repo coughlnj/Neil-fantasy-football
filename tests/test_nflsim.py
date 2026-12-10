@@ -26,6 +26,45 @@ def test_clock_rules():
     assert out.tolist() == [STOPPED, RESTART, STOPPED, RUNNING, RESTART, STOPPED, STOPPED, STOPPED]
 
 
+def test_timeouts_are_put_where_they_were_called():
+    from nflsim.realdata import place_timeouts
+    rows = [
+        ("g1", 1, 4, 70, "RUSH"),
+        ("g1", 2, 4, 66, "RUSH"),
+        ("g1", 3, 4, 66, "TIMEOUT"),     # called at 1:06, listed after the snap at 1:06
+        ("g1", 4, 4, 30, "RUSH"),
+        ("g1", 5, 4, 26, "TIMEOUT"),     # in place: the next snap is at its clock
+        ("g1", 6, 4, 26, "PASS"),
+        ("g1", 7, 4, 20, "PASS"),
+        ("g1", 8, 4, 20, "TIMEOUT"),     # two listed late after the same snap keep their order
+        ("g1", 9, 4, 20, "TIMEOUT"),
+        ("g1", 10, 4, 3, "PASS"),
+        ("g1", 11, 4, 0, "TIMEOUT"),     # nothing after it in the quarter
+        ("g2", 1, 1, 900, "TIMEOUT"),    # nothing before it in the game
+        ("g2", 2, 1, 900, "KICK_OFF"),
+    ]
+    p = pd.DataFrame(rows, columns=["game_id", "play_id", "qtr", "quarter_seconds_remaining", "play_type_nfl"])
+    out = place_timeouts(p)
+    assert list(zip(out["game_id"], out["play_id"])) == [
+        ("g1", 1), ("g1", 3), ("g1", 2), ("g1", 4), ("g1", 5), ("g1", 6), ("g1", 8), ("g1", 9), ("g1", 7),
+        ("g1", 10), ("g1", 11), ("g2", 1), ("g2", 2)]
+
+
+@needs_data
+def test_real_timeouts_come_right_before_a_snap_at_their_clock():
+    from nflsim.realdata import NOT_EVENTS, place_timeouts, read_pbp
+    p = read_pbp(REAL_DATA, [2025])
+    p = p[p["play_type_nfl"].notna() & ~p["play_type_nfl"].isin(NOT_EVENTS) & p["qtr"].notna()].reset_index(drop=True)
+
+    def clock_runs_on(q):
+        nxt = q.groupby(["game_id", "qtr"])["quarter_seconds_remaining"].shift(-1)
+        timeout = q["play_type_nfl"] == "TIMEOUT"
+        return ((nxt < q["quarter_seconds_remaining"]) & timeout).sum() / timeout.sum()
+
+    assert clock_runs_on(p) > 0.5                  # as listed, the clock runs on after most timeouts
+    assert clock_runs_on(place_timeouts(p)) < 0.02
+
+
 @pytest.fixture(scope="module")
 def fitted():
     events, games = load_events(REAL_DATA, [2025])
@@ -71,6 +110,32 @@ def test_simulated_games_follow_the_rules(fitted):
     # Plays and scoring are in a sensible range.
     assert 105 < B.game_features(log)["plays"].mean() < 140
     assert 35 < (stats["points"][0] + stats["points"][1]).mean() < 60
+
+
+def test_increasing_fit():
+    assert np.allclose(M.increasing([0.1, 0.3, 0.2, 0.5], [1, 1, 1, 1]), [0.1, 0.25, 0.25, 0.5])
+    assert np.allclose(M.increasing([0.4, 0.2, 0.9], [3, 1, 1]), [0.35, 0.35, 0.9])
+
+
+@needs_data
+def test_quarter_ends(fitted):
+    """Near the end of the first and third quarters the offence snaps again only with
+    the fitted chance; with none, a moving clock is always let run out."""
+    import dataclasses
+    _, model = fitted
+    assert model.quarter_end.shape == (M.QUARTER_END,) and np.all(np.diff(model.quarter_end) >= 0)
+    assert model.quarter_end[10] < 0.1 and model.quarter_end[-1] > 0.9
+    snaps = ["pass", "run", "sack", "scramble", "kneel", "spike", "punt", "field_goal"]
+    for chance, expect_some in ((0.0, False), (1.0, True)):
+        m = dataclasses.replace(model, quarter_end=np.full(M.QUARTER_END, chance))
+        _, log = simulate(m, 300, np.random.default_rng(5), quality=(0.0, 0.0), log_games=300)
+        log = log.sort_values(["game", "seq"])
+        # Where the previous play ended (the engine adds a little noise to play length).
+        ended = log["clock"] - M.play_duration(log["event"], log["yards"], log["complete"])
+        ended = ended.groupby([log["game"], log["qtr"]]).shift()
+        again = (log["qtr"].isin([1, 3]) & log["event"].isin(snaps) & (log["clock_before"] != STOPPED)
+                 & (ended < M.QUARTER_END - 5))
+        assert (again.sum() > 20) if expect_some else (again.sum() == 0)
 
 
 @needs_data
