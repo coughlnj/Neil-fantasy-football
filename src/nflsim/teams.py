@@ -55,31 +55,58 @@ def team_pace(log: pd.DataFrame, shrink: float = 150.0) -> pd.Series:
 
 
 class QualityMap:
-    """Turns the points a betting line expects of each side into the two offences'
-    quality, from how scoring moves with quality in simulated games."""
+    """Turns the points a betting line expects of each side into the two offences' quality,
+    from how scoring moves with quality in simulated games.
 
-    def __init__(self, model: M.GameModel, n: int = 4000, seed: int = 0, run_quality: float = 0.5):
+    A line already prices in how a team plays: a pass-happy or fast team needs less quality
+    to score what its line expects. So the map is fitted on simulated games with random
+    qualities, pass leans and paces. Each side's points are regressed on its own and its
+    opponent's quality, lean and pace, with the bend when the offences are far from neutral
+    (two good offences score more together than their separate edges add up to). Each
+    game's two qualities are then solved for together, by Newton's method."""
+
+    LEAN_SD, PACE_SD = 0.2, 1.2         # a little wider than real teams' (0.15 and 0.9)
+    TERMS = ["base", "own quality", "opponent's quality", "own x opponent's", "own squared", "opponent's squared",
+             "own lean", "opponent's lean", "own pace", "opponent's pace"]
+
+    def __init__(self, model: M.GameModel, n: int = 40000, seed: int = 0, run_quality: float = 0.5):
         rng = np.random.default_rng(seed)
-        grid = np.linspace(-0.8, 0.8, 5)
-        own, other = [], []
-        for q in grid:
-            stats, _ = simulate(model, n, rng, quality=(q, 0.0), run_quality=run_quality)
-            own.append(stats["points"][0].mean())
-            other.append(stats["points"][1].mean())
-            if abs(q) < 1e-9:
-                # Both offences are neutral here, so both sides' points estimate the base: to
-                # about 0.1 points over 4,000 games, against 0.15 from one side alone.
-                self.base = float(stats["points"].mean())
-        self.a = float(np.polyfit(grid, own, 1)[0])
-        self.b = float(np.polyfit(grid, other, 1)[0])
+        q = rng.uniform(-0.8, 0.8, (2, n))
+        lean, pace = self.LEAN_SD * rng.standard_normal((2, n)), self.PACE_SD * rng.standard_normal((2, n))
+        stats, _ = simulate(model, n, rng, quality=q, pass_lean=lean, pace=pace, run_quality=run_quality)
+        x = np.vstack([_terms(q, lean, pace, 0), _terms(q, lean, pace, 1)])
+        y = np.r_[stats["points"][0], stats["points"][1]]
+        self.coef = np.linalg.lstsq(x, y, rcond=None)[0]
+        # Both offences neutral, and how a side's points move with each quality near there.
+        self.base, self.a, self.b = (float(v) for v in self.coef[:3])
 
-    def __call__(self, implied_home, implied_away) -> np.ndarray:
-        """Shape (2, len) array of qualities for home (row 0) and away (row 1)."""
-        i0, i1 = np.asarray(implied_home, float), np.asarray(implied_away, float)
+    def __call__(self, implied_home, implied_away, lean=None, pace=None) -> np.ndarray:
+        """Shape (2, len) array of qualities for home (row 0) and away (row 1). lean, pace:
+        each team's, shape (2, len); None for the league's."""
+        i = np.vstack([np.asarray(implied_home, float), np.asarray(implied_away, float)])
+        lean = np.zeros_like(i) if lean is None else np.asarray(lean, float)
+        pace = np.zeros_like(i) if pace is None else np.asarray(pace, float)
+        c = self.coef
+        # What each side needs from quality: its line, less what both teams' styles give it.
+        r = i - (c[0] + c[6] * lean + c[7] * lean[::-1] + c[8] * pace + c[9] * pace[::-1])
         det = self.a * self.a - self.b * self.b
-        q = np.vstack([self.a * (i0 - self.base) - self.b * (i1 - self.base),
-                       self.a * (i1 - self.base) - self.b * (i0 - self.base)]) / det
-        return np.clip(q, -0.95, 0.95)
+        q = np.vstack([self.a * r[0] - self.b * r[1], self.a * r[1] - self.b * r[0]]) / det
+        for _ in range(8):
+            q0, q1 = q
+            f0 = c[1] * q0 + c[2] * q1 + c[3] * q0 * q1 + c[4] * q0 ** 2 + c[5] * q1 ** 2 - r[0]
+            f1 = c[1] * q1 + c[2] * q0 + c[3] * q0 * q1 + c[4] * q1 ** 2 + c[5] * q0 ** 2 - r[1]
+            d00, d01 = c[1] + c[3] * q1 + 2 * c[4] * q0, c[2] + c[3] * q0 + 2 * c[5] * q1
+            d10, d11 = c[2] + c[3] * q1 + 2 * c[5] * q0, c[1] + c[3] * q0 + 2 * c[4] * q1
+            det = d00 * d11 - d01 * d10
+            q = np.clip(q - np.vstack([d11 * f0 - d01 * f1, d00 * f1 - d10 * f0]) / det, -0.95, 0.95)
+        return q
+
+
+def _terms(q, lean, pace, side) -> np.ndarray:
+    """The QualityMap's regression terms for one side of each game (shape (n, 10))."""
+    o, p = side, 1 - side
+    return np.column_stack([np.ones(q.shape[1]), q[o], q[p], q[o] * q[p], q[o] ** 2, q[p] ** 2,
+                            lean[o], lean[p], pace[o], pace[p]])
 
 
 def implied_points(games: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
@@ -96,14 +123,15 @@ def replay(model: M.GameModel, games: pd.DataFrame, lean: pd.Series | None = Non
     games = games.dropna(subset=["spread_line", "total_line"]).reset_index(drop=True)
     qmap = qmap or QualityMap(model, seed=seed, run_quality=run_quality)
     ih, ia = implied_points(games)
-    quality = qmap(np.repeat(ih, reps), np.repeat(ia, reps))
     home = games["home_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy()
     away = games["away_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy()
     per_team = lambda s: np.zeros((2, len(home))) if s is None else np.vstack(
         [pd.Series(home).map(s).fillna(0.0).to_numpy(), pd.Series(away).map(s).fillna(0.0).to_numpy()])
+    lean, pace = per_team(lean), per_team(pace)
+    quality = qmap(np.repeat(ih, reps), np.repeat(ia, reps), lean, pace)
     n = len(home)
-    stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, pass_lean=per_team(lean),
-                          pace=per_team(pace), run_quality=run_quality, log_games=n if log_games else 0)
+    stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, pass_lean=lean,
+                          pace=pace, run_quality=run_quality, log_games=n if log_games else 0)
     names = np.char.add(np.char.add(games["game"].repeat(reps).to_numpy().astype(str), "#"),
                         np.tile(np.arange(reps), len(games)).astype(str))
     if len(log):

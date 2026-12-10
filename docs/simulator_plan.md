@@ -67,24 +67,25 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Late-game plays, fourth down, the last seconds of each half (phase 1b step 4b) | 0.69 ± 0.03 | 0.60 | 0.64 |
 | Field zones near the offence's own goal line (phase 1b step 5) | 0.70 ± 0.03 | 0.60 | 0.63 |
 | Real plays replayed where they happened; team strength recalibrated (phase 1b step 6) | 0.66 ± 0.03 | 0.58 | 0.63 |
+| Lines priced with each team's style; what the line doesn't know, drawn per game (phase 1b step 7) | 0.67 ± 0.02 | 0.59 | 0.63 |
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 930 real team-games:
 
-| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 |
-|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|
-| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 |
-| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 |
-| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 |
-| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 |
-| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% |
-| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 |
-| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 |
-| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 |
-| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 |
-| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 |
-| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 |
-| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 |
+| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 |
+|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|
+| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 |
+| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 |
+| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 |
+| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 |
+| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% |
+| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 |
+| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 |
+| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 |
+| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 |
+| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 |
+| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 |
+| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 |
 
 The real column changed with step 6. It has 28 more team-games (the 2026 season has
 gone on; the earlier columns were measured against 902). Its points are now the final
@@ -105,11 +106,14 @@ added sacks and interceptions. Step 6 took most of it away: the handicap is now
 The spread of game totals moves too: in `check`, two step-4b versions that differ only
 in the last seconds of a half gave 13.4 and 14.0. Over 7,200 replayed games each,
 step 5 averages 13.6 and step 4b 13.8. And the real spread itself differs between
-seasons: 13.6 in 2021–24, 14.0 in 2025–26.
+seasons: 13.6 in 2021–24, 14.0 in 2025–26. 465 real games are too few to judge it, so
+step 7 replayed all 1,552 regular-season games of 2021–26 with their lines. There the
+engine's spreads of totals and margins now match real games.
 
-The engine plays 2,000 games in about 5.8 seconds on one thread. Step 5's code takes
-5.3 on the same machine, and took 4.6 on an earlier one. Timings move by about half a
-second between runs.
+The engine plays 2,000 games in 5.1–5.3 seconds on one thread. In earlier runs step 6's
+code took 5.8 and step 5's 5.3; timings move by about half a second between runs. Each
+replay, `check` included, first builds the QualityMap from 40,000 simulated games: about
+70 seconds.
 
 ## What the engine does now
 
@@ -155,9 +159,9 @@ second between runs.
   scrambles, turnovers, touchdowns, penalties and out-of-bounds. Within a situation, a
   play is drawn from the fifth of its plays (at least 200) that started nearest the
   ball. Where at least 50 of the situation's plays had the same yards to go, it is
-  drawn from those. A real touchdown that started closer to the goal line than the ball
-  is now scores only as often as real runs or dropbacks that went that far went on to
-  the new distance; otherwise it stops short (step 6). In the last two
+  drawn from those. A real touchdown that started closer to the goal line than where the
+  ball is now scores only as often as real runs or dropbacks that got that far went the
+  extra distance; otherwise it stops short (step 6). In the last two
   minutes of the first half and the last five of the fourth quarter they come from
   real plays in the
   same situation at the same point in the game and score: before the half, the offence
@@ -167,10 +171,15 @@ second between runs.
   current kickoff rules) and penalties are drawn from their own real pools.
 - **Team strength.** A team's edge is set from the spread and total. It draws a
   second play and keeps the better one (or the worse one) in proportion to that edge.
-  The edge a line calls for comes from simulated games (the QualityMap): how a team's
-  points move with its own edge and its opponent's, starting from what both teams
-  score with both offences neutral. Each team also gets its own pass lean and pace
-  from the season so far.
+  Each team also gets its own pass lean and pace from the season so far. The edge a
+  line calls for comes from simulated games (the QualityMap): 40,000 games with random
+  edges, leans and paces, so that the map knows how much of a line a team's style
+  already delivers, and how scoring bends when both offences are far from neutral.
+  Both teams' edges are solved for together (step 7).
+- **What the line doesn't know.** Each game draws its own conditions around the line:
+  each offence's edge moves by a draw with an sd of 0.08 (its form on the day, about
+  1.6 points), and both move together by one with an sd of 0.10 (conditions both
+  teams share, about 1.6 points each). Sized in step 7.
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
@@ -179,7 +188,8 @@ second between runs.
 
 Measured by `check`, which prints most of these, on the 2025–26 replays (each game
 twice, averaged over two seeds) against the real games. Figures are per game, real
-first, and after step 6 unless marked.
+first, and after step 6 unless marked; step 7 moved none of gaps 1 and 2 beyond noise.
+Gap 3 comes from replaying every 2021–26 game (step 7).
 
 1. **Too many plays:** 121.2 against 123.2 (rush and pass plays in regulation: 120.4
    against 122.5), 21.0 drives against 21.5, 7.3 punts against 7.6. Steps 1–3 of
@@ -218,24 +228,33 @@ first, and after step 6 unless marked.
    - **Timeouts while the clock is stopped** in the last two minutes of each half
      (after an incompletion, icing the kicker, two in a row): 0.71 a game against 0.94,
      and 0.10 against 0.12 right before a field goal (after step 4b).
-3. **The spread of scores.** Consecutive plays in real drives are no more related than
-   in the engine: the correlation of yards beyond expectation is +0.001 in both. Between
-   the two teams in a game, after step 6, `check` gives a total points sd of 13.6
-   against 14.0 and a winning margin sd of 14.1 against 13.9, and the two teams' points
-   correlate −0.04 (real +0.01). The box-score replays give 13.3 and 13.6 (real 14.0
-   and 14.0). These move between runs by a few tenths: step 5's `check` gave 13.4, 14.2
-   and −0.06 at the time and 13.7, 14.0 and −0.02 on today's data. The real spread
-   differs between seasons too: 2021–24 had 13.6, 14.2 and −0.04. Even so, the total
-   has been below real in every run since step 5, and in `check` the margin is now
-   above it: step 7's trigger.
+3. **How the two teams in a game share the ball.** Step 7 closed what was gap 3, the
+   spread of scores. Replaying every 2021–26 game with its line shows what is left, as
+   correlations between the two teams in a game, real against the engine:
+   plays −0.47 ± 0.02 against −0.55, the share of plays that are dropbacks −0.31 against
+   −0.42, no-huddle use −0.03 against −0.34, and first downs −0.15 against −0.20. In
+   real games no-huddle use is mostly a team's habit: team averages differ by 9
+   percentage points (sd), in the engine by 1, where the score decides it and so pushes
+   the two teams apart. Real teams' paces differ more too: about 1.0 second a play
+   against 0.7. This is phase 2's work. The two teams' yards per play move together
+   more than in real games (step 7).
+4. **Penalties:** 13.2 a game against 12.2 in 2025–26. Real flags have become more
+   frequent: 11.5 a game in 2021–23, 12.9 in 2024, 12.7 in 2025 and 13.9 so far in
+   2026. The engine draws them at the rate of 2021–26 as a whole (12.2 a game, as those
+   seasons averaged). It also has no pool for two kinds: 0.43 a game on plays listed
+   as other plays, and 0.10 on extra points, field goals and two-point tries. On
+   scrimmage plays the two teams' flag counts in a game correlate +0.10 in real games
+   and +0.05 in the engine. Officiating crews' flag rates differ by about 10% (sd),
+   which would explain most of that. Step 7 measured this but added no crew factor: it
+   moves flags, not scoring.
 
 ## Plan
 
-### Phase 1b: close the known gaps (next)
+### Phase 1b: close the known gaps (done)
 
 Do these in order. Measure each step three ways:
 
-- `check`'s classifier AUCs, now 0.66 for games, 0.58 for drives and 0.63 for plays.
+- `check`'s classifier AUCs, now 0.67 for games, 0.59 for drives and 0.63 for plays.
   With each game replayed twice, the games AUC moves by about 0.02 between seeds:
   measure with two.
 - The box-score table above.
@@ -474,7 +493,7 @@ The gap comes from a few long stoppages, not a rule to fit.
    - Passing came out a little better in `check` (6.96 yards per attempt against
      6.80), but runs of both layouts with one seed match (6.87 and 6.88).
    - The spread of game totals came out at 13.4 in `check`, but over all of the
-     step's runs it averages 13.6, against 13.8 for step 4b's code (gap 3).
+     step's runs it averages 13.6, against 13.8 for step 4b's code (see step 7).
 
    Two small differences remain inside the own 5. The engine snaps there a little
    too often, as before the step. And it completes 58% of passes there: the
@@ -599,21 +618,121 @@ The gap comes from a few long stoppages, not a rule to fit.
      47%).
    - Kneel-downs: 1.69 against 1.63 (real 1.60).
    - The two teams' points correlate −0.04 against −0.02 (real +0.01), and the total
-     points sd stays low (gap 3).
+     points sd stays low (step 7).
 
    Drawing near the ball costs a few lookups per play: 2,000 games take 5.8 seconds
    against 5.3 for step 5's code on the same machine.
-7. **Game conditions.** After step 6 `check` meets this step's trigger (gap 3): total
-   points sd 13.6 against 14.0, winning margin sd 14.1 against 13.9, and the two
-   teams' points correlate −0.04 against +0.01. Add a per-game factor that moves both
-   offences together. Size it so the two teams' points are uncorrelated, as in real
-   games. Plays within a drive stay independent. Small.
+7. **Game conditions.** Done. The plan was a per-game factor that moves both offences
+   together, sized so that the two teams' points are uncorrelated, as in real games.
+   After step 6 `check` met the trigger: a total points sd of 13.6 against 14.0, a
+   winning margin sd of 14.1 against 13.9, and the two teams' points correlating −0.04
+   against +0.01. The trigger turned out to be noise. Measuring it properly found two
+   faults in how lines set team strength, and something the lines don't know.
+   - **The trigger.** 465 real games are too few to judge the spread of scores. Every
+     2021–26 regular-season game (1,552) was replayed twice with its line, with two
+     seeds. Step 6's engine then gave a total points sd of 13.6 (real 13.7 ± 0.3), a
+     margin sd of 14.0 (real 14.1 ± 0.3), and a correlation of the two teams' points of
+     −0.03 (real −0.03 ± 0.03).
+   - **Some teams' style was counted twice.** Game totals rose 1.15 points for each
+     point of the total line (real 0.95 ± 0.08), and games with a total over 51.5
+     scored 2.7 points more than the line (real 0.5). The QualityMap was fitted with
+     league-average teams. But a line already prices in how a team plays, and the
+     replays add each team's pass lean and pace on top. So pass-happy, fast teams got
+     their points twice: from the edge the line called for, and again from their
+     style. Without leans and paces the slope was 1.02. The map is now fitted on 40,000
+     simulated games with random edges, leans and paces. It takes away what both
+     teams' styles give a side before it solves for the edges. A team that passes
+     about 5 percentage points more often than average (a lean of 0.2) scores 0.5
+     points more, and its opponent 0.3 more. A second a play slower costs each side
+     about 0.2 points.
+   - **The bend.** Two good offences score more together than their separate edges add
+     up to. With both at +0.5, step 6's engine scored 65.4 points where the old map
+     expected 61.4. The map now has terms for the product of the two edges and their
+     squares, and solves each game's two edges together (by Newton's method).
+   - **What the line doesn't know.** Around the points its line implies, a real team's
+     points vary with an sd of 9.06 ± 0.12, and the two teams' deviations covary
+     (+3.6, a correlation of +0.04 ± 0.03). With the new map the engine gave 8.71 and
+     +1.7. So each game now draws each offence's edge around its line, with an sd of
+     0.08 (form on the day), and a shift both offences share, with an sd of 0.10
+     (conditions). Each is worth about 1.6 points a team. The map is fitted with these
+     draws in place, so it allows for what they add on average.
+
+   Every 2021–26 regular-season game replayed twice with its line, two seeds:
+
+   | | Real | Step 6 | New map | New map and per-game draws |
+   |-|-----:|-------:|--------:|---------------------------:|
+   | Game total points, sd | 13.74 ± 0.27 | 13.59 | 13.22 | 13.91 |
+   | Winning margin, sd | 14.12 ± 0.25 | 13.96 | 13.77 | 13.99 |
+   | Correlation of the two teams' points | −0.027 ± 0.029 | −0.027 | −0.040 | −0.005 |
+   | A team's points around its line, sd | 9.06 ± 0.12 | 8.85 | 8.71 | 9.17 |
+   | … how the two teams' deviations covary | 3.56 | 1.68 | 1.70 | 3.30 |
+   | Game totals on the total line (slope) | 0.95 ± 0.08 | 1.15 | 1.01 | 0.99 |
+   | Points over the total line, totals over 51.5 | +0.45 | +2.67 | −0.24 | +0.33 |
+   | … totals under 39.5 | +0.50 | −0.62 | −0.11 | +0.60 |
+
+   An own-form sd of 0.10 with a shared one of 0.06 matched each team's spread too
+   (9.08), but then the two teams' deviations did not covary (−0.1), and margins came
+   out too wide (14.34).
+
+   How the two teams in a game move together, as correlations, in the same replays:
+
+   | | Real 2021–26 | Step 6 | Step 7 |
+   |-|-------------:|-------:|-------:|
+   | Points | −0.03 ± 0.03 | −0.03 | −0.01 |
+   | … around their lines | +0.04 ± 0.03 | +0.02 | +0.04 |
+   | Total yards | −0.03 ± 0.03 | −0.08 | −0.07 |
+   | Completion rate | +0.05 ± 0.03 | −0.01 | +0.05 |
+   | First downs | −0.15 ± 0.03 | −0.24 | −0.20 |
+   | Yards per play | +0.06 ± 0.02 | +0.09 | +0.14 |
+
+   A team's spread from game to game moved toward real as well: yards per play 1.20
+   (real 1.19, step 6 1.14), total yards 83.7 (83.7, 80.5), first downs 4.76 (4.69,
+   4.57), points 9.91 (9.89, 9.79). No team average moved by more than its noise.
+
+   `check` with two seeds, per game: real, then step 6's code and step 7's.
+
+   | Per game | Real | Before | After |
+   |----------|-----:|-------:|------:|
+   | Classifier AUC: games | – | 0.66 | 0.67 |
+   | Classifier AUC: drives | – | 0.58 | 0.59 |
+   | Classifier AUC: plays | – | 0.63 | 0.63 |
+   | Game total points, sd | 14.0 | 13.6 | 13.9 |
+   | Winning margin, sd | 13.9 | 14.1 | 14.1 |
+   | Correlation of the two teams' points | +0.01 | −0.04 | −0.01 |
+   | Yards per play, sd | 0.85 | 0.83 | 0.89 |
+   | Rush and pass plays in regulation | 120.4 | 122.5 | 122.8 |
+   | Drives | 21.0 | 21.5 | 21.6 |
+   | Turnovers | 2.39 | 2.44 | 2.52 |
+
+   The box scores are in the table at the top: the AUC fell from 0.57 to 0.55, and the
+   spreads of totals and margins are 13.6 and 14.3 (real 14.0 and 14.0).
+
+   The step is kept. Scoring now follows the lines as real scoring does and spreads
+   around them as much, and the box-score AUC fell. The `check` AUCs moved within their
+   noise: the two seeds gave 0.659 and 0.678 for games (step 6: 0.661 and 0.653), and
+   what gives games away is unchanged (seconds per play at normal tempo, plays,
+   timeouts in the last two minutes). Some measures got a little worse:
+   - The two teams' yards per play move together: +0.14 against +0.06 real (step 6
+     +0.09). So do yards per attempt and per carry, and sacks per dropback. The shared
+     conditions act on every play. In real games something seems to pull the other
+     way, perhaps softer defence against a team that trails. Total yards, which count
+     for more in fantasy points, moved toward real.
+   - Game to game, yards per play in `check` spread a little more than in real games:
+     0.89 against 0.85 (step 6 0.83). Per team, over all of 2021–26, they match: 1.20
+     against 1.19.
+   - In `check`, 0.09 more turnovers and 0.14 more drives a game. Neither moved in the
+     box-score runs (2.48 turnovers a game in both) or over all of 2021–26 (10.69
+     drives a team against 10.71), so this is noise.
+
+   The QualityMap now plays 40,000 games instead of 20,000, about 70 seconds. The
+   average edge in the 2025–26 replays stays −0.04. Not added: an officiating crew
+   factor (gap 4).
 
 Steps 1–3 came first because they fix how the data are read and how the clock runs.
 Every extra play also adds to the handicap in step 6, and the handicap in turn adds
 plays. Step 4 needs the clean timeout data from step 1.
 
-### Phase 2: who calls what (team and coach tendencies)
+### Phase 2: who calls what (team and coach tendencies) (next)
 
 - Pass rate over expected by team, extended to situations: early downs, the red
   zone, the two-minute drill, leading and trailing.
@@ -622,7 +741,8 @@ plays. Step 4 needs the clean timeout data from step 1.
 - Shotgun, play-action and personnel groupings by team, needed for player usage in
   phase 3.
 - Measure: pass rate by situation per team, real against simulated; the drive- and
-  play-level classifier, team by team.
+  play-level classifier, team by team; and how the two teams' plays, pass rates and
+  no-huddle use move together in a game (gap 3).
 
 ### Phase 3: players
 

@@ -400,6 +400,13 @@ def choice_prob(model, x: np.ndarray, n: int = len(CHOICES)) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- the fitted model
+# What a betting line doesn't know, as spreads of the offences' quality drawn once per game:
+# each team's form on the day, and conditions both teams share. Sized in phase 1b step 7 so
+# that, replaying 2021-26 games with their lines, each team's points spread around its line,
+# and move with the other team's, as much as in real games.
+TEAM_SD, GAME_SD = 0.08, 0.10
+
+
 @dataclass
 class GameModel:
     pass_w: np.ndarray
@@ -436,6 +443,10 @@ class GameModel:
     # Chance a play goes at least x yards (models.gain_survival), for dropbacks (row 0) and
     # runs (row 1); empty: touchdowns score wherever they are drawn.
     tail: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    # Spread of each offence's quality from game to game around what its line says (team_sd),
+    # and of a shift both offences share (game_sd). See TEAM_SD.
+    team_sd: float = 0.0
+    game_sd: float = 0.0
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -734,5 +745,5 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
-                     quarter_end=quarter_end, half_end=half_end, tail=tail,
+                     quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD,
                      punt_seconds=punt_seconds, summary=summary)

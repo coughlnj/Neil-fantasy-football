@@ -247,6 +247,40 @@ def test_long_gains(fitted):
     assert 0.12 < S[0, 40] / S[0, 20] < 0.3
 
 
+def test_quality_map_solves_both_sides_together():
+    from nflsim import teams as T
+    qmap = object.__new__(T.QualityMap)
+    qmap.coef = np.array([23.0, 20.3, -3.9, 1.3, 0.0, 2.2, 2.7, 1.6, -0.2, -0.17])
+    qmap.base, qmap.a, qmap.b = 23.0, 20.3, -3.9
+    implied = np.array([[28.0, 23.0, 23.0, 30.0], [17.0, 23.0, 23.0, 26.0]])
+    lean = np.array([[0.0, 0.0, 0.3, 0.1], [0.0, 0.0, 0.0, -0.2]])
+    pace = np.array([[0.0, 0.0, 0.0, -1.5], [0.0, 0.0, 0.0, 2.0]])
+    q = qmap(implied[0], implied[1], lean, pace)
+    # The curve at the qualities found gives back each side's line.
+    for side in (0, 1):
+        x = T._terms(q, lean, pace, side)
+        assert np.allclose(x @ qmap.coef, implied[side], atol=1e-6)
+    assert abs(q[0, 1]) < 1e-9 and abs(q[1, 1]) < 1e-9          # a line at the base: both neutral
+    # A pass-happy team needs less quality for the same line, and so (a little) does its
+    # opponent, whose points its passing also lifts.
+    assert q[0, 2] < q[1, 2] < 0
+    assert np.allclose(qmap(implied[0], implied[1]), qmap(implied[0], implied[1], 0 * lean, 0 * pace))
+
+
+@needs_data
+def test_what_the_line_does_not_know(fitted):
+    import dataclasses
+    _, model = fitted
+    assert (model.team_sd, model.game_sd) == (M.TEAM_SD, M.GAME_SD)
+    points = lambda team_sd, game_sd: simulate(dataclasses.replace(model, team_sd=team_sd, game_sd=game_sd), 1500,
+                                               np.random.default_rng(4), quality=(0.0, 0.0))[0]["points"]
+    none, shared, own = points(0.0, 0.0), points(0.0, 0.3), points(0.3, 0.0)
+    corr = lambda p: np.corrcoef(p[0], p[1])[0, 1]
+    # Conditions both teams share move their points together; a team's own form spreads its own.
+    assert corr(shared) > corr(none) + 0.1
+    assert own.std() > none.std() + 0.8
+
+
 @needs_data
 def test_late_game_calls(fitted):
     """Late in a game the margin counts in scores, for pass or run and on fourth down."""

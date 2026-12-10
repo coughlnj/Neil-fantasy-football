@@ -98,7 +98,8 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     """Simulate one matchup n times.
 
     quality: each offence's edge, -1 to 1 (a second real play is drawn and the better, or
-      worse, one kept with this probability). One value per team, or shape (2, n).
+      worse, one kept with this probability). One value per team, or shape (2, n). Each game
+      adds its own draws around it: model.team_sd for each offence, model.game_sd for both.
     run_quality: how strongly quality applies to designed runs relative to dropbacks.
     pass_lean: added to each offence's pass-or-run log-odds; one per team or shape (2, n).
     pace: seconds each offence takes between plays over the league average (normal tempo).
@@ -123,7 +124,11 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
 
 
 def _simulate(model, n, rng, quality, run_quality, pass_lean, pace, season_type, log_games, on_play, max_steps):
-    quality = np.clip(_per_game(quality, n), -0.95, 0.95)
+    quality = _per_game(quality, n)
+    if model.team_sd > 0 or model.game_sd > 0:
+        # What the line doesn't know: each offence's form on the day, and conditions both share.
+        quality = quality + model.team_sd * rng.standard_normal((2, n)) + model.game_sd * rng.standard_normal(n)
+    quality = np.clip(quality, -0.95, 0.95)
     lean, pace = _per_game(pass_lean, n), _per_game(pace, n)
     post = season_type == "POST"
     col = model.plays.columns
