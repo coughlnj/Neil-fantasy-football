@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from . import benchmark as B
+from . import gaps as G
 from . import models as M
 from . import teams as T
 from .realdata import load_events
@@ -47,6 +48,7 @@ def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, rece
         out[f"{level}_table"] = B.compare(r, s)
         out[f"{level}_test"] = B.classifier_test(r, s, seed=seed)
     out["pace_real"], out["pace_sim"] = B.pace_table(real), B.pace_table(sim)
+    out["gaps"] = G.report(real, sim)
     return out
 
 
@@ -74,6 +76,10 @@ def main(argv=None):
     print(out["pace_real"].to_string())
     print("\n== seconds between snaps, simulated")
     print(out["pace_sim"].to_string())
+    print("\n== the known gaps (docs/simulator_plan.md), per game unless a rate")
+    for title, table in out["gaps"].items():
+        print(f"-- {title}")
+        print(table.round(3).to_string())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,143 @@
+"""The known gaps between simulated and real games (docs/simulator_plan.md), measured
+the same way on both. `python -m nflsim check` prints these tables after the classifier.
+
+Each function takes an event log (log.py) and returns one value per row label, so a
+table is the real and simulated columns side by side.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from . import models as M
+from .benchmark import RUSH_OR_PASS, team_points
+from .log import RESTART, RUNNING, SCRIMMAGE, STOPPED, drives
+
+DROPBACKS = ["pass", "sack", "scramble"]
+
+
+def _prep(log: pd.DataFrame) -> pd.DataFrame:
+    e = log.sort_values(["game", "seq"], kind="stable").reset_index(drop=True)
+    nxt = e.groupby("game", sort=False).shift(-1)
+    same_q = (nxt["qtr"] == e["qtr"]).to_numpy()
+    e["diff"] = e["off_score"] - e["def_score"]
+    e["next_event"] = nxt["event"].where(same_q)
+    e["next_by_off"] = nxt["by_off"].where(same_q)
+    e["next_off"] = nxt["home_off"].where(same_q)
+    e["after"] = nxt["clock_before"].where(same_q)       # how the clock stood going into the next event
+    e["last_in_q"] = ~same_q
+    e["ends_at"] = e["clock"] - M.play_duration(e["event"], e["yards"], e["complete"])
+    e["window"] = M.tempo_window(e["qtr"], e["half_sec"] - (e["clock"] - e["ends_at"]),
+                                 e["game_sec"] - (e["clock"] - e["ends_at"]) * (e["qtr"] <= 4))
+    return e
+
+
+def _games(e: pd.DataFrame) -> int:
+    return max(e["game"].nunique(), 1)
+
+
+def plays_and_clock(e: pd.DataFrame) -> pd.Series:
+    """Per game: plays, drives and where the clock goes."""
+    n = _games(e)
+    out = {
+        "rush and pass plays (regulation)": (e["event"].isin(RUSH_OR_PASS) & (e["qtr"] <= 4)).sum() / n,
+        "drives": len(drives(e)) / n,
+        "punts": (e["event"] == "punt").sum() / n,
+        "safeties": (e["safety"] == 1).sum() / n,
+    }
+    last = e[e["last_in_q"] & (e["qtr"] <= 4)]
+    left = last.groupby("qtr")["clock"].mean()
+    for q in (1, 2, 3, 4):
+        out[f"seconds left at the end of Q{q} (last snap)"] = left.get(q, np.nan)
+    out["seconds left at quarter ends, all four"] = last["clock"].sum() / n
+    # Near the end of the first and third quarters: snap again, or let the quarter run out?
+    moving = (e["event"].isin(RUSH_OR_PASS) & ~((e["event"] == "pass") & (e["complete"] == 0))
+              & (e["interception"] == 0) & (e["fumble_lost"] == 0) & (e["touchdown"] == 0) & (e["def_td"] == 0)
+              & (e["safety"] == 0) & (e["penalty"] == 0) & e["qtr"].isin([1, 3]) & (e["next_event"] != "timeout"))
+    for lo, hi in ((20, 30), (30, 40), (40, 50)):
+        c = moving & (e["ends_at"] > lo) & (e["ends_at"] <= hi)
+        out[f"Q1/Q3: snap again with {lo}-{hi} s left"] = (~e.loc[c, "last_in_q"]).mean() if c.any() else np.nan
+    return pd.Series(out)
+
+
+def timeouts(e: pd.DataFrame) -> pd.Series:
+    """Per game, by when and who; and the seconds a running clock runs before one."""
+    n = _games(e)
+    t = e[e["event"] == "timeout"]
+    window = np.select([(t["qtr"] == 2) & (t["half_sec"] <= 120), (t["qtr"] == 4) & (t["game_sec"] <= 120),
+                        (t["qtr"] == 4) & (t["game_sec"] <= 300), t["qtr"] >= 5],
+                       ["first half, last 2:00", "Q4 last 2:00", "Q4 5:00-2:00", "overtime"], "earlier")
+    caller = np.where(t["by_off"] == 1, "offence", "defence")
+    out = {"timeouts (regulation)": (t["qtr"] <= 4).sum() / n}
+    for w in ("earlier", "first half, last 2:00", "Q4 5:00-2:00", "Q4 last 2:00", "overtime"):
+        for who in ("offence", "defence"):
+            out[f"{w}: {who}"] = ((window == w) & (caller == who)).sum() / n
+    before = e[e["event"].isin(RUSH_OR_PASS) & (e["next_event"] == "timeout") & (e["after"] != STOPPED)
+               & e["elapsed"].notna()]
+    runoff = (before["elapsed"] - (before["clock"] - before["ends_at"])).clip(0, 45)
+    for label, early in (("first three quarters", True), ("late in a half", False)):
+        for who, flag in (("offence", 1), ("defence", 0)):
+            sel = ((before["window"] == 0) == early) & (before["next_by_off"] == flag)
+            out[f"seconds run before a timeout, {label}: {who}"] = runoff[sel].mean() if sel.any() else np.nan
+    return pd.Series(out)
+
+
+def late_game(e: pd.DataFrame) -> pd.Series:
+    """Clock management at the end of halves, kneel-downs, spikes, and how close games are late."""
+    n = _games(e)
+    out = {}
+    dr = drives(e)
+    h1 = dr[(dr["half"] == 1) & (dr["start_half_sec"] <= 120)]
+    deep = h1[(h1["start_half_sec"] > 45) & (h1["start_yl"] >= 60)]
+    out["first-half drives started in the last 2:00"] = len(h1) / n
+    out["  of those, field goals"] = (h1["result"] == "field_goal").mean() if len(h1) else np.nan
+    out["  started 0:45-2:00 at own 40 or worse: half ran out"] = (
+        (deep["result"] == "end_of_half").mean() if len(deep) else np.nan)
+    kneels = e[(e["event"] == "kneel") & e["qtr"].isin([2, 4])]
+    out["kneel-downs (Q2, Q4)"] = len(kneels) / n
+    out["  followed by a defence timeout"] = (
+        ((kneels["next_event"] == "timeout") & (kneels["next_by_off"] == 0)).mean() if len(kneels) else np.nan)
+    chances = e[e["event"].isin(SCRIMMAGE + ["punt", "field_goal"]) & (e["clock_before"] == RUNNING)
+                & (((e["qtr"] == 2) & (e["half_sec"] <= 120)) | ((e["qtr"] == 4) & (e["game_sec"] <= 120) & (e["diff"] <= 0)))]
+    spiked = chances["event"] == "spike"
+    out["spikes"] = (e["event"] == "spike").sum() / n
+    out["  per chance (running clock, last 2:00)"] = spiked.mean() if len(chances) else np.nan
+    none_left = chances["off_to"] == 0
+    out["  per chance with no timeouts left"] = spiked[none_left].mean() if none_left.any() else np.nan
+    for label, mark in (("5:00", 300), ("2:00", 120)):
+        first = e[(e["qtr"] == 4) & (e["game_sec"] <= mark)].groupby("game").head(1)
+        out[f"games within 8 points with {label} left"] = (first["diff"].abs() <= 8).mean() if len(first) else np.nan
+    return pd.Series(out)
+
+
+def offence(e: pd.DataFrame) -> pd.Series:
+    """Play outcomes, the backed-up zone, no-huddle use and the spread of final scores."""
+    out = {}
+    neutral = e[e["event"].isin(DROPBACKS) & e["qtr"].isin([1, 2, 3]) & (e["diff"].abs() <= 8)]
+    passes = neutral[neutral["event"] == "pass"]
+    out["completion rate (Q1-Q3, within 8)"] = passes["complete"].mean()
+    out["interceptions per attempt"] = passes["interception"].mean()
+    out["sacks per dropback"] = (neutral["event"] == "sack").mean()
+    out["yards per attempt"] = passes["yards"].mean()
+    deep = e[e["event"].isin(RUSH_OR_PASS) & (e["yl"] >= 95)]
+    out["inside own 5: sacks per snap"] = (deep["event"] == "sack").mean() if len(deep) else np.nan
+    out["inside own 5: safeties per snap"] = deep["safety"].mean() if len(deep) else np.nan
+    p = e[e["event"].isin(RUSH_OR_PASS) & (e["qtr"] <= 4) & (e["late"] == 0)]
+    group = np.select([p["diff"] >= 1, p["diff"] == 0, p["diff"] >= -8], ["ahead", "tied", "down 1-8"], "down 9+")
+    for g in ("ahead", "tied", "down 1-8", "down 9+"):
+        out[f"no-huddle share, not late: {g}"] = p.loc[group == g, "no_huddle"].mean()
+    pts = team_points(e)
+    total, margin = pts["home"] + pts["away"], pts["home"] - pts["away"]
+    out["game total points, sd"] = total.std()
+    out["winning margin, sd"] = margin.std()
+    out["correlation of the two teams' points"] = np.corrcoef(pts["home"], pts["away"])[0, 1]
+    return pd.Series(out)
+
+
+SECTIONS = (("plays and the clock", plays_and_clock), ("timeouts", timeouts),
+            ("late in halves", late_game), ("offence and final scores", offence))
+
+
+def report(real: pd.DataFrame, sim: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    r, s = _prep(real), _prep(sim)
+    return {title: pd.DataFrame({"real": f(r), "simulated": f(s)}) for title, f in SECTIONS}
