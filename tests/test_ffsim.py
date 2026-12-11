@@ -268,21 +268,25 @@ def test_field_built_once_and_rebuilt_when_inputs_change(players, settings):
     from ffsim import field as field_module
     from ffsim.field import _sample_field_by_group, sample_field_scenarios
 
+    # The cache is what is tested here, so the fields get a quick calibration:
+    # a full one takes about two minutes per field, and this test builds nine.
+    quick = {**settings, "field": {**settings["field"], **QUICK_FIELD}}
     field_module._FIELD_CACHE.clear()
-    first, _ = sample_field(players, settings, 2000, seed=3)
+    first, _ = sample_field(players, quick, 2000, seed=3)
     assert len(field_module._FIELD_CACHE) == 1
     first[:] = 0                                  # callers get copies, so the stored field is untouched
-    again, _ = sample_field(players, settings, 2000, seed=3)
+    again, _ = sample_field(players, quick, 2000, seed=3)
     assert len(field_module._FIELD_CACHE) == 1
-    assert np.array_equal(again, _sample_field_by_group(players, settings, 2000, seed=3)[0])
+    assert np.array_equal(again, _sample_field_by_group(players, quick, 2000, seed=3)[0])
     moved = players.assign(ownership=players["ownership"] * 1.01)
-    sample_field(moved, settings, 2000, seed=3)
-    sample_field(players, settings, 2000, seed=4)
-    other = load_settings()
-    other["field"]["pairing"]["player_facing_dst"] = 0.5
+    sample_field(moved, quick, 2000, seed=3)
+    sample_field(players, quick, 2000, seed=4)
+    # One setting changed, on copies: the fixture's settings stay as they are.
+    pairing = {**quick["field"]["pairing"], "player_facing_dst": 0.5}
+    other = {**quick, "field": {**quick["field"], "pairing": pairing}}
     sample_field(players, other, 2000, seed=3)
     assert len(field_module._FIELD_CACHE) == 4    # ownership, seed and settings each force a new field
-    versions = sample_field_scenarios(players, settings, 2000, seed=3)
+    versions = sample_field_scenarios(players, quick, 2000, seed=3)
     assert len(versions) == settings["field"]["ownership_scenarios"]
     assert not any(np.array_equal(versions[0], v) for v in versions[1:])   # the ownership versions differ
 
