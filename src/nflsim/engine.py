@@ -30,7 +30,9 @@ CODE = {name: i for i, name in enumerate(EVENTS)}
 LOG_COLUMNS = ["game", "qtr", "clock", "half_sec", "game_sec", "home_off", "off_score", "def_score", "off_to", "def_to",
                "event", "by_off", "down", "togo", "yl", "yards", "complete", "interception", "fumble_lost", "touchdown",
                "def_td", "safety", "oob", "first_down", "penalty", "pen_yards", "fg_made", "kick_distance", "xp_good",
-               "two_pt_good", "no_huddle", "shotgun", "clock_before", "air_yards", "touchback", "pre_snap"]
+               "two_pt_good", "no_huddle", "shotgun", "play_action", "personnel", "clock_before", "air_yards",
+               "touchback", "pre_snap"]
+UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel")     # NaN where an event has none
 STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards", "pass_td", "interceptions", "sacks",
          "rush_att", "rush_yards", "rush_td", "fumbles_lost", "fg_att", "fg_made", "punts", "return_td", "defence_td",
          "safeties", "timeouts"]
@@ -76,7 +78,12 @@ class _Recorder:
             if col not in frame:
                 frame[col] = np.nan
         frame = frame[LOG_COLUMNS].copy()
-        flags = [c for c in LOG_COLUMNS if c not in ("by_off", "kick_distance", "air_yards")]
+        code = frame["personnel"].to_numpy(float)
+        known = np.isfinite(code)
+        names = np.full(len(frame), None, dtype=object)
+        names[known] = np.asarray(M.PERSONNEL, dtype=object)[code[known].astype(int)]
+        frame["personnel"] = names
+        flags = [c for c in LOG_COLUMNS if c not in UNSET]
         frame[flags] = frame[flags].fillna(0)
         # Game clocks are kept to the whole second, as on the official play-by-play.
         whole = np.floor(frame["clock"].to_numpy(float) + 1e-6)
@@ -94,7 +101,7 @@ class _Recorder:
 
 def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = 0.5,
              pass_lean=0.0, lean_red_zone=0.0, lean_third=0.0, lean_half_end=0.0, lean_game_end=0.0, pace=0.0,
-             hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, go=0.0, go_late=0.0, two_point=0.0,
+             hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, go=0.0, go_late=0.0, two_point=0.0, looks: dict | None = None,
              season_type: str = "REG",
              log_games: int = 0, on_play=None, max_steps: int = 700, threads: int | None = 1):
     """Simulate one matchup n times.
@@ -118,6 +125,10 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       kicking a field goal), outside the late windows of each half; go_late: the same in
       them and in overtime. two_point: added to the log-odds of going for two after a
       touchdown. Each per team or shape (2, n).
+    looks: each offence's look habits, by the names of models.LOOK_HABITS (shotgun,
+      play-action and personnel groups on dropbacks and runs; each per team or shape (2,
+      n)): shifts in log-odds to the mix of looks among the real plays a snap draws from. A
+      habit left out is the league's.
     log_games: keep the event log of this many games (see log.py).
     on_play: optional callback(games, offence, rows, gain, scored, is_run, yl, half) for the
       dropbacks and runs of each step, to attach players (rows index model.plays).
@@ -131,7 +142,7 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     log_games > 0)."""
     style = {"lean": pass_lean, "lean_red_zone": lean_red_zone, "lean_third": lean_third, "lean_half_end": lean_half_end,
              "lean_game_end": lean_game_end, "pace": pace, "hurry": hurry, "hurry_behind": hurry_behind,
-             "hurry_pace": hurry_pace, "go": go, "go_late": go_late, "two_point": two_point}
+             "hurry_pace": hurry_pace, "go": go, "go_late": go_late, "two_point": two_point, "looks": looks or {}}
     if threads is not None:
         from threadpoolctl import threadpool_limits
 
@@ -158,6 +169,12 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     # Fourth-down and two-point habits (log-odds shifts), each offence's.
     go_normal, go_late, two_habit = (_per_game(style[k], n) for k in ("go", "go_late", "two_point"))
     go_habit, two_on = bool(np.any(go_normal != 0) or np.any(go_late != 0)), bool(np.any(two_habit != 0))
+    # Look habits: shape (2 teams, n games, 2 kinds of play (dropback, run), look features).
+    look_habit = np.zeros((2, n, 2, M.LOOK_FEATURES.shape[1]))
+    for name, value in style["looks"].items():
+        kind, feature = M.LOOK_HABITS[name]
+        look_habit[:, :, kind, feature] = _per_game(value, n)
+    tilted = model.plays.look_key is not None
     post = season_type == "POST"
     col = model.plays.columns
     codes = {"plays": np.array([CODE[e] for e in col["event"]]),
@@ -625,12 +642,22 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         is_run = (rng.random(len(k)) >= 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
         hail = (is_run == 0) & (hs <= 8) & (yl[k] >= 40) & np.isin(qtr[k], [2, 4, 5])
         bucket = M.bucket_index(is_run, down[k], togo[k], yl[k]) + M.N_BUCKETS * M.late_situation(qtr[k], hs, gs, diff)
-        draw = (lambda u: model.plays.draw_near(bucket, u, yl[k], togo[k])) if model.plays.key is not None \
-            else (lambda u: model.plays.draw(bucket, u))
-        row = draw(rng.random(len(k)))
         q = quality[t, k] * np.where(is_run == 1, run_quality, 1.0)
-        if (q != 0).any():
-            other = draw(rng.random(len(k)))
+        compare = (q != 0).any()
+        if tilted:
+            # The look first, from the mix among the real plays drawn from, tilted by the
+            # league's shift in this situation and the offence's habits; then the play, of
+            # that look. A second play of the same look stands in for quality.
+            shift = model.look_beta[is_run, M.look_situation(hurry, qtr[k], hs, gs, diff)] + look_habit[t, k, is_run]
+            rows = model.plays.draw_looks(bucket, rng.random(len(k)), yl[k], togo[k], shift @ M.LOOK_FEATURES.T,
+                                          more=(rng.random(len(k)),) if compare else ())
+            row, other = rows[0], rows[-1]
+        else:
+            draw = (lambda u: model.plays.draw_near(bucket, u, yl[k], togo[k])) if model.plays.key is not None \
+                else (lambda u: model.plays.draw(bucket, u))
+            row = draw(rng.random(len(k)))
+            other = draw(rng.random(len(k))) if compare else row
+        if compare:
             value = lambda r: col["gain"][r] + 25.0 * col["td"][r] - 20.0 * ((col["interception"][r] + col["fumble_lost"][r]) > 0)
             swap = (rng.random(len(k)) < np.abs(q)) & (np.sign(q) * (value(other) - value(row)) > 0)
             row = np.where(swap, other, row)
@@ -638,10 +665,15 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         hail_rows = model.hail.draw(np.zeros(int(hail.sum()), int), rng.random(int(hail.sum())))
 
         def column(name):
-            out = codes["plays"][row] if name == "code" else col[name][row]
+            if name == "code":
+                out = codes["plays"][row]
+                source = codes["hail"]
+            else:
+                out = col[name][row] if name in col else np.full(len(k), np.nan)
+                source = model.hail.columns.get(name)
             if hail.any():
                 out = out.copy()
-                out[hail] = codes["hail"][hail_rows] if name == "code" else model.hail.columns[name][hail_rows]
+                out[hail] = source[hail_rows] if source is not None else np.nan
             return out
 
         gain = column("gain").astype(float)
@@ -677,7 +709,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
                complete=complete, interception=intercepted, fumble_lost=fumbled, touchdown=scored.astype(int),
                def_td=house.astype(int), safety=safety.astype(int), oob=oob, first_down=first.astype(int), penalty=penalty,
                pen_yards=column("pen_yards"), air_yards=column("air_yards"), no_huddle=hurry.astype(int),
-               shotgun=column("shotgun"), clock_before=state)
+               shotgun=column("shotgun"), play_action=column("play_action").astype(float),
+               personnel=column("personnel").astype(float), clock_before=state)
         add_box(k, t, event, gain, complete, intercepted, fumbled, scored)
         if on_play is not None:
             on_play(k, t, row, gain, scored, is_run, yl[k].copy(), np.where(qtr[k] <= 2, 1, np.where(qtr[k] <= 4, 2, 3)))

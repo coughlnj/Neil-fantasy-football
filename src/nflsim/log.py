@@ -15,9 +15,15 @@ Columns
   complete, interception, fumble_lost, touchdown, def_td, safety, oob, first_down,
   penalty, pen_yards (+ helps the offence), fg_made, kick_distance, xp_good, two_pt_good,
   no_huddle, shotgun
+  play_action        dropbacks (passes, sacks, scrambles) only: 1 if play-action, 0 if not;
+                     NaN on other events, and where the charting is missing
+  personnel          dropbacks and runs only: the offence's backs and tight ends ("11", "12",
+                     "21", "13" or "other"); None on other events, and where it is missing
   clock_before       how the clock stood before the event: 0 stopped, 1 running,
                      2 restarted on the referee's signal (out of bounds or a penalty early in a half)
   elapsed            seconds off the game clock until the next event in the same quarter
+Real games also carry nflverse's play_id, the season, week and season type, and the
+offence and defence (team abbreviations).
 """
 from __future__ import annotations
 

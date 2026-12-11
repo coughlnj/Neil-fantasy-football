@@ -19,6 +19,9 @@ measured on more plays than the figure counts can beat the reliability at a slop
 no-huddle habit when trailing leans on the team's no-huddle use at every score).
 Fourth-down and two-point habits belong to a head coach with a team and last from season
 to season, so they are measured on all of the pair's games outside the half replayed.
+Looks (shotgun, play-action, personnel) are shares over the league's mix of looks in the
+same situation (models.look_chances), counted where the data has the tag: play-action from
+2022, personnel to the last season nflverse has published.
 
     python -m nflsim teams          # replay 2021-26 this way and print the tables
 """
@@ -59,7 +62,10 @@ HABITS = ["pass rate over expected", "  early downs, within 8 points", "  third 
           "no-huddle share", "  within 8 points", "  behind by 9+ ", "seconds between snaps, huddled",
           "seconds between snaps, no huddle", "shotgun share, within 8 points",
           "fourth downs: goes for it over expected", "  outside the end of each half", "  end of each half",
-          "two-point tries over expected"]
+          "two-point tries over expected",
+          "shotgun over expected: dropbacks", "  runs", "play-action over expected (dropbacks)",
+          "11 personnel over expected", "12 personnel over expected", "21 personnel over expected",
+          "13 personnel over expected"]
 
 
 def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
@@ -130,6 +136,25 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
         two = np.full(len(e), np.nan)
         two[pat] = (t["event"] == "two_point").to_numpy(float) - M.two_point_chance(model, t)
         add(HABITS[17], pat, two)
+    # Looks, over the league's mix in the same situation.
+    if model.plays.look_key is not None and scrim.any():
+        chance = M.look_chances(model, p)
+        run = np.zeros(len(e), bool)
+        run[scrim] = (p["event"] == "run").to_numpy()
+        pa, pers = M.look_tags(p)
+
+        def over(observed, expected):
+            out = np.full(len(e), np.nan)
+            out[scrim] = observed - expected
+            return out
+
+        gun = over(p["shotgun"].fillna(0).to_numpy(float), chance @ M.LOOK_SHOTGUN)
+        add(HABITS[18], scrim & ~run, gun)
+        add(HABITS[19], scrim & run, gun)
+        add(HABITS[20], scrim & ~run, over(pa, chance @ M.LOOK_PLAY_ACTION))
+        for j in range(4):
+            used = np.where(np.isfinite(pers), pers == j, np.nan)
+            add(HABITS[21 + j], scrim, over(used, chance @ (M.LOOK_PERSONNEL == j)))
     return pd.concat(parts, ignore_index=True)
 
 

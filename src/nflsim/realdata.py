@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 
 import numpy as np
 import pandas as pd
 
 from .log import RESTART, RUNNING, STOPPED, clock_after, late_window
-from .models import PRE_SNAP
+from .models import PERSONNEL, PRE_SNAP
 
 COLUMNS = [
     "game_id", "play_id", "season", "week", "season_type", "home_team", "away_team", "posteam", "defteam", "qtr",
@@ -107,7 +108,8 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
     pen_signed = np.where(p["penalty_team"] == p["posteam"], -1, 1) * p["penalty_yards"].fillna(0)
     scored_by_off = (p["touchdown"] == 1) & (p["td_team"] == p["posteam"])
     log = pd.DataFrame({
-        "game": game, "season": p["season"], "week": p["week"], "season_type": p["season_type"],
+        "game": game, "play_id": p["play_id"], "season": p["season"], "week": p["week"],
+        "season_type": p["season_type"], "offence": p["posteam"], "defence": p["defteam"],
         "qtr": qtr, "clock": p["quarter_seconds_remaining"], "half_sec": p["half_seconds_remaining"],
         "game_sec": p["game_seconds_remaining"].where(qtr <= 4, 0), "home_off": home_off,
         "off_score": p["posteam_score"], "def_score": p["defteam_score"], "off_to": off_to, "def_to": def_to,
@@ -169,6 +171,67 @@ def games_table(p: pd.DataFrame) -> pd.DataFrame:
     return g
 
 
-def load_events(directory: str = "data/raw/pbp", seasons=None) -> tuple[pd.DataFrame, pd.DataFrame]:
+def personnel_group(text) -> str | None:
+    """The offence's personnel by backs (RB and FB) and tight ends, as one of
+    models.PERSONNEL, from nflverse's offense_personnel in either of its formats ("1 RB, 1
+    TE, 3 WR" to 2022; every position, linemen and quarterback included, from 2023)."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    n: dict[str, int] = {}
+    for count, pos in re.findall(r"(\d+)\s+([A-Z]+)", text):
+        n[pos] = n.get(pos, 0) + int(count)
+    group = f"{n.get('RB', 0) + n.get('FB', 0)}{n.get('TE', 0)}"
+    return group if group in PERSONNEL else "other"
+
+
+def read_looks(directory: str = "data/raw/nflverse", seasons=None) -> pd.DataFrame:
+    """Play-action (FTN charting, from 2022) and personnel (participation, published after
+    each season) by game and play_id, from the files scripts/fetch_nflverse.py downloads.
+    Seasons without a file are left out."""
+    def season(path):
+        return int(re.findall(r"(\d{4})\.csv", path)[0])
+
+    def files(pattern):
+        found = sorted(glob.glob(os.path.join(directory, pattern)))
+        return [f for f in found if seasons is None or season(f) in set(seasons)]
+
+    parts = []
+    for f in files("ftn_charting_*.csv"):
+        t = pd.read_csv(f, usecols=["nflverse_game_id", "nflverse_play_id", "is_play_action"], low_memory=False)
+        flag = t["is_play_action"].astype(str).str.lower().map({"true": 1.0, "false": 0.0, "1": 1.0, "0": 0.0})
+        parts.append(pd.DataFrame({"game": t["nflverse_game_id"], "play_id": t["nflverse_play_id"],
+                                   "play_action": flag}))
+    ftn = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["game", "play_id", "play_action"])
+    parts = []
+    for f in files("pbp_participation_*.csv"):
+        t = pd.read_csv(f, usecols=["nflverse_game_id", "play_id", "offense_personnel"], low_memory=False)
+        parts.append(pd.DataFrame({"game": t["nflverse_game_id"], "play_id": t["play_id"],
+                                   "personnel": [personnel_group(s) for s in t["offense_personnel"]]}))
+    part = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["game", "play_id", "personnel"])
+    ftn = ftn.dropna(subset=["play_id"]).drop_duplicates(["game", "play_id"])
+    part = part.dropna(subset=["play_id"]).drop_duplicates(["game", "play_id"])
+    for t in (ftn, part):
+        t["play_id"] = t["play_id"].astype(float)
+    return ftn.merge(part, on=["game", "play_id"], how="outer")
+
+
+def add_looks(events: pd.DataFrame, looks: pd.DataFrame) -> pd.DataFrame:
+    """Join play-action (dropbacks only) and personnel (runs and dropbacks) to an event log;
+    NaN where the data has none."""
+    keys = events[["game", "play_id"]].assign(play_id=events["play_id"].astype(float))
+    got = keys.merge(looks, on=["game", "play_id"], how="left") if len(looks) else keys
+    dropback = events["event"].isin(["pass", "sack", "scramble"]).to_numpy()
+    snap = dropback | (events["event"] == "run").to_numpy()
+    pa = got["play_action"].to_numpy(float) if "play_action" in got else np.full(len(events), np.nan)
+    pers = got["personnel"].to_numpy(object) if "personnel" in got else np.full(len(events), None, dtype=object)
+    return events.assign(play_action=np.where(dropback, pa, np.nan),
+                         personnel=pd.Series(np.where(snap, pers, None), index=events.index).where(lambda s: s.notna()))
+
+
+def load_events(directory: str = "data/raw/pbp", seasons=None, looks_dir: str | None = None
+                ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Real games as an event log, and one row per game (games_table). Looks (play-action and
+    personnel) come from `looks_dir`, by default the nflverse folder next to `directory`."""
     p = read_pbp(directory, seasons)
-    return events_from_pbp(p), games_table(p)
+    looks_dir = looks_dir or os.path.join(os.path.dirname(os.path.normpath(directory)), "nflverse")
+    return add_looks(events_from_pbp(p), read_looks(looks_dir, seasons)), games_table(p)

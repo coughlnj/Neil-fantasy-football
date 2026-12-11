@@ -13,6 +13,9 @@ from nflsim.realdata import load_events
 REAL_DATA = "data/raw/pbp"
 needs_data = pytest.mark.skipif(not os.path.exists(os.path.join(REAL_DATA, "play_by_play_2025.csv.gz")),
                                 reason="needs downloaded play-by-play")
+needs_looks = pytest.mark.skipif(not all(os.path.exists(f"data/raw/nflverse/{name}_2025.csv")
+                                         for name in ("ftn_charting", "pbp_participation")),
+                                 reason="needs FTN charting and participation (scripts/fetch_nflverse.py)")
 
 
 def test_clock_rules():
@@ -227,6 +230,37 @@ def test_draws_near_the_same_spot():
     assert (odd % 2 == 1).all() and set(odd) <= set(range(41, 60))
     pool.exact_min = 60                                      # too few with that many yards to go
     assert set(got(0, 50, 1)) <= set(range(45, 56))
+
+
+def test_looks_are_drawn_in_their_mix_tilted():
+    # A play's look comes from the mix of looks among the plays drawn from, tilted by exp(the
+    # shift); a second draw for quality comes from the same look, near the same spot.
+    yl = np.repeat(np.arange(1, 101), 4)
+    look = np.tile([0, 0, 0, 5], 100)                 # one play in four with play-action
+    pool = M.build_pool(np.zeros(400, int), 1, {"yl": yl}, min_size=10, near=yl, near_min=40, near_share=0.1,
+                        look=look)
+    u = (np.arange(20000) + 0.5) / 20000
+    bucket, at = np.zeros(len(u), int), np.full(len(u), 50)
+    tilt = np.zeros((len(u), M.N_LOOKS))
+    assert (pool.look_counts(bucket[:1], at[:1])[0, [0, 5]] == [30, 10]).all()
+    rows, = pool.draw_looks(bucket, u, at, tilt=tilt)
+    assert abs((pool.columns["look"][rows] == 5).mean() - 0.25) < 0.005
+    assert set(pool.columns["yl"][rows]) <= set(range(45, 56))
+    tilt[:, 5] = np.log(3.0)                          # three times the weight: half the draws
+    rows, again = pool.draw_looks(bucket, u, at, tilt=tilt, more=(np.random.default_rng(0).random(len(u)),))
+    assert abs((pool.columns["look"][rows] == 5).mean() - 0.5) < 0.005
+    assert (pool.columns["look"][again] == pool.columns["look"][rows]).all()
+    assert len(set(again[pool.columns["look"][rows] == 5])) == 10
+    assert set(pool.columns["yl"][again]) <= set(range(45, 56))
+
+
+def test_personnel_groups():
+    from nflsim.realdata import personnel_group
+    assert personnel_group("1 RB, 1 TE, 3 WR") == "11" and personnel_group("6 OL, 2 RB, 1 TE, 1 WR") == "21"
+    assert personnel_group("1 C, 1 FB, 2 G, 1 QB, 1 RB, 2 T, 1 TE, 2 WR") == "21"
+    assert personnel_group("1 C, 2 G, 1 QB, 1 RB, 2 T, 3 TE, 1 WR") == "13"
+    assert personnel_group("2 RB, 2 TE, 1 WR") == "other" and personnel_group("1 RB, 0 TE, 4 WR") == "other"
+    assert personnel_group(None) is None and personnel_group("") is None
 
 
 def test_how_far_plays_go():
@@ -462,6 +496,34 @@ def test_team_call_habits_are_read_back_from_simulated_games(fitted):
     for coach, (a, b) in (("a", (0.6, 0.5)), ("b", (-0.4, 0.0)), ("c", (0.0, 0.0))):
         got = T.team_calls(one, model, coaches=pd.Series({"A": coach}))
         assert abs(got.loc["A", "go"] - a) < 0.2 and abs(got.loc["A", "go_late"] - b) < 0.3, (coach, got)
+
+
+@needs_data
+@needs_looks
+def test_team_looks_are_read_back_from_simulated_games(fitted):
+    """Games simulated with known look habits give them back. Without habits the engine
+    lines up as the league did."""
+    from nflsim import teams as T
+    events, model = fitted
+    style = {"gun": (0.8, -0.6), "play_action": (0.4, -0.3), "pers_12": (0.6, -0.5), "pers_21": (1.5, -1.0),
+             "pers_13": (-1.0, 1.0), "gun_run": (1.0, -0.5), "pers_21_run": (1.5, -1.2), "pers_other_run": (-0.8, 0.6)}
+    _, log = simulate(model, 600, np.random.default_rng(5), quality=(0.0, 0.0), log_games=600, looks=style)
+    log = log.assign(offence=np.where(log["home_off"] == 1, "A", "B"))
+    got = T.team_looks(log, model)
+    for name, (a, b) in style.items():
+        assert abs(got.loc["A", name] - a) < 0.15 and abs(got.loc["B", name] - b) < 0.15, (name, got[name])
+    # A log without personnel leaves those habits at the league's.
+    blind = T.team_looks(log.assign(personnel=None), model)
+    assert (blind[["pers_21", "pers_13_run"]] == 0).all().all() and abs(blind.loc["A", "gun"] - 0.8) < 0.15
+    _, plain = simulate(model, 600, np.random.default_rng(6), quality=(0.0, 0.0), log_games=600)
+
+    def share(e):
+        dropbacks = e["event"].isin(["pass", "sack", "scramble"])
+        return (e.loc[dropbacks, "shotgun"].mean(),
+                (e.loc[dropbacks | (e["event"] == "run"), "personnel"] == "21").mean(),
+                e.loc[dropbacks, "play_action"].mean())
+    for sim, real in zip(share(plain), share(events)):
+        assert abs(sim - real) < 0.02
 
 
 def test_games_table_names_head_coaches():

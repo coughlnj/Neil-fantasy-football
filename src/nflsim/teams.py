@@ -17,8 +17,13 @@ A team's style (`team_style`), one column per habit:
                 in the same situation, outside the late windows of each half
   go_late       the same in the late windows and overtime
   two_point     how much more often (log-odds) it goes for two after a touchdown
-The last three belong to the head coach with that team: they are measured on all of the
-pair's games (`team_calls`).
+  gun, play_action, pers_12, pers_21, pers_13, pers_other, and gun_run, pers_12_run, ...
+                its looks on dropbacks and on runs (models.LOOK_HABITS): how much more often
+                (log-odds) it lines up in the shotgun, fakes a handoff before a dropback, or
+                brings each personnel group (backs and tight ends) other than 11, than the
+                league in the same situation (`team_looks`)
+go, go_late and two_point belong to the head coach with that team: they are measured on all
+of the pair's games (`team_calls`).
 And its strength:
   quality       how much better (or worse) an offence's plays turn out, set so the simulated
                 scoring matches what the betting line expects
@@ -33,13 +38,19 @@ from .engine import simulate
 from .log import RUNNING, late_window
 
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX", "OAK": "LV", "SD": "LAC", "STL": "LAR"}
-STYLE = M.PASS_SITUATIONS + ("pace", "hurry", "hurry_behind", "hurry_pace", "go", "go_late", "two_point")
+STYLE = M.PASS_SITUATIONS + ("pace", "hurry", "hurry_behind", "hurry_pace", "go", "go_late", "two_point") \
+    + tuple(M.LOOK_HABITS)
 ENGINE_NAMES = {"lean": "pass_lean"}            # the engine's keyword where it differs
 
 
 def engine_style(style: dict | None) -> dict:
-    """A style as keywords for `simulate`."""
-    return {ENGINE_NAMES.get(k, k): v for k, v in (style or {}).items()}
+    """A style as keywords for `simulate` (look habits go together as `looks`)."""
+    style = style or {}
+    out = {ENGINE_NAMES.get(k, k): v for k, v in style.items() if k not in M.LOOK_HABITS}
+    looks = {k: v for k, v in style.items() if k in M.LOOK_HABITS}
+    if looks:
+        out["looks"] = looks
+    return out
 
 
 def with_teams(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
@@ -244,13 +255,84 @@ def team_calls(log: pd.DataFrame, model: M.GameModel, coaches: pd.Series | None 
     return out.set_axis(coaches.index)
 
 
+# How much of a head coach's look habits with a team, measured on the pair's other seasons,
+# carries to a season whose data lacks the tag (play-action before 2022, personnel for a
+# season nflverse has not published yet): the slope of a season's habit, as team_looks fits
+# it from the season's own plays, on the other seasons' (2021-26, 137 to 165 team-seasons,
+# +/- 0.07). Tight-end groupings carry least: they follow the roster more than the coach.
+LOOK_CARRY = {"gun": 0.76, "play_action": 0.68, "pers_12": 0.62, "pers_21": 0.73, "pers_13": 0.51, "pers_other": 0.68,
+              "gun_run": 0.79, "pers_12_run": 0.60, "pers_21_run": 0.74, "pers_13_run": 0.38, "pers_other_run": 0.80}
+
+
+def _look_habits(log: pd.DataFrame, model: M.GameModel, group: np.ndarray) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Look habits (columns models.LOOK_HABITS) by `group` (one value per row of `log`), and
+    whether each group's plays had the tag each habit needs."""
+    keep = (log["event"].isin(["pass", "sack", "scramble", "run"]) & log["down"].between(1, 4)
+            & log["yl"].between(1, 99)).to_numpy()
+    p, group = log[keep], np.asarray(group)[keep]
+    kind = (p["event"] == "run").to_numpy(int)
+    pa, pers = M.look_tags(p)
+    counts, shift = M.look_mix(model, p), M.look_shift(model, p)
+    consistent = M.look_consistent(p["shotgun"].fillna(0), pa, pers)
+    habits, known = {}, {}
+    for k in (0, 1):
+        m = kind == k
+        codes, names = pd.factorize(group[m])
+        prior = M.look_prior(codes, len(names), pa[m], pers[m], k)
+        # Each play counts as 1 / LOOK_DISPERSION of one: the same as a prior that much tighter.
+        habit, = M.fit_look_shifts(counts[m], consistent[m], [(codes, len(names), prior / np.sqrt(M.LOOK_DISPERSION))],
+                                   offset=shift[m])
+        habit[prior <= 1e-3] = 0.0
+        for name, (kk, j) in M.LOOK_HABITS.items():
+            if kk == k:
+                habits[name] = pd.Series(habit[:, j], index=names)
+                known[name] = pd.Series(prior[:, j] > 1e-3, index=names)
+    names = list(M.LOOK_HABITS)
+    return (pd.DataFrame(habits).reindex(columns=names).fillna(0.0),
+            pd.DataFrame(known).reindex(columns=names).fillna(False).astype(bool))
+
+
+def team_looks(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | None = None,
+               coaches: pd.Series | None = None) -> pd.DataFrame:
+    """Each team's look habits (columns models.LOOK_HABITS) from real games (log must have an
+    `offence` column): on its dropbacks and on its runs, shifts in log-odds to the mix of
+    looks among the real plays each snap draws from, over the league's shift in the
+    situation (models.look_shift), fitted together and shrunk toward the league by how much
+    real teams differ (models.LOOK_SD), each play counting as 1 / models.LOOK_DISPERSION of
+    an independent one.
+
+    A tag the log lacks for a team (play-action before 2022, personnel for a season not yet
+    published) is taken from its head coach's games with the team in `history` (columns
+    offence and coach), times LOOK_CARRY; the coach is the one in `coaches` (team -> coach),
+    by default the one who called most of its plays in `log`. Without such games the habit
+    is the league's."""
+    habits, known = _look_habits(log, model, log["offence"].to_numpy())
+    if history is None or "coach" not in history or known.all().all():
+        return habits
+    if coaches is None:
+        if "coach" not in log:
+            return habits
+        coaches = log.groupby("offence")["coach"].agg(lambda c: c.value_counts().index[0])
+    pair = (history["offence"].astype(str) + "|" + history["coach"].astype(str)).to_numpy()
+    past, past_known = _look_habits(history, model, pair)
+    carry = pd.Series(LOOK_CARRY)[habits.columns]
+    for team in habits.index:
+        key = f"{team}|{coaches.get(team)}"
+        if key in past.index:
+            fill = ~known.loc[team] & past_known.loc[key]
+            habits.loc[team, fill] = (carry * past.loc[key])[fill]
+    return habits
+
+
 def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | None = None,
                coaches: pd.Series | None = None) -> pd.DataFrame:
-    """Every team's style (one row per team, columns STYLE) from its real games: pass and
-    tempo habits from `log`; fourth-down and two-point habits from its head coach's games
-    with the team in `history` (default: `log`), for the coaches in `coaches` (see
-    `team_calls`). Without coaches in the log those are the league's."""
-    style = team_tempo(log, model).join(team_pass(log, model), how="outer")
+    """Every team's style (one row per team, columns STYLE) from its real games: pass, tempo
+    and look habits from `log` (a look tag `log` lacks from `history`, see `team_looks`);
+    fourth-down and two-point habits from its head coach's games with the team in `history`
+    (default: `log`), for the coaches in `coaches` (see `team_calls`). Without coaches in the
+    log those are the league's."""
+    looks = team_looks(log, model, history, coaches)
+    style = team_tempo(log, model).join(team_pass(log, model), how="outer").join(looks, how="outer")
     history = log if history is None else history
     if "coach" in history:
         style = style.join(team_calls(history, model, coaches), how="outer")
@@ -271,10 +353,11 @@ class QualityMap:
     Newton's method."""
 
     # A little wider than real teams' (pass habits 0.2 to 0.45, pace 1.0, hurry 1.2, going for
-    # it on fourth down 0.54, the rest below).
+    # it on fourth down 0.54, looks models.LOOK_SD, the rest below).
     STYLE_SD = {"lean": 0.3, "lean_red_zone": 0.5, "lean_third": 0.55, "lean_half_end": 0.55, "lean_game_end": 0.4,
                 "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8, "go": 0.7, "go_late": 0.45,
-                "two_point": 0.45}
+                "two_point": 0.45,
+                **{name: 1.2 * float(M.LOOK_SD[k, j]) for name, (k, j) in M.LOOK_HABITS.items()}}
     QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
                      "opponent's squared")
 

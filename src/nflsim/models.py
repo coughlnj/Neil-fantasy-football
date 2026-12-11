@@ -159,34 +159,88 @@ class Pool:
         bucket = np.asarray(bucket, dtype=np.int64)
         return self.start[bucket] + np.minimum((u * self.size[bucket]).astype(np.int64), self.size[bucket] - 1)
 
-    def draw_near(self, bucket, u, at, exact=None) -> np.ndarray:
-        """Like draw, from the rows of the bucket whose near value is closest to `at`: the
-        `near_share` of them, at least `near_min`. With `exact`, only rows with that exact
-        value, when the bucket has `exact_min` of them."""
-        bucket, u = np.asarray(bucket, dtype=np.int64), np.asarray(u)
+    def draw_window(self, bucket, at, exact=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The rows draw_near draws from, for each draw: which order they lie in (0: row
+        order, 1: by_exact), the first position and how many."""
+        bucket = np.asarray(bucket, dtype=np.int64)
         at = np.rint(np.asarray(at)).astype(np.int64)
         owner = self.owner[bucket]
         target = owner * 256 + at
         centre = (np.searchsorted(self.key, target, side="left") + np.searchsorted(self.key, target, side="right")) // 2
         k = self.window[bucket]
         first = np.clip(centre - k // 2, self.start[bucket], self.start[bucket] + self.size[bucket] - k)
-        rows = first + np.minimum((u * k).astype(np.int64), k - 1)
+        order = np.zeros(len(bucket), dtype=np.int64)
         if exact is None or self.by_exact is None:
-            return rows
+            return order, first, k
         base = (owner * 256 + np.clip(np.rint(np.asarray(exact)).astype(np.int64), 0, 255)) * 256
         lo, hi = np.searchsorted(self.exact_key, base, side="left"), np.searchsorted(self.exact_key, base + 256, side="left")
         ok = (hi - lo) >= self.exact_min
         if ok.any():
             lo, hi, n, t = lo[ok], hi[ok], (hi - lo)[ok], base[ok] + at[ok]
             centre = (np.searchsorted(self.exact_key, t, side="left") + np.searchsorted(self.exact_key, t, side="right")) // 2
-            k = np.minimum(n, np.maximum(self.near_min, (self.near_share * n).astype(np.int64)))
-            first = np.clip(centre - k // 2, lo, hi - k)
-            rows[ok] = self.by_exact[first + np.minimum((u[ok] * k).astype(np.int64), k - 1)]
-        return rows
+            k2 = np.minimum(n, np.maximum(self.near_min, (self.near_share * n).astype(np.int64)))
+            first, k = first.copy(), k.copy()
+            order[ok], first[ok], k[ok] = 1, np.clip(centre - k2 // 2, lo, hi - k2), k2
+        return order, first, k
+
+    def _rows(self, order, pos) -> np.ndarray:
+        if self.by_exact is None:
+            return pos
+        return np.where(order == 1, self.by_exact[np.where(order == 1, pos, 0)], pos)
+
+    def draw_near(self, bucket, u, at, exact=None) -> np.ndarray:
+        """Like draw, from the rows of the bucket whose near value is closest to `at`: the
+        `near_share` of them, at least `near_min`. With `exact`, only rows with that exact
+        value, when the bucket has `exact_min` of them."""
+        order, first, k = self.draw_window(bucket, at, exact)
+        return self._rows(order, first + np.minimum((np.asarray(u) * k).astype(np.int64), k - 1))
+
+    # Pools built with `look`: each row's look (0 to N_LOOKS - 1), and the rows of each look in
+    # each order, as sorted keys (order * N_LOOKS + look) * rows + position.
+    look_key: np.ndarray | None = None
+
+    def look_counts(self, bucket, at, exact=None, window=None) -> np.ndarray:
+        """How many rows of each look (shape (draws, N_LOOKS)) draw_near draws from."""
+        order, first, k = window if window is not None else self.draw_window(bucket, at, exact)
+        lo, hi = self._look_bounds(order, first, k)
+        return hi - lo
+
+    def _look_bounds(self, order, first, k):
+        n = len(self.columns["look"])
+        base = (order[:, None] * N_LOOKS + np.arange(N_LOOKS)[None, :]) * n
+        return (np.searchsorted(self.look_key, base + first[:, None], side="left"),
+                np.searchsorted(self.look_key, base + (first + k)[:, None], side="left"))
+
+    def draw_looks(self, bucket, u, at, exact=None, tilt=None, more=()) -> list[np.ndarray]:
+        """Like draw_near, with each look's rows weighted by exp(tilt) (shape (draws,
+        N_LOOKS)): the look comes from the mix in the window, tilted, and the row from that
+        look's rows there. `u` picks both. Each of `more` (uniforms) draws another row of the
+        same look from the same window. Returns the rows for `u`, then for each of `more`."""
+        u = np.asarray(u, dtype=float)
+        order, first, k = self.draw_window(bucket, at, exact)
+        lo, hi = self._look_bounds(order, first, k)
+        count = (hi - lo).astype(float)
+        if tilt is None:
+            w = count
+        else:
+            w = count * np.exp(tilt - np.max(np.where(count > 0, tilt, -np.inf), axis=1, keepdims=True))
+        cum = np.cumsum(w, axis=1)
+        x = u * cum[:, -1]
+        look = np.minimum((cum <= x[:, None]).sum(axis=1), N_LOOKS - 1)
+        i = np.arange(len(u))
+        frac = np.clip((x - (cum[i, look] - w[i, look])) / np.maximum(w[i, look], 1e-300), 0.0, 1.0)
+        n = len(self.columns["look"])
+        out = []
+        for v in (frac, *more):
+            got = (hi - lo)[i, look]
+            idx = lo[i, look] + np.minimum((np.asarray(v) * got).astype(np.int64), got - 1)
+            pos = self.look_key[idx] % n
+            out.append(self._rows(order, pos))
+        return out
 
 
 def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size=30, nearest=None, near=None,
-               near_min: int = 200, near_share: float = 0.2, exact=None, exact_min: int = 50) -> Pool:
+               near_min: int = 200, near_share: float = 0.2, exact=None, exact_min: int = 50, look=None) -> Pool:
     """Group outcome columns by bucket. A bucket with too few rows (`min_size`, one number or
     one per bucket) borrows the rows of its nearest well-stocked neighbour (`nearest(a, b)`
     gives the distance; by default the next bucket down, then up).
@@ -195,7 +249,9 @@ def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size=30, n
     by it within each bucket, and draw_near uses the `near_share` of a bucket's rows (at least
     `near_min`) whose value is closest to the one asked for.
     exact: with `near`, another value per row from 0 to 255 (yards to go). draw_near then keeps
-    to rows with the value asked for when the bucket has at least `exact_min` of them."""
+    to rows with the value asked for when the bucket has at least `exact_min` of them.
+    look: with `near`, each row's look (0 to N_LOOKS - 1), kept as the column "look", for
+    draw_looks and look_counts."""
     bucket = np.asarray(bucket, dtype=np.int64)
     order = np.argsort(bucket, kind="stable") if near is None else np.lexsort((np.asarray(near), bucket))
     counts = np.bincount(bucket, minlength=n_buckets)
@@ -219,6 +275,14 @@ def build_pool(bucket: np.ndarray, n_buckets: int, columns: dict, min_size=30, n
             pool.by_exact = np.lexsort((v, x, b))
             pool.exact_key = ((b * 256 + x) * 256 + v)[pool.by_exact]
             pool.exact_min = exact_min
+        if look is not None:
+            cls = np.asarray(look, dtype=np.int64)[order]
+            pool.columns["look"] = cls
+            n = len(cls)
+            keys = [cls * n + np.arange(n)]
+            if pool.by_exact is not None:
+                keys.append((N_LOOKS + cls[pool.by_exact]) * n + np.arange(n))
+            pool.look_key = np.sort(np.concatenate(keys))
     return pool
 
 
@@ -240,6 +304,167 @@ def gain_survival(yards, touchdown, top: int = 100) -> np.ndarray:
     at_risk = np.cumsum(ends[::-1])[::-1] + np.cumsum(cuts[::-1])[::-1] - cuts
     hazard = np.divide(ends, at_risk, out=np.zeros(top + 2), where=at_risk > 0)
     return np.concatenate([[1.0], np.cumprod(1.0 - hazard)[:-1]])
+
+
+# ---------------------------------------------------------------- looks
+# A play's look: from the shotgun or not, with play-action or not (dropbacks; FTN charting,
+# from 2022) and the offence's personnel by backs and tight ends (nflverse participation, to
+# the last finished season). Looks change what plays do. Among real plays in the same draw
+# window, play-action dropbacks gain 0.9 yards more, go 20 yards or more 4 points more often
+# and are completed 3 points less often. Shotgun dropbacks gain 0.8 yards less, with 1.2
+# fewer air yards. Runs from 12 personnel gain 0.3 yards less than the window's, from 11
+# 0.2 more. Teams keep their looks from one half of a season to the other
+# (teams.team_looks), so the engine draws each team's plays with its own mix of looks.
+PERSONNEL = ("11", "12", "21", "13", "other")
+N_LOOKS = 2 * 2 * len(PERSONNEL)              # look = (shotgun * 2 + play-action) * 5 + personnel
+LOOK_NAMES = ("shotgun", "play-action", "12", "21", "13", "other")
+_g, _a, _p = (v.ravel() for v in np.meshgrid(np.arange(2), np.arange(2), np.arange(len(PERSONNEL)), indexing="ij"))
+LOOK_FEATURES = np.column_stack([_g, _a] + [_p == j for j in range(1, len(PERSONNEL))]).astype(float)
+LOOK_SHOTGUN, LOOK_PLAY_ACTION, LOOK_PERSONNEL = _g, _a, _p
+# Each team's look habits (teams.team_looks): shifts in log-odds to the window's mix of looks,
+# one per feature of LOOK_FEATURES, on dropbacks and on runs (which have no play-action).
+LOOK_HABITS = {"gun": (0, 0), "play_action": (0, 1), "pers_12": (0, 2), "pers_21": (0, 3), "pers_13": (0, 4),
+               "pers_other": (0, 5), "gun_run": (1, 0), "pers_12_run": (1, 2), "pers_21_run": (1, 3),
+               "pers_13_run": (1, 4), "pers_other_run": (1, 5)}
+
+
+def look_class(shotgun, play_action, personnel) -> np.ndarray:
+    """A look's number from shotgun (0/1), play-action (0/1) and personnel (index in PERSONNEL)."""
+    return ((np.asarray(shotgun, dtype=np.int64) * 2 + np.asarray(play_action, dtype=np.int64)) * len(PERSONNEL)
+            + np.asarray(personnel, dtype=np.int64))
+
+
+# Looks also turn on the moment. Going to the line without a huddle, real offences line up
+# in the shotgun far more often than the window's plays, with fewer backs and tight ends and
+# less play-action; when behind by 9 or more somewhat so; in the first quarter they bring
+# more backs and tight ends. The league's shifts (GameModel.look_beta) in ten situations:
+# huddled or not, by the first quarter within 8 points, later within 8, behind by 9+, ahead
+# by 9+, and the late windows (late_situation), where the window's plays are late ones too.
+LOOK_SITUATIONS = tuple(f"{h}, {w}" for h in ("huddled", "no huddle")
+                        for w in ("first quarter within 8", "within 8", "behind 9+", "ahead 9+", "late"))
+
+
+def look_situation(no_huddle, qtr, half_sec, game_sec, diff) -> np.ndarray:
+    """Which of LOOK_SITUATIONS a snap is in. `diff`: the offence's margin."""
+    late = late_situation(qtr, half_sec, game_sec, diff) > 0
+    qtr, diff = np.asarray(qtr), np.asarray(diff)
+    when = np.select([late, diff <= -9, diff >= 9, qtr == 1], [4, 2, 3, 0], 1)
+    return np.asarray(no_huddle, dtype=np.int64) * 5 + when
+
+
+def look_consistent(shotgun, play_action, personnel) -> np.ndarray:
+    """Shape (plays, N_LOOKS): the looks that agree with what is known of each play's own
+    (play_action and personnel NaN where unknown; personnel as an index in PERSONNEL)."""
+    gun = np.asarray(shotgun, dtype=float)[:, None]
+    pa = np.asarray(play_action, dtype=float)[:, None]
+    pers = np.asarray(personnel, dtype=float)[:, None]
+    return ((LOOK_SHOTGUN[None] == gun) & (np.isnan(pa) | (LOOK_PLAY_ACTION[None] == pa))
+            & (np.isnan(pers) | (LOOK_PERSONNEL[None] == pers)))
+
+
+def fit_look_shifts(counts: np.ndarray, consistent: np.ndarray, factors, offset=None, iters: int = 50) -> list:
+    """Shifts to the log-odds of each look's features (LOOK_FEATURES) over the mix of looks in
+    each play's draw window (`counts`, shape (plays, N_LOOKS)), that best fit what is known
+    of the plays' own looks (`consistent`, look_consistent). factors: (codes, levels,
+    prior_sd) for each factor, e.g. team: each play's level, how many levels there are, and
+    the sd of a normal prior around 0 (one number, one per feature, or shape (levels,
+    features)). A play's shift is the sum of its levels' shifts, plus `offset` ((plays,
+    N_LOOKS) log-weights) if given. All factors are fitted together, by Newton's method with
+    the curvature as if every tag were known, which never overshoots when some are not (as
+    in EM). Plays whose window has none of the looks they could have are left out. Returns
+    one array (levels, features) per factor."""
+    F = LOOK_FEATURES
+    K = F.shape[1]
+    counts = np.asarray(counts, dtype=float)
+    keep = ((counts > 0) & consistent).any(axis=1)
+    counts, consistent = counts[keep], consistent[keep]
+    offset = 0.0 if offset is None else np.asarray(offset, dtype=float)[keep]
+    codes = [np.asarray(c, dtype=np.int64)[keep] for c, _, _ in factors]
+    levels = [int(lv) for _, lv, _ in factors]
+    sizes = np.array(levels) * K
+    start = np.concatenate([[0], np.cumsum(sizes)])
+    prec = np.concatenate([(1.0 / np.broadcast_to(np.asarray(sd, dtype=float), (lv, K)) ** 2).ravel()
+                           for (_, lv, sd) in factors])
+    logm = np.where(counts > 0, np.log(np.maximum(counts, 1e-300)), -np.inf) + offset
+    FF = (F[:, :, None] * F[:, None, :]).reshape(len(F), K * K)
+
+    def spread(p, e):
+        return (p @ FF).reshape(-1, K, K) - e[:, :, None] * e[:, None, :]
+
+    def softmax(x):
+        x = np.exp(x - x.max(axis=1, keepdims=True))
+        return x / x.sum(axis=1, keepdims=True)
+
+    b = np.zeros(start[-1])
+    for _ in range(iters):
+        shift = sum(b[start[f]:start[f + 1]].reshape(levels[f], K)[codes[f]] for f in range(len(factors)))
+        eta = logm + shift @ F.T
+        p_all = softmax(eta)
+        p_ok = softmax(np.where(consistent, eta, -np.inf))
+        e_all, e_ok = p_all @ F, p_ok @ F
+        resid = e_ok - e_all
+        info = spread(p_all, e_all)
+        grad = np.zeros(start[-1])
+        hess = np.zeros((start[-1], start[-1]))
+        for f in range(len(factors)):
+            lv, s = levels[f], start[f]
+            grad[s:s + lv * K] = np.column_stack([np.bincount(codes[f], resid[:, j], lv) for j in range(K)]).ravel()
+            for g in range(f, len(factors)):
+                lg, t = levels[g], start[g]
+                pair = codes[f] * lg + codes[g]
+                block = np.zeros((lv, lg, K, K))
+                for j in range(K):
+                    for m in range(j, K):
+                        tally = np.bincount(pair, info[:, j, m], lv * lg).reshape(lv, lg)
+                        block[:, :, j, m] = block[:, :, m, j] = tally
+                full = block.transpose(0, 2, 1, 3).reshape(lv * K, lg * K)
+                hess[s:s + lv * K, t:t + lg * K] = full
+                if g != f:
+                    hess[t:t + lg * K, s:s + lv * K] = full.T
+        grad -= b * prec
+        hess[np.diag_indices_from(hess)] += prec
+        step = np.clip(np.linalg.solve(hess, grad), -1.0, 1.0)
+        b = b + step
+        if np.abs(step).max() < 1e-5:
+            break
+    return [b[start[f]:start[f + 1]].reshape(levels[f], K) for f in range(len(factors))]
+
+
+def impute_looks(kind, down, togo, yl, shotgun, no_huddle, play_action, personnel,
+                 rng) -> tuple[np.ndarray, np.ndarray]:
+    """Fill in the tags a season's data lacks (play-action before 2022, personnel for a season
+    whose participation is not out yet) with draws from plays alike in kind, down, distance,
+    field zone, formation and tempo, and the other tag, that have them. Returns play-action
+    (0/1; 0 for runs) and personnel (index in PERSONNEL). A tag no play has is 0 throughout."""
+    kind = np.asarray(kind, dtype=np.int64)
+    pa = np.where(kind == 1, 0.0, np.asarray(play_action, dtype=float))
+    pers = np.asarray(personnel, dtype=float)
+    zone = np.searchsorted([20, 50], np.asarray(yl), side="left")
+    dist = np.searchsorted([2, 6, 10], np.asarray(togo), side="left")
+    cell = ((((kind * 3 + DOWN_GROUP[np.asarray(down).astype(int)]) * 4 + dist) * 3 + zone) * 2
+            + np.asarray(shotgun, dtype=np.int64)) * 2 + np.asarray(no_huddle, dtype=np.int64)
+    coarse = (kind * 2 + np.asarray(shotgun, dtype=np.int64)) * 2 + np.asarray(no_huddle, dtype=np.int64)
+
+    def fill(value, n_values, given):
+        """Draw the missing `value`s from known ones in the same cell and `given` tag."""
+        missing, known = np.isnan(value), ~np.isnan(value)
+        if not missing.any() or not known.any():
+            return np.where(missing, 0.0, value)
+        out = value.copy()
+        for c in (cell * 8 + given, cell, coarse * 8 + given, coarse):
+            size = int(c.max()) + 1
+            tally = np.zeros((size, n_values))
+            np.add.at(tally, (c[known], value[known].astype(np.int64)), 1.0)
+            enough = tally.sum(axis=1) >= 30
+            todo = np.isnan(out) & enough[c]
+            if todo.any():
+                share = np.cumsum(tally[c[todo]], axis=1)
+                out[todo] = (share < rng.random(int(todo.sum()))[:, None] * share[:, -1:]).sum(axis=1)
+        return np.where(np.isnan(out), 0.0, out)
+
+    pers = fill(pers, len(PERSONNEL), np.where(np.isnan(pa), 2, pa).astype(np.int64))
+    pa = fill(pa, 2, pers.astype(np.int64))
+    return pa.astype(np.int64), pers.astype(np.int64)
 
 
 # ---------------------------------------------------------------- clock
@@ -480,6 +705,12 @@ class GameModel:
     game_sd: float = 0.0
     # Spread of each offence's pass habit from game to game (its game plan). See PLAN_SD.
     plan_sd: float = 0.0
+    # The league's shifts to the mix of looks in a draw's window, by kind of play (0
+    # dropbacks, 1 runs) and LOOK_SITUATIONS, one per feature of LOOK_FEATURES; and whether
+    # the plays had play-action and personnel tags at all (a tag none had is left out of the
+    # log).
+    look_beta: np.ndarray = field(default_factory=lambda: np.zeros((2, len(LOOK_SITUATIONS), LOOK_FEATURES.shape[1])))
+    looks_known: tuple = (False, False)
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -542,6 +773,72 @@ def offence_choice(snaps: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return x, y
 
 
+# How much real teams' look habits differ, lasting from one half of a season to the other
+# (2021-26, against the rest of the league each season), in log-odds over the mix of looks
+# in each draw's window and the league's shifts by situation (look_beta): for dropbacks and
+# for runs, one per feature of LOOK_FEATURES (runs have no play-action).
+LOOK_SD = np.array([[0.82, 0.36, 0.80, 1.72, 1.44, 1.25],
+                    [0.80, 0.001, 0.62, 1.78, 1.58, 1.56]])
+# A team's looks also move from game to game beyond chance: around its habit within a
+# half-season, each game's count of a look has 1.6 to 3.2 times the variance chance alone
+# would give it (2022-25, by look and kind of play). Team habits are fitted counting each
+# play as 1 / LOOK_DISPERSION of an independent one, so that half a season counts for as
+# much as it predicts of the other half.
+LOOK_DISPERSION = 2.5
+
+
+def look_prior(codes, levels: int, play_action, personnel, kind: int) -> np.ndarray:
+    """Prior sds (levels, features) for each team's look habits on one kind of play
+    (LOOK_SD): a habit whose tag none of the team's plays have stays at the league's (else
+    it would stand in for the others, which the windows' mix ties to it)."""
+    sd = np.tile(LOOK_SD[kind], (levels, 1))
+    has_pa = np.bincount(codes, np.isfinite(play_action), levels) > 0
+    has_pers = np.bincount(codes, np.isfinite(personnel), levels) > 0
+    sd[~has_pa, 1] = 1e-3
+    sd[~has_pers, 2:] = 1e-3
+    return sd
+
+
+def look_tags(log: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Play-action (0/1) and personnel (index in PERSONNEL) of each row; NaN where unknown."""
+    pa = log["play_action"].to_numpy(float) if "play_action" in log else np.full(len(log), np.nan)
+    if "personnel" in log:
+        pers = log["personnel"].map({name: float(i) for i, name in enumerate(PERSONNEL)}).to_numpy(float)
+    else:
+        pers = np.full(len(log), np.nan)
+    return pa, pers
+
+
+def look_mix(model, snaps: pd.DataFrame) -> np.ndarray:
+    """For each dropback or run of an event log, how many of the real plays it would draw
+    from have each look: shape (snaps, N_LOOKS)."""
+    kind = (snaps["event"] == "run").to_numpy(int)
+    diff = (snaps["off_score"] - snaps["def_score"]).to_numpy()
+    late = late_situation(snaps["qtr"], snaps["half_sec"], snaps["game_sec"], diff)
+    bucket = late * N_BUCKETS + bucket_index(kind, snaps["down"].to_numpy(int), snaps["togo"].to_numpy(),
+                                             snaps["yl"].to_numpy())
+    return model.plays.look_counts(bucket, snaps["yl"].to_numpy(), snaps["togo"].to_numpy())
+
+
+def look_shift(model, snaps: pd.DataFrame) -> np.ndarray:
+    """The league's shift to each look's log-odds (shape (snaps, N_LOOKS)) for each dropback
+    or run of an event log, by its kind and LOOK_SITUATIONS."""
+    kind = (snaps["event"] == "run").to_numpy(int)
+    situation = look_situation(snaps["no_huddle"].fillna(0), snaps["qtr"], snaps["half_sec"], snaps["game_sec"],
+                               (snaps["off_score"] - snaps["def_score"]).to_numpy())
+    return model.look_beta[kind, situation] @ LOOK_FEATURES.T
+
+
+def look_chances(model, snaps: pd.DataFrame) -> np.ndarray:
+    """The league's chance of each look (shape (snaps, N_LOOKS)) on each dropback or run of
+    an event log: the mix among the real plays it would draw from, shifted as the league
+    shifts in its situation."""
+    counts = look_mix(model, snaps).astype(float)
+    eta = np.where(counts > 0, np.log(np.maximum(counts, 1e-300)) + look_shift(model, snaps), -np.inf)
+    w = np.exp(eta - eta.max(axis=1, keepdims=True))
+    return w / w.sum(axis=1, keepdims=True)
+
+
 def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=None, recent_seasons=None,
         seed: int = 0, log_fn=lambda m: None) -> GameModel:
     """Fit everything from an event log of real games (realdata.load_events).
@@ -595,6 +892,15 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "next_first": ((live["next_down"] == 1) & continues).to_numpy(np.int8),
         "yl0": live["yl"].to_numpy(np.int16),
     }
+    # Each play's look, with the tags its season lacks drawn from plays alike that have them.
+    pa_real, pers_real = look_tags(live)
+    looks_known = (bool(np.isfinite(pa_real[kind == 0]).any()), bool(np.isfinite(pers_real).any()))
+    shotgun, hurried = live["shotgun"].fillna(0).to_numpy(int), live["no_huddle"].fillna(0).to_numpy(int)
+    pa, pers = impute_looks(kind, live["down"].to_numpy(int), live["togo"].to_numpy(), live["yl"].to_numpy(), shotgun,
+                            hurried, pa_real, pers_real, np.random.default_rng(seed + 7))
+    look = look_class(shotgun, pa, pers)
+    columns["play_action"] = np.where(kind == 0, pa, np.nan) if looks_known[0] else np.full(len(live), np.nan)
+    columns["personnel"] = pers.astype(float) if looks_known[1] else np.full(len(live), np.nan)
     # How far plays would have gone, for touchdowns run farther from the goal line than they
     # were (0: dropbacks, 1: runs; turnovers left out).
     kept = ((live["interception"] == 0) & (live["fumble_lost"] == 0)).to_numpy()
@@ -604,10 +910,35 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     # is drawn from those of its bucket run nearest the same yard line, with the same yards
     # to go when the bucket has enough (Pool.draw_near).
     plays = build_pool(bucket, N_PLAY_BUCKETS, columns, min_size=np.where(np.arange(N_PLAY_BUCKETS) < N_BUCKETS, 30, 60),
-                       nearest=play_bucket_distance, near=live["yl"].to_numpy(), exact=live["togo"].to_numpy())
+                       nearest=play_bucket_distance, near=live["yl"].to_numpy(), exact=live["togo"].to_numpy(),
+                       look=look)
     own = int((np.bincount(bucket, minlength=N_PLAY_BUCKETS)[N_BUCKETS:] >= 60).sum())
     log_fn(f"play results from {len(live)} real plays, {int((late > 0).sum())} of them late in a half "
            f"({own} of {N_PLAY_BUCKETS - N_BUCKETS} late buckets with enough plays of their own)")
+    # How looks turn on the moment, within each offence's season (LOOK_SITUATIONS).
+    counts = plays.look_counts(bucket, live["yl"].to_numpy(), live["togo"].to_numpy())
+    consistent = look_consistent(shotgun, pa_real, pers_real)
+    if "offence" in live:
+        offence = live["offence"].astype(str)
+    else:
+        offence = live["game"].astype(str) + live["home_off"].astype(str)
+    team = (live["season"].astype(str) + "|" + offence).to_numpy()
+    situation = look_situation(hurried, live["qtr"], live["half_sec"], live["game_sec"], live["diff"])
+    look_beta = np.zeros((2, len(LOOK_SITUATIONS), LOOK_FEATURES.shape[1]))
+    for k in (0, 1):
+        m = kind == k
+        codes, names = pd.factorize(team[m])
+        prior = look_prior(codes, len(names), pa_real[m], pers_real[m], k)
+        _, beta = fit_look_shifts(counts[m], consistent[m], [(codes, len(names), prior),
+                                                             (situation[m], len(LOOK_SITUATIONS), 3.0)])
+        # Set the level so that an offence without habits of its own plays the league's mix of
+        # looks, rather than that of the median offence (few teams bring two backs often, so
+        # the median offence does so less often than the league).
+        level, = fit_look_shifts(counts[m], consistent[m], [(np.zeros(int(m.sum()), np.int64), 1, 3.0)],
+                                 offset=beta[situation[m]] @ LOOK_FEATURES.T)
+        look_beta[k] = beta + level
+    log_fn(f"looks: play-action known for {int(np.isfinite(pa_real[kind == 0]).sum())} of {int((kind == 0).sum())} "
+           f"dropbacks, personnel for {int(np.isfinite(pers_real).sum())} of {len(live)} plays")
 
     hail_rows = e[(e["event"].isin(["pass", "sack", "scramble"])) & (e["half_sec"] <= 8) & (e["yl"] >= 40)
                   & e["qtr"].isin([2, 4, 5])]
@@ -621,6 +952,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "pen_yards": hail_rows["pen_yards"].to_numpy(np.int16), "air_yards": hail_rows["air_yards"].fillna(0).to_numpy(np.int16),
         "no_huddle": hail_rows["no_huddle"].to_numpy(np.int8), "shotgun": hail_rows["shotgun"].to_numpy(np.int8),
         "next_first": np.zeros(len(hail_rows), np.int8), "yl0": hail_rows["yl"].to_numpy(np.int16),
+        "play_action": look_tags(hail_rows)[0], "personnel": look_tags(hail_rows)[1],
     }, min_size=10)
 
     # Flags that wipe out the snap: yards (+ helps the offence), automatic first down, and
@@ -805,4 +1137,4 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
                      quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
-                     punt_seconds=punt_seconds, summary=summary)
+                     punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known)

@@ -136,8 +136,35 @@ def offence(e: pd.DataFrame) -> pd.Series:
     return pd.Series(out)
 
 
+def looks(e: pd.DataFrame) -> pd.Series:
+    """Shares of shotgun and play-action dropbacks, and of 11 personnel, by situation;
+    counted where the data has the tag (play-action from 2022, personnel to the last season
+    published)."""
+    p = e[e["event"].isin(RUSH_OR_PASS) & (e["qtr"] <= 4)]
+    dropback = p["event"].isin(DROPBACKS)
+    pa = p["play_action"] if "play_action" in p else pd.Series(np.nan, index=p.index)
+    pers = p["personnel"] if "personnel" in p else pd.Series(np.nan, index=p.index)
+    late = M.late_situation(p["qtr"], p["half_sec"], p["game_sec"], p["diff"]) > 0
+    when = {"all": np.ones(len(p), bool), "no huddle": (p["no_huddle"] == 1).to_numpy(),
+            "behind 9+, not late": ((p["diff"] <= -9) & ~late).to_numpy(),
+            "ahead 9+, not late": ((p["diff"] >= 9) & ~late).to_numpy(),
+            "first quarter, within 8": ((p["qtr"] == 1) & (p["diff"].abs() <= 8)).to_numpy(),
+            "late windows": late}
+    out = {}
+    for label, m in when.items():
+        db = m & dropback.to_numpy()
+        out[f"shotgun share of dropbacks: {label}"] = p.loc[db, "shotgun"].mean() if db.any() else np.nan
+        out[f"shotgun share of runs: {label}"] = p.loc[m & ~dropback.to_numpy(), "shotgun"].mean()
+        known = db & pa.notna().to_numpy()
+        out[f"play-action share of dropbacks: {label}"] = pa[known].mean() if known.any() else np.nan
+        known = m & pers.notna().to_numpy()
+        out[f"11 personnel share: {label}"] = (pers[known] == "11").mean() if known.any() else np.nan
+        out[f"21 personnel share: {label}"] = (pers[known] == "21").mean() if known.any() else np.nan
+    return pd.Series(out)
+
+
 SECTIONS = (("plays and the clock", plays_and_clock), ("timeouts", timeouts),
-            ("late in halves", late_game), ("offence and final scores", offence))
+            ("late in halves", late_game), ("offence and final scores", offence), ("looks", looks))
 
 
 def report(real: pd.DataFrame, sim: pd.DataFrame) -> dict[str, pd.DataFrame]:
