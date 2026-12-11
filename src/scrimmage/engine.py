@@ -99,7 +99,7 @@ class _Recorder:
         return frame
 
 
-def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = 0.5,
+def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = M.RUN_QUALITY,
              pass_lean=0.0, lean_red_zone=0.0, lean_third=0.0, lean_half_end=0.0, lean_game_end=0.0, pace=0.0,
              hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, go=0.0, go_late=0.0, two_point=0.0, run_edge=0.0,
              run_stop=0.0, looks: dict | None = None, endings: dict | None = None, season_type: str = "REG",
@@ -107,7 +107,9 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     """Simulate one matchup n times.
 
     quality: each offence's edge, -1 to 1 (a second real play of the same look and ending is
-      drawn and the better, or worse, one kept with this probability). One value per team, or shape (2, n). Each game
+      drawn and the better, or worse, one kept with this probability; one that ended
+      differently, complete rather than incomplete or kept rather than turned over, only
+      part of the time: model.swap_complete, model.swap_turnover). One value per team, or shape (2, n). Each game
       adds its own draws around it: model.team_sd for each offence, model.game_sd for both.
       Each offence's pass habit moves by its own draw too (model.plan_sd), outside the late
       windows.
@@ -193,6 +195,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     ended = model.plays.ending_key is not None
     post = season_type == "POST"
     col = model.plays.columns
+    ends = M.play_end(col)
+    partial_swap = model.swap_complete < 1 or model.swap_turnover < 1
     codes = {"plays": np.array([CODE[e] for e in col["event"]]),
              "hail": np.array([CODE[e] for e in model.hail.columns["event"]])}
     RUN, PASS, SACK, SCRAMBLE = CODE["run"], CODE["pass"], CODE["sack"], CODE["scramble"]
@@ -680,6 +684,12 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         if compare:
             value = lambda r: M.play_value(col["gain"][r], col["td"][r], (col["interception"][r] + col["fumble_lost"][r]) > 0)
             swap = (rng.random(len(k)) < np.abs(q)) & (np.sign(q) * (value(other) - value(row)) > 0)
+            if partial_swap:
+                # A second play that ends differently from the first (complete rather than
+                # incomplete, kept rather than turned over) replaces it only part of the time.
+                a, b = ends[row], ends[other]
+                share = np.where((a == M.TURNOVER) | (b == M.TURNOVER), model.swap_turnover, model.swap_complete)
+                swap &= (a == b) | (rng.random(len(k)) < share)
             row = np.where(swap, other, row)
 
         hail_rows = model.hail.draw(np.zeros(int(hail.sum()), int), rng.random(int(hail.sum())))

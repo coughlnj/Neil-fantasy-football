@@ -312,6 +312,40 @@ def test_long_gains(fitted):
     assert 0.12 < S[0, 40] / S[0, 20] < 0.3
 
 
+def test_how_plays_end():
+    cols = {"event": np.array(["pass", "pass", "pass", "run", "sack", "run", "scramble", "pass"]),
+            "complete": np.array([1, 0, 0, 0, 0, 0, 0, 1]), "interception": np.array([0, 0, 1, 0, 0, 0, 0, 0]),
+            "fumble_lost": np.array([0, 0, 0, 0, 1, 1, 0, 1])}
+    assert M.play_end(cols).tolist() == [M.KEPT, M.INCOMPLETE, M.TURNOVER, M.KEPT, M.TURNOVER, M.TURNOVER, M.KEPT,
+                                         M.TURNOVER]
+
+
+@needs_data
+def test_quality_changes_how_a_play_ends_only_part_of_the_time(fitted):
+    """A strong offence keeps the better of two plays. One that ended differently (a completion
+    for an incomplete pass, the ball kept for a turnover) replaces the first only the model's
+    share of the time: with shares of 0, strength shows only in how far plays go."""
+    import dataclasses
+    _, model = fitted
+    assert (model.swap_complete, model.swap_turnover) == (M.SWAP_COMPLETE, M.SWAP_TURNOVER)
+    calm = dataclasses.replace(model, team_sd=0.0, game_sd=0.0)
+
+    def offence(share, q, seed):
+        m = dataclasses.replace(calm, swap_complete=share, swap_turnover=share)
+        _, log = simulate(m, 800, np.random.default_rng(seed), quality=(q, 0.0), log_games=800)
+        e = log[(log["home_off"] == 1) & log["event"].isin(["pass", "sack", "scramble", "run"])]
+        passes = e[e["event"] == "pass"]
+        lost = ((e["interception"] == 1) | (e["fumble_lost"] == 1)).mean()
+        return passes["complete"].mean(), lost, passes.loc[passes["complete"] == 1, "yards"].mean()
+
+    plain, always, never = offence(1.0, 0.0, 12), offence(1.0, 0.8, 13), offence(0.0, 0.8, 14)
+    # Always: the strong offence completes more of its passes and loses the ball less often.
+    assert always[0] > plain[0] + 0.04 and always[1] < 0.7 * plain[1]
+    # Never: it completes and loses the ball about as often as anyone, but its catches go farther.
+    assert abs(never[0] - plain[0]) < 0.015 and abs(never[1] - plain[1]) < 0.006
+    assert never[2] > plain[2] + 0.8
+
+
 def test_quality_map_solves_both_sides_together():
     from scrimmage import teams as T
     qmap = object.__new__(T.QualityMap)
@@ -343,9 +377,9 @@ def test_what_the_line_does_not_know(fitted):
     assert (model.team_sd, model.game_sd) == (M.TEAM_SD, M.GAME_SD)
     points = lambda team_sd, game_sd: simulate(dataclasses.replace(model, team_sd=team_sd, game_sd=game_sd), 1500,
                                                np.random.default_rng(4), quality=(0.0, 0.0))[0]["points"]
-    # Draws of 0.4: since phase 2 step 5 a unit of quality is worth about a quarter fewer
-    # points, and 0.4 now moves scoring about as much as 0.3 did before.
-    none, shared, own = points(0.0, 0.0), points(0.0, 0.4), points(0.4, 0.0)
+    # Draws of 0.7: since phase 2 step 7 a unit of quality is worth about 8.5 points (20.2 when
+    # this was written), and 0.7 moves scoring about as much as 0.3 did then.
+    none, shared, own = points(0.0, 0.0), points(0.0, 0.7), points(0.7, 0.0)
     corr = lambda p: np.corrcoef(p[0], p[1])[0, 1]
     # Conditions both teams share move their points together; a team's own form spreads its own.
     assert corr(shared) > corr(none) + 0.1
@@ -622,11 +656,16 @@ def test_team_runs_are_read_back_from_simulated_games(fitted):
     from scrimmage import teams as T
     _, model = fitted
     qmap = object.__new__(T.QualityMap)
-    qmap.names, qmap.run_quality = (), 0.5
+    qmap.names, qmap.run_quality = (), M.RUN_QUALITY
     qmap.coef = np.array([23.0, 15.8, -3.2, 0.0, 0.0, 0.0])
     qmap.base, qmap.a, qmap.b = 23.0, 15.8, -3.2
     rng = np.random.default_rng(11)
-    teams, n = np.array(["A", "B", "C", "D"]), 800
+    # 2,400 games: the strength of single runs is noisy (sd 1.7 a run), and models.run_strength
+    # reads a run's quality back at about 0.94 of what the engine played (a quality of +0.8 reads
+    # +0.77, -0.4 reads -0.36), so the edges come back a little short. With 800 games the two
+    # together missed the tolerance on 3 seeds of 21 (before phase 2 step 7 too); with 2,400,
+    # the closest of 16 seeds stayed 0.019 inside it.
+    teams, n = np.array(["A", "B", "C", "D"]), 2400
     home = rng.integers(0, 4, n)
     away = (home + rng.integers(1, 4, n)) % 4
     games = pd.DataFrame({"game": [f"g{i}" for i in range(n)], "home_team": teams[home], "away_team": teams[away],

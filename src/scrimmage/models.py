@@ -725,17 +725,34 @@ def two_point_chance(model, t: pd.DataFrame) -> np.ndarray:
 # What a betting line doesn't know, as spreads of the offences' quality drawn once per game:
 # each team's form on the day, and conditions both teams share. Sized in phase 1b step 7 so
 # that, replaying 2021-26 games with their lines, each team's points spread around its line,
-# and move with the other team's, as much as in real games: about 1.6 points a team each.
+# and move with the other team's, as much as in real games: then about 1.6 points a team each.
 # They are in units of quality, so they follow how many points a unit is worth. Phase 2 step 5
 # took that from 20.2 to 15.9 (quality no longer changes how a dropback ends) and scaled
-# them from 0.08 and 0.10 to keep their points.
-TEAM_SD, GAME_SD = 0.10, 0.13
+# them from 0.08 and 0.10 to keep their points; phase 2 step 7 took it to about 8.4
+# (SWAP_COMPLETE, RUN_QUALITY), and they were sized again: 0.155 and 0.23, about 1.3 points
+# for a team's form and 1.9 for shared conditions.
+TEAM_SD, GAME_SD = 0.155, 0.23
 # Each offence's game plan: its pass habit moves from game to game by a draw with this sd
 # (log-odds), outside the late windows. Real teams' pass rates over the pass-or-run model
 # move by 4.0 points a game beyond chance around their own habit (2021-26), about 0.2 in
 # log-odds; the betting line explains almost none of it, and the two teams in a game barely
 # move together (correlation 0.05). Sized in phase 2 step 2.
 PLAN_SD = 0.2
+# Keeping the better of two plays makes an offence better at everything a play can do. Real
+# strong offences are better mostly at how far their plays go: on 2021-26, per point of the
+# line, their completion rate rises 0.57 points and their giveaways fall by 0.042 per 100
+# plays, where always keeping the better of two moved the engine's about twice and two and a
+# half times as much. And completions keep the clock running, so the engine's strong offences
+# took the ball for longer than real ones do. So a second play that ends differently from
+# the first (play_end) replaces it only part of the time: when one of the two was turned
+# over, 0.15 of the time; else when one was an incomplete pass, 0.3. Sized in phase 2 step 7
+# so that completions and giveaways follow the line as in real games.
+SWAP_COMPLETE, SWAP_TURNOVER = 0.3, 0.15
+# How strongly an offence's quality applies to its designed runs, against its dropbacks.
+# Real runs' strength (run_strength) moves by 0.027 a point of the line (2021-26, every game).
+# Half of each offence's quality did about that when a unit was worth 15.9 points; with the
+# shares above a unit is worth about 8.4, and a quarter does (phase 2 step 7).
+RUN_QUALITY = 0.25
 
 
 @dataclass
@@ -787,6 +804,12 @@ class GameModel:
     # The league's shifts to the mix of endings among the plays of a dropback's look in its
     # window, by LOOK_SITUATIONS, one per feature of ENDING_FEATURES.
     ending_beta: np.ndarray = field(default_factory=lambda: np.zeros((len(LOOK_SITUATIONS), N_ENDINGS - 1)))
+    # Keeping the better of two plays (an offence's quality): a second play that ends
+    # differently from the first (play_end) replaces it only this share of the time: when
+    # one of the two was turned over (swap_turnover), else when one was an incomplete pass
+    # (swap_complete). 1: whenever it is better. See SWAP_COMPLETE.
+    swap_complete: float = 1.0
+    swap_turnover: float = 1.0
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -965,11 +988,26 @@ def ending_chances(model, snaps: pd.DataFrame) -> np.ndarray:
 # ---------------------------------------------------------------- strength
 # The engine plays an offence's strength by drawing a second real play of the same look (and
 # ending) for a snap and keeping the better one by play_value, with probability q (the
-# worse one, with -q). The better of two plays ranks two thirds of the way up the plays
+# worse one, with -q); one that ends differently replaces the first only part of the time
+# (SWAP_COMPLETE). The better of two plays ranks two thirds of the way up the plays
 # they were drawn from, against half for one, so a play played with strength q ranks q / 6
 # above the middle on average. A real run's rank among the plays the engine would draw for
 # its snap (`run_ranks`) thus measures the strength it was run with: 6 * (mean rank - 1/2)
-# over a team's runs is its quality on runs (teams.team_runs).
+# over a team's runs is its quality on runs (teams.team_runs). Read on the engine's own
+# games, it gives back about 0.94 of the quality their runs were played with.
+
+# How a play ends, for keeping the better of two: the ball kept (a completion, a run, a sack
+# or a scramble), an incomplete pass, or the ball lost (intercepted or fumbled away).
+KEPT, INCOMPLETE, TURNOVER = 0, 1, 2
+
+
+def play_end(columns) -> np.ndarray:
+    """How each play of a pool's columns ended: KEPT, INCOMPLETE or TURNOVER."""
+    lost = (np.asarray(columns["interception"]) + np.asarray(columns["fumble_lost"])) > 0
+    incomplete = (np.asarray(columns["event"]) == "pass") & (np.asarray(columns["complete"]) == 0)
+    return np.where(lost, TURNOVER, np.where(incomplete, INCOMPLETE, KEPT)).astype(np.int8)
+
+
 def play_value(gain, td, lost) -> np.ndarray:
     """How the engine ranks two real plays drawn for one snap: the yards to the next snap,
     25 more for a touchdown, 20 fewer for a turnover."""
@@ -1350,5 +1388,6 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
                      quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
+                     swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER,
                      punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known,
                      ending_beta=ending_beta)

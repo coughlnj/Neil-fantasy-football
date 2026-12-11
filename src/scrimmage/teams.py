@@ -452,7 +452,7 @@ class QualityMap:
     QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
                      "opponent's squared")
 
-    def __init__(self, model: M.GameModel, n: int = 40000, seed: int = 0, run_quality: float = 0.5):
+    def __init__(self, model: M.GameModel, n: int = 40000, seed: int = 0, run_quality: float = M.RUN_QUALITY):
         rng = np.random.default_rng(seed)
         self.names = tuple(self.STYLE_SD)
         self.run_quality = run_quality
@@ -522,7 +522,7 @@ def implied_points(games: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 
 
 def replay(model: M.GameModel, games: pd.DataFrame, style: pd.DataFrame | None = None, reps: int = 2, seed: int = 0,
-           qmap: QualityMap | None = None, run_quality: float = 0.5, log_games: bool = True):
+           qmap: QualityMap | None = None, run_quality: float = M.RUN_QUALITY, log_games: bool = True):
     """Simulate real games again, each `reps` times, with their betting lines and the
     teams' styles (one row per team, columns from STYLE; a team or habit left out is the
     league's). Returns (stats, log); log games are named '<game id>#<rep>'."""
