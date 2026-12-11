@@ -32,6 +32,9 @@ of the pair's games (`team_calls`).
 And its strength:
   quality       how much better (or worse) an offence's plays turn out, set so the simulated
                 scoring matches what the betting line expects
+  run_edge      how much better its runs turn out than the engine plays them from its line
+                (`team_runs`), in the units of quality
+  run_stop      the same for the runs against its defence, taken off the opponent's
 """
 from __future__ import annotations
 
@@ -44,7 +47,7 @@ from .log import RUNNING, late_window
 
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX", "OAK": "LV", "SD": "LAC", "STL": "LAR"}
 STYLE = M.PASS_SITUATIONS + ("pace", "hurry", "hurry_behind", "hurry_pace", "go", "go_late", "two_point") \
-    + tuple(M.LOOK_HABITS) + tuple(M.ENDING_HABITS)
+    + tuple(M.LOOK_HABITS) + tuple(M.ENDING_HABITS) + ("run_edge", "run_stop")
 ENGINE_NAMES = {"lean": "pass_lean"}            # the engine's keyword where it differs
 
 
@@ -351,19 +354,77 @@ def team_endings(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     return pd.DataFrame(habit[:, [M.ENDING_HABITS[k] for k in names]], index=teams, columns=names)
 
 
+# How much real teams' strength on runs differs beyond what the engine gives them from their
+# lines, lasting from one half of a season to the other (2021-26), in the units of quality
+# (models.run_strength): offences by RUN_EDGE_SD, defences by RUN_STOP_SD.
+RUN_EDGE_SD, RUN_STOP_SD = 0.075, 0.075
+
+
+def _two_way(resid: np.ndarray, off: np.ndarray, de: np.ndarray, prior_sd: tuple[float, float],
+             iters: int = 30) -> tuple[pd.Series, pd.Series]:
+    """Offence and defence effects a and b (resid ~ mean + a[off] - b[de]), each shrunk toward
+    0 by a normal prior (sds `prior_sd`) against the spread of resid, by backfitting."""
+    oc, on = pd.factorize(off)
+    dc, dn = pd.factorize(de)
+    noise = float(np.var(resid))
+    ko, kd = noise / prior_sd[0] ** 2, noise / prior_sd[1] ** 2
+    no, nd = np.bincount(oc, minlength=len(on)), np.bincount(dc, minlength=len(dn))
+    a, b, mean = np.zeros(len(on)), np.zeros(len(dn)), float(np.mean(resid))
+    for _ in range(iters):
+        a = np.bincount(oc, resid - mean + b[dc], len(on)) / (no + ko)
+        b = np.bincount(dc, a[oc] - resid + mean, len(dn)) / (nd + kd)
+        mean = float(np.mean(resid - a[oc] + b[dc]))
+    return pd.Series(a, index=on), pd.Series(b, index=dn)
+
+
+def team_runs(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame, qmap: "QualityMap",
+              style: pd.DataFrame | None = None, prior_sd: tuple[float, float] = (RUN_EDGE_SD, RUN_STOP_SD),
+              iters: int = 4) -> pd.DataFrame:
+    """Each team's run_edge and run_stop from real games (log in game order, with offence and
+    defence; games with their betting lines): how much better its runs turned out, and how
+    much worse the runs against its defence, than the engine plays them from each game's
+    line, the teams' `style` and these edges priced in by `qmap` (found together, `iters`
+    rounds), shrunk toward 0 by how much real teams differ (`prior_sd`), net of the league's
+    mean."""
+    strength = M.run_strength(model, log)
+    ok = np.isfinite(strength)
+    runs = pd.DataFrame({"game": log["game"].to_numpy()[ok], "offence": log["offence"].to_numpy()[ok],
+                         "defence": log["defence"].to_numpy()[ok], "strength": strength[ok]})
+    g = games.dropna(subset=["spread_line", "total_line"])
+    g = g[g["game"].isin(runs["game"].unique())].reset_index(drop=True)
+    runs = runs[runs["game"].isin(g["game"])]
+    ih, ia = implied_points(g)
+    home, away = (g[f"{side}_team"].replace(TEAM_ALIASES).reset_index(drop=True) for side in ("home", "away"))
+    col = pd.Series(np.arange(len(g)), index=g["game"]).loc[runs["game"]].to_numpy()
+    row = np.where(runs["offence"].to_numpy() == home.to_numpy()[col], 0, 1)
+    base = pd.DataFrame(index=pd.Index([], dtype=object)) if style is None else style
+    edges = pd.DataFrame({"run_edge": 0.0, "run_stop": 0.0}, index=pd.Index(sorted(set(home) | set(away))))
+    for _ in range(iters):
+        both = base.drop(columns=["run_edge", "run_stop"], errors="ignore").join(edges, how="outer").fillna(0.0)
+        q = qmap(ih, ia, _game_habits(both, home, away))
+        resid = runs["strength"].to_numpy() - qmap.run_quality * q[row, col]
+        edge, stop = _two_way(resid, runs["offence"].to_numpy(), runs["defence"].to_numpy(), prior_sd)
+        edges = pd.DataFrame({"run_edge": edge, "run_stop": stop}).fillna(0.0)
+    return edges
+
+
 def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | None = None,
-               coaches: pd.Series | None = None) -> pd.DataFrame:
+               coaches: pd.Series | None = None, games: pd.DataFrame | None = None,
+               qmap: "QualityMap | None" = None) -> pd.DataFrame:
     """Every team's style (one row per team, columns STYLE) from its real games: pass, tempo,
     look and ending habits from `log` (a look tag `log` lacks from `history`, see `team_looks`);
     fourth-down and two-point habits from its head coach's games with the team in `history`
     (default: `log`), for the coaches in `coaches` (see `team_calls`). Without coaches in the
-    log those are the league's."""
+    log those are the league's. Its run edge and run stop (`team_runs`) from `log` too, given
+    the games' betting lines (`games`) and the `qmap` that will play them; else the league's."""
     looks = team_looks(log, model, history, coaches)
     style = team_tempo(log, model).join(team_pass(log, model), how="outer").join(looks, how="outer") \
         .join(team_endings(log, model), how="outer")
     history = log if history is None else history
     if "coach" in history:
         style = style.join(team_calls(history, model, coaches), how="outer")
+    if games is not None and qmap is not None and "defence" in log:
+        style = style.join(team_runs(log, model, games, qmap, style.fillna(0.0)), how="outer")
     return style.reindex(columns=list(STYLE)).fillna(0.0)
 
 
@@ -386,13 +447,15 @@ class QualityMap:
                 "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8, "go": 0.7, "go_late": 0.45,
                 "two_point": 0.45,
                 **{name: 1.2 * float(M.LOOK_SD[k, j]) for name, (k, j) in M.LOOK_HABITS.items()},
-                **{name: 1.2 * float(M.ENDING_SD[j]) for name, j in M.ENDING_HABITS.items()}}
+                **{name: 1.2 * float(M.ENDING_SD[j]) for name, j in M.ENDING_HABITS.items()},
+                "run_edge": 1.5 * RUN_EDGE_SD, "run_stop": 1.5 * RUN_STOP_SD}
     QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
                      "opponent's squared")
 
     def __init__(self, model: M.GameModel, n: int = 40000, seed: int = 0, run_quality: float = 0.5):
         rng = np.random.default_rng(seed)
         self.names = tuple(self.STYLE_SD)
+        self.run_quality = run_quality
         q = rng.uniform(-0.8, 0.8, (2, n))
         style = {k: sd * rng.standard_normal((2, n)) for k, sd in self.STYLE_SD.items()}
         stats, _ = simulate(model, n, rng, quality=q, run_quality=run_quality, **engine_style(style))
@@ -443,6 +506,15 @@ def _terms(q, style: dict, names, side) -> np.ndarray:
     return np.column_stack(cols)
 
 
+def _game_habits(style: pd.DataFrame | None, home: pd.Series, away: pd.Series) -> dict:
+    """Each habit of STYLE in `style` for the home (row 0) and away (row 1) team of each game,
+    shape (2, games); a team left out plays the league's."""
+    if style is None:
+        return {}
+    return {k: np.vstack([home.map(style[k]).fillna(0.0).to_numpy(), away.map(style[k]).fillna(0.0).to_numpy()])
+            for k in STYLE if k in style}
+
+
 def implied_points(games: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     """Home and away points the spread and total imply (spread_line: home favoured by)."""
     total, spread = games["total_line"].to_numpy(float), games["spread_line"].to_numpy(float)
@@ -459,9 +531,7 @@ def replay(model: M.GameModel, games: pd.DataFrame, style: pd.DataFrame | None =
     ih, ia = implied_points(games)
     home = pd.Series(games["home_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
     away = pd.Series(games["away_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
-    habits = {} if style is None else {
-        k: np.vstack([home.map(style[k]).fillna(0.0).to_numpy(), away.map(style[k]).fillna(0.0).to_numpy()])
-        for k in STYLE if k in style}
+    habits = _game_habits(style, home, away)
     quality = qmap(np.repeat(ih, reps), np.repeat(ia, reps), habits)
     n = len(home)
     stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, run_quality=run_quality,

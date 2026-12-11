@@ -962,6 +962,86 @@ def ending_chances(model, snaps: pd.DataFrame) -> np.ndarray:
         return w / w.sum(axis=1, keepdims=True)
 
 
+# ---------------------------------------------------------------- strength
+# The engine plays an offence's strength by drawing a second real play of the same look (and
+# ending) for a snap and keeping the better one by play_value, with probability q (the
+# worse one, with -q). The better of two plays ranks two thirds of the way up the plays
+# they were drawn from, against half for one, so a play played with strength q ranks q / 6
+# above the middle on average. A real run's rank among the plays the engine would draw for
+# its snap (`run_ranks`) thus measures the strength it was run with: 6 * (mean rank - 1/2)
+# over a team's runs is its quality on runs (teams.team_runs).
+def play_value(gain, td, lost) -> np.ndarray:
+    """How the engine ranks two real plays drawn for one snap: the yards to the next snap,
+    25 more for a touchdown, 20 fewer for a turnover."""
+    return np.asarray(gain, float) + 25.0 * np.asarray(td, float) - 20.0 * np.asarray(lost, float)
+
+
+def drive_goes_on(e: pd.DataFrame) -> pd.Series:
+    """Whether the same offence snaps again after each row, in the same half (e has
+    next_event, next_home_off and next_qtr)."""
+    turnover = (e["interception"] == 1) | (e["fumble_lost"] == 1)
+    return ((e["next_home_off"] == e["home_off"]) & e["next_event"].isin(SCRIMMAGE + ["punt", "field_goal", "penalty"])
+            & (e["next_qtr"].isin([1, 2]) == e["qtr"].isin([1, 2])) & (e["touchdown"] == 0) & ~turnover)
+
+
+def pool_gain(e: pd.DataFrame) -> np.ndarray:
+    """Each row's gain as the play pool keeps it: to the next snap while the drive goes on
+    (penalties after the play included), else the play's own yards (e has next_yl and what
+    drive_goes_on needs)."""
+    gain = np.where(drive_goes_on(e), e["yl"] - e["next_yl"], e["yards"])
+    return np.where(np.isfinite(gain), gain, e["yards"])
+
+
+def snap_values(log: pd.DataFrame) -> np.ndarray:
+    """play_value of each row of an event log in game order, its gain counted as the play
+    pool counts it."""
+    e = log.assign(next_event=_next(log, "event"), next_home_off=_next(log, "home_off"), next_yl=_next(log, "yl"),
+                   next_qtr=_next(log, "qtr"))
+    lost = (e["interception"] == 1) | (e["fumble_lost"] == 1)
+    return play_value(pool_gain(e), e["touchdown"], lost)
+
+
+def run_ranks(model, runs: pd.DataFrame, value) -> np.ndarray:
+    """Each run's rank by `value` (0 to 1, ties counted half) among the real runs the engine
+    would draw for its snap, of the looks that agree with what is known of its own
+    (look_consistent). NaN where there are none."""
+    pool = model.plays
+    c = pool.columns
+    n = len(c["look"])
+    # The pool's values in the order of look_key, the rows of each look in each window order.
+    pool_value = np.rint(play_value(c["gain"], c["td"], (c["interception"] + c["fumble_lost"]) > 0)).astype(np.int64)
+    kv = pool_value[pool._rows((pool.look_key // n) // N_LOOKS, pool.look_key % n)]
+    diff = (runs["off_score"] - runs["def_score"]).to_numpy()
+    yl, togo = runs["yl"].to_numpy(), runs["togo"].to_numpy()
+    bucket = (late_situation(runs["qtr"], runs["half_sec"], runs["game_sec"], diff) * N_BUCKETS
+              + bucket_index(np.ones(len(runs), np.int64), runs["down"].to_numpy(int), togo, yl))
+    pa, pers = look_tags(runs)
+    ok = look_consistent(runs["shotgun"].fillna(0), pa, pers)
+    lo, hi = pool._look_bounds(*pool.draw_window(bucket, yl, togo))
+    total = ((hi - lo) * ok).sum(axis=1).astype(float)
+    v = np.rint(np.asarray(value, float)).astype(np.int64)
+    out = np.full(len(runs), np.nan)
+    for level in np.unique(v):
+        i = np.flatnonzero(v == level)
+        less = np.concatenate([[0], np.cumsum(kv < level)])
+        same = np.concatenate([[0], np.cumsum(kv == level)])
+        below = ((less[hi[i]] - less[lo[i]]) * ok[i]).sum(axis=1)
+        tie = ((same[hi[i]] - same[lo[i]]) * ok[i]).sum(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[i] = (below + 0.5 * tie) / total[i]
+    return out
+
+
+def run_strength(model, log: pd.DataFrame) -> np.ndarray:
+    """For each designed run of an event log in game order, 6 * (rank - 1/2) by run_ranks:
+    the quality it was run with, on average. NaN for the other rows."""
+    value = snap_values(log)
+    keep = ((log["event"] == "run") & log["down"].between(1, 4) & log["yl"].between(1, 99)).to_numpy()
+    out = np.full(len(log), np.nan)
+    out[keep] = 6.0 * (run_ranks(model, log[keep], value[keep]) - 0.5)
+    return out
+
+
 def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=None, recent_seasons=None,
         seed: int = 0, log_fn=lambda m: None) -> GameModel:
     """Fit everything from an event log of real games (realdata.load_events).
@@ -995,10 +1075,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     # the play included); a play that ended the drive keeps its own yardage.
     live = e[rp & e["season"].isin(outcome_seasons)].copy()
     turnover = (live["interception"] == 1) | (live["fumble_lost"] == 1)
-    continues = (live["next_home_off"] == live["home_off"]) & live["next_event"].isin(SCRIMMAGE + ["punt", "field_goal", "penalty"]) \
-        & (live["next_qtr"].isin([1, 2]) == live["qtr"].isin([1, 2])) & (live["touchdown"] == 0) & ~turnover
-    gain = np.where(continues, live["yl"] - live["next_yl"], live["yards"])
-    gain = np.where(np.isfinite(gain), gain, live["yards"]).astype(np.int16)
+    continues = drive_goes_on(live)
+    gain = pool_gain(live).astype(np.int16)
     flipped = (live["next_home_off"] != live["home_off"]) & live["next_event"].isin(SCRIMMAGE + ["punt", "field_goal", "penalty"])
     after = np.where(turnover & flipped & live["next_yl"].notna(), live["next_yl"], np.nan)
     kind = (live["event"] == "run").to_numpy(int)

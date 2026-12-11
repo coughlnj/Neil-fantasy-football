@@ -40,7 +40,7 @@ def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, rece
     logs = []
     for season in test_seasons:
         part = named[named["season"] == season]
-        style = T.team_style(part, model, history=history)
+        style = T.team_style(part, model, history=history, games=games, qmap=qmap)
         _, sim = T.replay(model, games[games["season"] == season], style, reps=reps, seed=seed + season, qmap=qmap)
         logs.append(sim)
     sim = pd.concat(logs, ignore_index=True)

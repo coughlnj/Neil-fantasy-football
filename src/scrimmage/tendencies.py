@@ -23,7 +23,11 @@ Looks (shotgun, play-action, personnel) are shares over the league's mix of look
 same situation (models.look_chances), counted where the data has the tag: play-action from
 2022, personnel to the last season nflverse has published. How dropbacks end (sacks,
 scrambles, throws at or behind the line, deep throws) is over the league's mix among plays of
-the same look in the same situation (models.ending_chances).
+the same look in the same situation (models.ending_chances). Run strength is the quality a
+team's runs were run with, measured by each run's rank among the real runs the engine would
+draw for it (models.run_strength), by the offence and by the defence it ran against. Third
+downs converted are over the league's rate in the same log at the same yards to go; plays per
+drive count the drives that start before the last two minutes of each half.
 
     python -m scrimmage teams          # replay 2021-26 this way and print the tables
 """
@@ -68,13 +72,16 @@ HABITS = ["pass rate over expected", "  early downs, within 8 points", "  third 
           "shotgun over expected: dropbacks", "  runs", "play-action over expected (dropbacks)",
           "11 personnel over expected", "12 personnel over expected", "21 personnel over expected",
           "13 personnel over expected", "sacks over expected (dropbacks)", "scrambles over expected",
-          "throws at or behind the line over expected", "deep throws over expected"]
+          "throws at or behind the line over expected", "deep throws over expected",
+          "run strength (quality on runs)", "  runs against the defence", "third downs converted over expected",
+          "plays per drive"]
 
 
 def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
-    """One row per play and habit it counts toward: habit, season, half (week % 2), offence,
-    rep (which replay of the game, from a simulated game's name; 0 for real games) and the
-    play's value. The log needs season, week and offence (`name_teams`)."""
+    """One row per play (or drive) and habit it counts toward: habit, season, half (week % 2),
+    offence (for a run against a defence, the defence), rep (which replay of the game, from a
+    simulated game's name; 0 for real games) and the value. The log needs season, week,
+    offence and defence (`name_teams`)."""
     e = log.sort_values(["game", "seq"], kind="stable").reset_index(drop=True)
     diff = (e["off_score"] - e["def_score"]).to_numpy()
     close = np.abs(diff) <= 8
@@ -85,10 +92,11 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     name_rep = e["game"].astype(str).str.split("#")
     rep = name_rep.str[1].fillna(0).astype(int).to_numpy() if name_rep.str.len().max() > 1 else np.zeros(len(e), int)
 
-    def add(name, mask, value):
+    def add(name, mask, value, team=None):
         mask = np.asarray(mask, bool) & np.isfinite(value)
+        team = e["offence"].to_numpy() if team is None else team
         parts.append(pd.DataFrame({"habit": name, "season": e["season"].to_numpy()[mask],
-                                   "half": e["week"].to_numpy()[mask] % 2, "offence": e["offence"].to_numpy()[mask],
+                                   "half": e["week"].to_numpy()[mask] % 2, "offence": team[mask],
                                    "rep": rep[mask], "value": np.asarray(value, float)[mask]}))
 
     # Pass or run, over the league in the same situation.
@@ -170,6 +178,29 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
             value = np.full(len(e), np.nan)
             value[dropback] = (ending == j) - chance[:, j]
             add(name, dropback, value)
+    # Strength on runs (models.run_strength), by the offence and by the defence.
+    if model.plays.look_key is not None:
+        strength = M.run_strength(model, e)
+        add(HABITS[29], np.isfinite(strength), strength)
+        add(HABITS[30], np.isfinite(strength), strength, team=e["defence"].to_numpy())
+    # Third downs converted (a first down or a touchdown), over the league's rate in the same
+    # log at the same yards to go (to 15).
+    third = scrim & (down == 3)
+    if third.any():
+        t3 = e[third]
+        done = ((t3["first_down"] == 1) | (t3["touchdown"] == 1)).astype(float)
+        over = np.full(len(e), np.nan)
+        over[third] = done - done.groupby(np.minimum(t3["togo"].to_numpy(), 15)).transform("mean")
+        add(HABITS[31], third, over)
+    # Plays per drive, of the drives that start before the last two minutes of each half.
+    d = drives(e)
+    d = d[(d["half"] <= 2) & (d["start_half_sec"] > 120)]
+    who = e.groupby(["game", "home_off"])[["season", "week", "offence"]].first()
+    who = who.reindex(pd.MultiIndex.from_arrays([d["game"], d["home_off"]]))
+    d_rep = d["game"].astype(str).str.split("#").str[1].fillna(0).astype(int).to_numpy()
+    parts.append(pd.DataFrame({"habit": HABITS[32], "season": who["season"].to_numpy(),
+                               "half": who["week"].to_numpy() % 2, "offence": who["offence"].to_numpy(),
+                               "rep": d_rep, "value": d["plays"].to_numpy(float)}))
     return pd.concat(parts, ignore_index=True)
 
 
@@ -314,7 +345,7 @@ def replay_halves(model: M.GameModel, real: pd.DataFrame, games: pd.DataFrame, s
             other = real[(real["season"] == season) & ~this]
             part = games[(games["season"] == season) & (games["week"] % 2 == half)]
             coaches = T.head_coaches(part) if "home_coach" in part else None
-            style = T.team_style(other, model, history=real[~this], coaches=coaches)
+            style = T.team_style(other, model, history=real[~this], coaches=coaches, games=games, qmap=qmap)
             _, sim = T.replay(model, part, style, reps=reps, seed=seed * 10000 + season * 2 + half, qmap=qmap)
             logs.append(sim)
         log(f"replayed {season}")

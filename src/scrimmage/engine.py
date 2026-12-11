@@ -101,8 +101,8 @@ class _Recorder:
 
 def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = 0.5,
              pass_lean=0.0, lean_red_zone=0.0, lean_third=0.0, lean_half_end=0.0, lean_game_end=0.0, pace=0.0,
-             hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, go=0.0, go_late=0.0, two_point=0.0, looks: dict | None = None,
-             endings: dict | None = None, season_type: str = "REG",
+             hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, go=0.0, go_late=0.0, two_point=0.0, run_edge=0.0,
+             run_stop=0.0, looks: dict | None = None, endings: dict | None = None, season_type: str = "REG",
              log_games: int = 0, on_play=None, max_steps: int = 700, threads: int | None = 1):
     """Simulate one matchup n times.
 
@@ -112,6 +112,9 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       Each offence's pass habit moves by its own draw too (model.plan_sd), outside the late
       windows.
     run_quality: how strongly quality applies to designed runs relative to dropbacks.
+    run_edge: added to each offence's quality on its runs (after run_quality); run_stop:
+      taken off the quality of the runs against each team's defence. Each per team or
+      shape (2, n); rows are teams, so row 0's run_stop applies to row 1's runs.
     pass_lean: added to each offence's pass-or-run log-odds on early downs outside the
       opponent's 20; lean_red_zone, lean_third, lean_half_end and lean_game_end instead in
       the other situations of models.PASS_SITUATIONS. Each per team or shape (2, n).
@@ -146,8 +149,8 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     log_games > 0)."""
     style = {"lean": pass_lean, "lean_red_zone": lean_red_zone, "lean_third": lean_third, "lean_half_end": lean_half_end,
              "lean_game_end": lean_game_end, "pace": pace, "hurry": hurry, "hurry_behind": hurry_behind,
-             "hurry_pace": hurry_pace, "go": go, "go_late": go_late, "two_point": two_point, "looks": looks or {},
-             "endings": endings or {}}
+             "hurry_pace": hurry_pace, "go": go, "go_late": go_late, "two_point": two_point, "run_edge": run_edge,
+             "run_stop": run_stop, "looks": looks or {}, "endings": endings or {}}
     if threads is not None:
         from threadpoolctl import threadpool_limits
 
@@ -174,6 +177,9 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     # Fourth-down and two-point habits (log-odds shifts), each offence's.
     go_normal, go_late, two_habit = (_per_game(style[k], n) for k in ("go", "go_late", "two_point"))
     go_habit, two_on = bool(np.any(go_normal != 0) or np.any(go_late != 0)), bool(np.any(two_habit != 0))
+    # Each offence's strength on runs: its quality there, its own edge and the defence's.
+    run_q = quality * run_quality + _per_game(style["run_edge"], n) - _per_game(style["run_stop"], n)[::-1]
+    run_q = np.clip(run_q, -0.95, 0.95)
     # Look habits: shape (2 teams, n games, 2 kinds of play (dropback, run), look features).
     look_habit = np.zeros((2, n, 2, M.LOOK_FEATURES.shape[1]))
     for name, value in style["looks"].items():
@@ -652,7 +658,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         is_run = (rng.random(len(k)) >= 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
         hail = (is_run == 0) & (hs <= 8) & (yl[k] >= 40) & np.isin(qtr[k], [2, 4, 5])
         bucket = M.bucket_index(is_run, down[k], togo[k], yl[k]) + M.N_BUCKETS * M.late_situation(qtr[k], hs, gs, diff)
-        q = quality[t, k] * np.where(is_run == 1, run_quality, 1.0)
+        q = np.where(is_run == 1, run_q[t, k], quality[t, k])
         compare = (q != 0).any()
         if tilted:
             # The look first, from the mix among the real plays drawn from, tilted by the
@@ -672,7 +678,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             row = draw(rng.random(len(k)))
             other = draw(rng.random(len(k))) if compare else row
         if compare:
-            value = lambda r: col["gain"][r] + 25.0 * col["td"][r] - 20.0 * ((col["interception"][r] + col["fumble_lost"][r]) > 0)
+            value = lambda r: M.play_value(col["gain"][r], col["td"][r], (col["interception"][r] + col["fumble_lost"][r]) > 0)
             swap = (rng.random(len(k)) < np.abs(q)) & (np.sign(q) * (value(other) - value(row)) > 0)
             row = np.where(swap, other, row)
 

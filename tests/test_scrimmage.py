@@ -581,6 +581,70 @@ def test_team_endings_are_read_back_from_simulated_games(fitted):
     assert np.abs(shares(plain) - shares(events)).max() < 0.01
 
 
+@needs_data
+def test_run_strength_is_read_back_from_simulated_games(fitted):
+    """A run's rank among the real runs the engine would draw for it measures the strength it
+    was run with: the offence's run edge less the run stop of the defence it faced."""
+    _, model = fitted
+    _, log = simulate(model, 600, np.random.default_rng(9), quality=(0.0, 0.0), log_games=600,
+                      run_edge=(0.3, -0.2), run_stop=(0.1, 0.0))
+    strength = M.run_strength(model, log)
+    home = log["home_off"].to_numpy() == 1
+    assert np.isfinite(strength).sum() == ((log["event"] == "run") & log["yl"].between(1, 99)).sum()
+    assert abs(np.nanmean(strength[home]) - 0.3) < 0.06 and abs(np.nanmean(strength[~home]) + 0.3) < 0.06
+    _, plain = simulate(model, 600, np.random.default_rng(10), quality=(0.0, 0.0), log_games=600)
+    assert abs(np.nanmean(M.run_strength(model, plain))) < 0.04
+
+
+def test_offence_and_defence_run_effects_are_told_apart():
+    """Each run's strength mixes its offence's edge and its defence's stop; both come back."""
+    from scrimmage import teams as T
+    rng = np.random.default_rng(0)
+    names = np.array([f"T{i}" for i in range(32)])
+    edge, stop = 0.1 * rng.standard_normal(32), 0.1 * rng.standard_normal(32)
+    off, de = rng.integers(0, 32, 400000), rng.integers(0, 32, 400000)
+    strength = 0.05 + edge[off] - stop[de] + np.sqrt(3.0) * rng.standard_normal(len(off))
+    a, b = T._two_way(strength, names[off], names[de], (0.1, 0.1))
+    for got, true in ((a, edge), (b, stop)):
+        got = got.reindex(names).to_numpy()
+        assert np.corrcoef(got, true)[0, 1] > 0.95
+        assert abs(np.polyfit(true - true.mean(), got, 1)[0] - 1.0) < 0.08
+    # A hundred runs a team: shrunk toward the league, well inside the spread of the teams' means.
+    few = slice(0, 3200)
+    a, _ = T._two_way(strength[few], names[off[few]], names[de[few]], (0.1, 0.1))
+    assert a.std() < 0.5 * pd.Series(strength[few]).groupby(names[off[few]]).mean().std()
+
+
+@needs_data
+def test_team_runs_are_read_back_from_simulated_games(fitted):
+    """Games simulated at their betting lines with known run edges and run stops give them
+    back, net of what the engine plays from each game's line."""
+    from scrimmage import teams as T
+    _, model = fitted
+    qmap = object.__new__(T.QualityMap)
+    qmap.names, qmap.run_quality = (), 0.5
+    qmap.coef = np.array([23.0, 15.8, -3.2, 0.0, 0.0, 0.0])
+    qmap.base, qmap.a, qmap.b = 23.0, 15.8, -3.2
+    rng = np.random.default_rng(11)
+    teams, n = np.array(["A", "B", "C", "D"]), 800
+    home = rng.integers(0, 4, n)
+    away = (home + rng.integers(1, 4, n)) % 4
+    games = pd.DataFrame({"game": [f"g{i}" for i in range(n)], "home_team": teams[home], "away_team": teams[away],
+                          "spread_line": rng.normal(0, 6, n), "total_line": rng.normal(45, 4, n)})
+    edge, stop = np.array([0.25, -0.15, 0.0, 0.0]), np.array([0.0, 0.0, 0.2, -0.1])
+    _, log = simulate(model, n, rng, quality=qmap(*T.implied_points(games)), log_games=n,
+                      run_edge=np.vstack([edge[home], edge[away]]), run_stop=np.vstack([stop[home], stop[away]]))
+    g = log["game"].to_numpy(int)
+    at_home = log["home_off"].to_numpy() == 1
+    log = log.assign(game=games["game"].to_numpy()[g], offence=np.where(at_home, teams[home][g], teams[away][g]),
+                     defence=np.where(at_home, teams[away][g], teams[home][g]))
+    got = T.team_runs(log, model, games, qmap, prior_sd=(1.0, 1.0))
+    assert abs(got.loc["A", "run_edge"] - got.loc["B", "run_edge"] - 0.40) < 0.06
+    assert abs(got.loc["A", "run_edge"] - got.loc["C", "run_edge"] - 0.25) < 0.06
+    assert abs(got.loc["C", "run_stop"] - got.loc["D", "run_stop"] - 0.30) < 0.06
+    assert abs(got.loc["A", "run_stop"] - got.loc["B", "run_stop"]) < 0.06
+
+
 def test_games_table_names_head_coaches():
     """Head coaches come with each game, with the interim coaches the play-by-play misses."""
     from scrimmage import teams as T
