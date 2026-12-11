@@ -102,12 +102,12 @@ class _Recorder:
 def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = 0.5,
              pass_lean=0.0, lean_red_zone=0.0, lean_third=0.0, lean_half_end=0.0, lean_game_end=0.0, pace=0.0,
              hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, go=0.0, go_late=0.0, two_point=0.0, looks: dict | None = None,
-             season_type: str = "REG",
+             endings: dict | None = None, season_type: str = "REG",
              log_games: int = 0, on_play=None, max_steps: int = 700, threads: int | None = 1):
     """Simulate one matchup n times.
 
-    quality: each offence's edge, -1 to 1 (a second real play is drawn and the better, or
-      worse, one kept with this probability). One value per team, or shape (2, n). Each game
+    quality: each offence's edge, -1 to 1 (a second real play of the same look and ending is
+      drawn and the better, or worse, one kept with this probability). One value per team, or shape (2, n). Each game
       adds its own draws around it: model.team_sd for each offence, model.game_sd for both.
       Each offence's pass habit moves by its own draw too (model.plan_sd), outside the late
       windows.
@@ -129,6 +129,10 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       play-action and personnel groups on dropbacks and runs; each per team or shape (2,
       n)): shifts in log-odds to the mix of looks among the real plays a snap draws from. A
       habit left out is the league's.
+    endings: each offence's ending habits, by the names of models.ENDING_HABITS (throws at or
+      behind the line, deep throws, sacks and scrambles; each per team or shape (2, n)):
+      shifts in log-odds, each over a pass thrown 1 to 19 yards, to how the real plays of a
+      dropback's look in its window ended. A habit left out is the league's.
     log_games: keep the event log of this many games (see log.py).
     on_play: optional callback(games, offence, rows, gain, scored, is_run, yl, half) for the
       dropbacks and runs of each step, to attach players (rows index model.plays).
@@ -142,7 +146,8 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     log_games > 0)."""
     style = {"lean": pass_lean, "lean_red_zone": lean_red_zone, "lean_third": lean_third, "lean_half_end": lean_half_end,
              "lean_game_end": lean_game_end, "pace": pace, "hurry": hurry, "hurry_behind": hurry_behind,
-             "hurry_pace": hurry_pace, "go": go, "go_late": go_late, "two_point": two_point, "looks": looks or {}}
+             "hurry_pace": hurry_pace, "go": go, "go_late": go_late, "two_point": two_point, "looks": looks or {},
+             "endings": endings or {}}
     if threads is not None:
         from threadpoolctl import threadpool_limits
 
@@ -175,6 +180,11 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         kind, feature = M.LOOK_HABITS[name]
         look_habit[:, :, kind, feature] = _per_game(value, n)
     tilted = model.plays.look_key is not None
+    # Ending habits: shape (2 teams, n games, ending features), for pools that keep endings.
+    ending_habit = np.zeros((2, n, M.ENDING_FEATURES.shape[1]))
+    for name, value in style["endings"].items():
+        ending_habit[:, :, M.ENDING_HABITS[name]] = _per_game(value, n)
+    ended = model.plays.ending_key is not None
     post = season_type == "POST"
     col = model.plays.columns
     codes = {"plays": np.array([CODE[e] for e in col["event"]]),
@@ -646,11 +656,15 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         compare = (q != 0).any()
         if tilted:
             # The look first, from the mix among the real plays drawn from, tilted by the
-            # league's shift in this situation and the offence's habits; then the play, of
-            # that look. A second play of the same look stands in for quality.
-            shift = model.look_beta[is_run, M.look_situation(hurry, qtr[k], hs, gs, diff)] + look_habit[t, k, is_run]
+            # league's shift in this situation and the offence's habits; then how a dropback
+            # ends, from the mix among that look's plays, tilted the same way; then the play,
+            # of that look and ending. A second play of the same look and ending stands in for
+            # quality.
+            situation = M.look_situation(hurry, qtr[k], hs, gs, diff)
+            shift = model.look_beta[is_run, situation] + look_habit[t, k, is_run]
+            ending_tilt = (model.ending_beta[situation] + ending_habit[t, k]) @ M.ENDING_FEATURES.T if ended else None
             rows = model.plays.draw_looks(bucket, rng.random(len(k)), yl[k], togo[k], shift @ M.LOOK_FEATURES.T,
-                                          more=(rng.random(len(k)),) if compare else ())
+                                          more=(rng.random(len(k)),) if compare else (), ending_tilt=ending_tilt)
             row, other = rows[0], rows[-1]
         else:
             draw = (lambda u: model.plays.draw_near(bucket, u, yl[k], togo[k])) if model.plays.key is not None \

@@ -254,6 +254,37 @@ def test_looks_are_drawn_in_their_mix_tilted():
     assert set(pool.columns["yl"][again]) <= set(range(45, 56))
 
 
+def test_endings_are_drawn_within_the_look_tilted():
+    # Once the look is drawn, how the play ends comes from the mix among that look's plays in
+    # the window, tilted by exp(the shift); the mix of looks stays as it was, and a second
+    # draw for quality comes from the same look and ending.
+    yl = np.repeat(np.arange(1, 101), 4)
+    look = np.tile([0, 0, 0, 5], 100)
+    ending = np.tile([0, 3, 0, 2], 100)               # a third of look 0's plays are sacks, all of look 5's deep
+    pool = M.build_pool(np.zeros(400, int), 1, {"yl": yl}, min_size=10, near=yl, near_min=40, near_share=0.1,
+                        look=look, ending=ending)
+    u = (np.arange(20000) + 0.5) / 20000
+    bucket, at = np.zeros(len(u), int), np.full(len(u), 50)
+    assert (pool.ending_counts(bucket[:1], at[:1], look=[0])[0] == [20, 0, 0, 10, 0]).all()
+    assert pool.ending_counts(bucket[:1], at[:1])[0, 5, 2] == 10
+    end, kind = pool.columns["ending"], pool.columns["look"]
+    rows, = pool.draw_looks(bucket, u, at)
+    assert abs((end[rows] == 3).mean() - 0.25) < 0.005 and (end[rows][kind[rows] == 5] == 2).all()
+    tilt = np.zeros((len(u), M.N_ENDINGS))
+    tilt[:, 3] = np.log(2.0)                          # twice the weight on sacks: half of look 0's draws
+    rows, again = pool.draw_looks(bucket, u, at, ending_tilt=tilt, more=(np.random.default_rng(0).random(len(u)),))
+    assert abs((kind[rows] == 5).mean() - 0.25) < 0.005
+    assert abs((end[rows] == 3).mean() - 0.375) < 0.005
+    assert (end[again] == end[rows]).all() and (kind[again] == kind[rows]).all()
+    assert set(pool.columns["yl"][again]) <= set(range(45, 56))
+
+
+def test_dropback_endings():
+    event = np.array(["pass", "pass", "pass", "pass", "sack", "scramble", "run"])
+    air = np.array([-3.0, 0.0, 12.0, 20.0, np.nan, np.nan, np.nan])
+    assert M.dropback_ending(event, air).tolist() == [1, 1, 0, 2, 3, 4, 0]
+
+
 def test_personnel_groups():
     from nflsim.realdata import personnel_group
     assert personnel_group("1 RB, 1 TE, 3 WR") == "11" and personnel_group("6 OL, 2 RB, 1 TE, 1 WR") == "21"
@@ -312,7 +343,9 @@ def test_what_the_line_does_not_know(fitted):
     assert (model.team_sd, model.game_sd) == (M.TEAM_SD, M.GAME_SD)
     points = lambda team_sd, game_sd: simulate(dataclasses.replace(model, team_sd=team_sd, game_sd=game_sd), 1500,
                                                np.random.default_rng(4), quality=(0.0, 0.0))[0]["points"]
-    none, shared, own = points(0.0, 0.0), points(0.0, 0.3), points(0.3, 0.0)
+    # Draws of 0.4: since phase 2 step 5 a unit of quality is worth about a quarter fewer
+    # points, and 0.4 now moves scoring about as much as 0.3 did before.
+    none, shared, own = points(0.0, 0.0), points(0.0, 0.4), points(0.4, 0.0)
     corr = lambda p: np.corrcoef(p[0], p[1])[0, 1]
     # Conditions both teams share move their points together; a team's own form spreads its own.
     assert corr(shared) > corr(none) + 0.1
@@ -524,6 +557,28 @@ def test_team_looks_are_read_back_from_simulated_games(fitted):
                 e.loc[dropbacks, "play_action"].mean())
     for sim, real in zip(share(plain), share(events)):
         assert abs(sim - real) < 0.02
+
+
+@needs_data
+@needs_looks
+def test_team_endings_are_read_back_from_simulated_games(fitted):
+    """Games simulated with known ending habits give them back, whatever each side's quality
+    (the second play drawn for quality ends the same way). Without habits the engine's
+    dropbacks end as the league's did."""
+    from nflsim import teams as T
+    events, model = fitted
+    style = {"behind": (0.3, -0.25), "deep": (-0.3, 0.25), "sack": (0.35, -0.3), "scramble": (-0.8, 0.7)}
+    _, log = simulate(model, 600, np.random.default_rng(7), quality=(0.3, -0.3), log_games=600, endings=style)
+    log = log.assign(offence=np.where(log["home_off"] == 1, "A", "B"))
+    got = T.team_endings(log, model)
+    for name, (a, b) in style.items():
+        assert abs(got.loc["A", name] - a) < 0.12 and abs(got.loc["B", name] - b) < 0.12, (name, got[name])
+    _, plain = simulate(model, 600, np.random.default_rng(8), quality=(0.0, 0.0), log_games=600)
+
+    def shares(e):
+        d = e[e["event"].isin(["pass", "sack", "scramble"])]
+        return np.bincount(M.dropback_ending(d["event"], d["air_yards"]), minlength=M.N_ENDINGS) / len(d)
+    assert np.abs(shares(plain) - shares(events)).max() < 0.01
 
 
 def test_games_table_names_head_coaches():

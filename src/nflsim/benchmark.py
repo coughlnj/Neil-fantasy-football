@@ -84,16 +84,19 @@ def game_features(log: pd.DataFrame) -> pd.DataFrame:
 
 
 def drive_features(log: pd.DataFrame) -> pd.DataFrame:
+    """One row per drive, indexed by its game."""
     d = drives(log)
     out = d[["half", "start_yl", "start_half_sec", "start_score_diff", "plays", "seconds", "yards", "first_downs",
              "penalties", "points"]].copy()
     for r in ("punt", "touchdown", "field_goal", "missed_fg", "interception", "fumble", "downs", "end_of_half"):
         out[f"result_{r}"] = (d["result"] == r).astype(int)
+    out.index = pd.Index(d["game"].to_numpy(), name="game")
     return out
 
 
 def play_features(log: pd.DataFrame) -> pd.DataFrame:
-    """One row per scrimmage play: the situation, the call, what happened, the clock."""
+    """One row per scrimmage play, indexed by its game: the situation, the call, what
+    happened, the clock."""
     e = log[log["event"].isin(SCRIMMAGE + ["punt", "field_goal"])].copy()
     out = pd.DataFrame({
         "qtr": e["qtr"], "half_sec": e["half_sec"], "down": e["down"], "togo": e["togo"], "yl": e["yl"],
@@ -104,7 +107,8 @@ def play_features(log: pd.DataFrame) -> pd.DataFrame:
     })
     for ev in ("pass", "sack", "scramble", "run", "kneel", "spike", "punt", "field_goal"):
         out[f"is_{ev}"] = (e["event"] == ev).astype(int).to_numpy()
-    return out.reset_index(drop=True)
+    out.index = pd.Index(e["game"].to_numpy(), name="game")
+    return out
 
 
 def compare(real: pd.DataFrame, sim: pd.DataFrame) -> pd.DataFrame:
@@ -124,11 +128,17 @@ def compare(real: pd.DataFrame, sim: pd.DataFrame) -> pd.DataFrame:
 def classifier_test(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed: int = 0, max_rows: int = 40000,
                     importance: bool = True) -> dict:
     """Train a model to tell real rows from simulated ones. Returns the cross-validated
-    AUC (0.5: indistinguishable) and, with `importance`, how much each feature helps it."""
+    AUC (0.5: indistinguishable) and, with `importance`, how much each feature helps it.
+
+    Rows are grouped by their index (the game, for the feature tables above): all rows of
+    a game fall in the same fold. Otherwise the model is tested on games it has seen part
+    of, and learns to tell them by their own run of scores and clock. Split row by row,
+    one simulated replay of 2025-26 against another scores 0.55 at the play level; game
+    by game 0.50."""
     from sklearn.ensemble import HistGradientBoostingClassifier
     from sklearn.inspection import permutation_importance
     from sklearn.metrics import roc_auc_score
-    from sklearn.model_selection import StratifiedKFold
+    from sklearn.model_selection import StratifiedGroupKFold
 
     rng = np.random.default_rng(seed)
     cols = [c for c in real.columns if c in sim.columns]
@@ -137,8 +147,10 @@ def classifier_test(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed:
     b = sim[cols].iloc[rng.choice(len(sim), n, replace=False)]
     x = pd.concat([a, b], ignore_index=True).to_numpy(float)
     y = np.r_[np.ones(n), np.zeros(n)]
+    groups = np.r_[np.char.add("real:", np.asarray(a.index).astype(str)),
+                   np.char.add("sim:", np.asarray(b.index).astype(str))]
     aucs, imps = [], []
-    for train, test in StratifiedKFold(folds, shuffle=True, random_state=seed).split(x, y):
+    for train, test in StratifiedGroupKFold(folds, shuffle=True, random_state=seed).split(x, y, groups):
         model = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.08, max_leaf_nodes=15,
                                                l2_regularization=1.0, random_state=seed)
         model.fit(x[train], y[train])

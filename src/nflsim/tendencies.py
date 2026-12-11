@@ -21,7 +21,9 @@ Fourth-down and two-point habits belong to a head coach with a team and last fro
 to season, so they are measured on all of the pair's games outside the half replayed.
 Looks (shotgun, play-action, personnel) are shares over the league's mix of looks in the
 same situation (models.look_chances), counted where the data has the tag: play-action from
-2022, personnel to the last season nflverse has published.
+2022, personnel to the last season nflverse has published. How dropbacks end (sacks,
+scrambles, throws at or behind the line, deep throws) is over the league's mix among plays of
+the same look in the same situation (models.ending_chances).
 
     python -m nflsim teams          # replay 2021-26 this way and print the tables
 """
@@ -65,7 +67,8 @@ HABITS = ["pass rate over expected", "  early downs, within 8 points", "  third 
           "two-point tries over expected",
           "shotgun over expected: dropbacks", "  runs", "play-action over expected (dropbacks)",
           "11 personnel over expected", "12 personnel over expected", "21 personnel over expected",
-          "13 personnel over expected"]
+          "13 personnel over expected", "sacks over expected (dropbacks)", "scrambles over expected",
+          "throws at or behind the line over expected", "deep throws over expected"]
 
 
 def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
@@ -155,6 +158,18 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
         for j in range(4):
             used = np.where(np.isfinite(pers), pers == j, np.nan)
             add(HABITS[21 + j], scrim, over(used, chance @ (M.LOOK_PERSONNEL == j)))
+    # How dropbacks end, over the league's mix among plays of the same look in the same
+    # situation (last-second throws from far out left out).
+    hail = (half_sec <= 8) & (yl >= 40) & np.isin(qtr, [2, 4, 5])
+    dropback = scrim & e["event"].isin(["pass", "sack", "scramble"]).to_numpy() & ~hail
+    if model.plays.ending_key is not None and dropback.any():
+        d = e[dropback]
+        chance = M.ending_chances(model, d)
+        ending = M.dropback_ending(d["event"], d["air_yards"])
+        for name, j in zip(HABITS[25:29], (3, 4, 1, 2)):
+            value = np.full(len(e), np.nan)
+            value[dropback] = (ending == j) - chance[:, j]
+            add(name, dropback, value)
     return pd.concat(parts, ignore_index=True)
 
 

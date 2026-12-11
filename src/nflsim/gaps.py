@@ -163,8 +163,26 @@ def looks(e: pd.DataFrame) -> pd.Series:
     return pd.Series(out)
 
 
+def endings(e: pd.DataFrame) -> pd.Series:
+    """How dropbacks end (models.ENDINGS), as shares of dropbacks, by situation; last-second
+    throws from far out left out."""
+    d = e[e["event"].isin(DROPBACKS) & (e["qtr"] <= 4) & ~((e["half_sec"] <= 8) & (e["yl"] >= 40)
+                                                           & e["qtr"].isin([2, 4]))]
+    ending = M.dropback_ending(d["event"], d.get("air_yards", np.nan))
+    late = M.late_situation(d["qtr"], d["half_sec"], d["game_sec"], d["diff"]) > 0
+    when = {"all": np.ones(len(d), bool), "no huddle": (d["no_huddle"] == 1).to_numpy(),
+            "third down": (d["down"] == 3).to_numpy(), "behind 9+, not late": ((d["diff"] <= -9) & ~late).to_numpy(),
+            "late windows": late}
+    out = {}
+    for label, m in when.items():
+        for j, name in ((1, "thrown at or behind the line"), (2, "thrown 20+ yards"), (3, "sacks"), (4, "scrambles")):
+            out[f"{name}: {label}"] = (ending[m] == j).mean() if m.any() else np.nan
+    return pd.Series(out)
+
+
 SECTIONS = (("plays and the clock", plays_and_clock), ("timeouts", timeouts),
-            ("late in halves", late_game), ("offence and final scores", offence), ("looks", looks))
+            ("late in halves", late_game), ("offence and final scores", offence), ("looks", looks),
+            ("how dropbacks end", endings))
 
 
 def report(real: pd.DataFrame, sim: pd.DataFrame) -> dict[str, pd.DataFrame]:
