@@ -41,47 +41,48 @@ def predict(x: np.ndarray, w: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(x @ w, -30, 30)))
 
 
-def situation(down, togo, yl, score_diff, game_sec, half_sec) -> dict:
-    down, togo, yl = (np.asarray(v, dtype=float) for v in (down, togo, yl))
-    sd = np.clip(np.asarray(score_diff, dtype=float), -24, 24) / 10.0
-    game_sec, half_sec = np.asarray(game_sec, dtype=float), np.asarray(half_sec, dtype=float)
-    late = (1.0 - np.clip(game_sec, 0, 3600) / 3600.0) ** 3
-    q4 = game_sec <= 900
-    return {
-        "down": down, "log_togo": np.log(np.clip(togo, 1, 30)), "togo": np.clip(togo, 1, 30), "yl": yl / 100.0,
-        "sd": sd, "late": late, "q4": q4.astype(float), "last5": (game_sec <= 300).astype(float),
-        "two_min": (half_sec <= 120).astype(float), "trail": (sd < 0).astype(float), "lead": (sd > 0).astype(float),
-        "q1": (game_sec > 2700).astype(float), "q2": ((game_sec > 1800) & (game_sec <= 2700)).astype(float),
-        "q3": ((game_sec > 900) & (game_sec <= 1800)).astype(float),
-    }
+# Pass or run: boosted trees on the situation, both sides' timeouts, whether the offence
+# went to the line without a huddle (no-huddle snaps are more often passes), and urgency,
+# the margin over the square root of the minutes left in the game (late on, a margin counts
+# for more). Out of sample (fitted on two seasons, tested on the next) they predict better
+# than the logistic model with hand-made terms that came before (log loss 0.527 against
+# 0.552), on third down by distance, by down and score, and late in each half: before the
+# half real offences throw on 81% of third downs, which the logistic put at 91%.
+PASS_COLUMNS = ["qtr", "half_sec", "game_sec", "diff", "own_to", "opp_to", "down", "togo", "yl", "hurry", "urgency"]
 
 
-def pass_features(s: dict) -> np.ndarray:
-    d2, d3, d4 = (s["down"] == 2).astype(float), (s["down"] == 3).astype(float), (s["down"] == 4).astype(float)
-    # The last two minutes of each half apart: before the half, offences throw more the
-    # further they have to go; at the end of the game a leading offence runs.
-    h1_two, q4_two = s["two_min"] * s["q2"], s["two_min"] * s["q4"]
-    # In the last five minutes the margin counts in scores: two scores down an offence throws
-    # on nearly every play, three or more down a little less, and a small lead throws more
-    # than a big one.
-    sd = s["sd"]
-    two_down, three_down = ((sd <= -0.85) & (sd >= -1.65)).astype(float), (sd < -1.65).astype(float)
-    small_lead, tied = ((sd > 0.05) & (sd < 0.85)).astype(float), (np.abs(sd) < 0.05).astype(float)
-    l5 = s["last5"]
-    return np.column_stack([
-        np.ones_like(s["yl"]), d2, d3, d4, s["log_togo"], d2 * s["log_togo"], (d3 + d4) * s["log_togo"],
-        (s["togo"] <= 1) * (d3 + d4), s["yl"], (s["yl"] <= 0.10), (s["yl"] <= 0.03), (s["yl"] >= 0.90),
-        s["sd"], s["sd"] * s["late"], s["two_min"], s["two_min"] * s["sd"],
-        s["q4"] * s["trail"], s["last5"] * s["trail"], s["q4"] * s["lead"], s["last5"] * s["lead"], s["q4"] * s["sd"],
-        s["q1"], s["q2"], s["q3"], s["q1"] * (s["down"] == 1),
-        h1_two, h1_two * s["yl"], q4_two * s["lead"], q4_two * s["trail"], q4_two * s["lead"] * s["yl"],
-        s["last5"] * s["lead"] * s["yl"],
-        l5 * two_down, l5 * three_down, l5 * small_lead, l5 * tied, q4_two * two_down, q4_two * three_down,
-        q4_two * small_lead,
-        # Backed up: real offences throw on 56% of plays at their own 6-10, 50% at their
-        # own 3-5 and 40% at their own 1-2.
-        (s["yl"] >= 0.95), (s["yl"] >= 0.98),
-    ])
+def pass_frame(qtr, half_sec, game_sec, diff, own_to, opp_to, down, togo, yl, hurry) -> np.ndarray:
+    """Columns of the pass-or-run model (PASS_COLUMNS), from the offence's point of view."""
+    d = np.clip(np.asarray(diff, dtype=float), -30, 30)
+    urgency = d / np.sqrt(np.maximum(np.asarray(game_sec, dtype=float), 0) / 60.0 + 1.0)
+    cols = [qtr, half_sec, game_sec, d, own_to, opp_to, down, np.clip(togo, 0, 40), yl, hurry, urgency]
+    cols = np.broadcast_arrays(*[np.asarray(c, dtype=np.float32) for c in cols])
+    return np.column_stack(cols)
+
+
+def pass_frame_of(log: pd.DataFrame) -> np.ndarray:
+    """The pass-or-run model's columns for the snaps of an event log."""
+    return pass_frame(log["qtr"], log["half_sec"], log["game_sec"], log["off_score"] - log["def_score"],
+                      log["off_to"], log["def_to"], log["down"], log["togo"], log["yl"],
+                      log["no_huddle"].fillna(0))
+
+
+def pass_logit(model, x: np.ndarray) -> np.ndarray:
+    """The league's log-odds of a dropback (pass, sack or scramble) rather than a run."""
+    p = np.clip(boosted_prob(model.pass_model, x), 1e-6, 1 - 1e-6)
+    return np.log(p / (1 - p))
+
+
+# Where a team's pass habit is measured and played (teams.team_pass): early downs outside
+# the opponent's 20, early downs inside it, third and fourth downs, the end of the first
+# half (its late window) and the end of the game (its late window and overtime).
+PASS_SITUATIONS = ("lean", "lean_red_zone", "lean_third", "lean_half_end", "lean_game_end")
+
+
+def pass_situation(qtr, late, down, yl) -> np.ndarray:
+    """Which of PASS_SITUATIONS a snap is in (0 to 4); `late`: log.late_window."""
+    qtr, late, down, yl = (np.asarray(v) for v in (qtr, late, down, yl))
+    return np.select([(qtr == 2) & late, ((qtr == 4) & late) | (qtr >= 5), down >= 3, yl <= 20], [3, 4, 2, 1], 0)
 
 
 DOWN_GROUP = np.array([0, 0, 1, 2, 2])
@@ -405,11 +406,17 @@ def choice_prob(model, x: np.ndarray, n: int = len(CHOICES)) -> np.ndarray:
 # that, replaying 2021-26 games with their lines, each team's points spread around its line,
 # and move with the other team's, as much as in real games.
 TEAM_SD, GAME_SD = 0.08, 0.10
+# Each offence's game plan: its pass habit moves from game to game by a draw with this sd
+# (log-odds), outside the late windows. Real teams' pass rates over the pass-or-run model
+# move by 4.0 points a game beyond chance around their own habit (2021-26), about 0.2 in
+# log-odds; the betting line explains almost none of it, and the two teams in a game barely
+# move together (correlation 0.05). Sized in phase 2 step 2.
+PLAN_SD = 0.2
 
 
 @dataclass
 class GameModel:
-    pass_w: np.ndarray
+    pass_model: object           # boosted: a dropback (pass, sack or scramble) rather than a run
     fg_w: np.ndarray
     plays: Pool                  # results of real dropbacks and runs, by situation
     hail: Pool                   # last-second throws from far out
@@ -445,6 +452,8 @@ class GameModel:
     # and of a shift both offences share (game_sd). See TEAM_SD.
     team_sd: float = 0.0
     game_sd: float = 0.0
+    # Spread of each offence's pass habit from game to game (its game plan). See PLAN_SD.
+    plan_sd: float = 0.0
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -527,9 +536,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     rp = e["event"].isin(["pass", "sack", "scramble", "run"]) & e["down"].between(1, 4) & e["yl"].between(1, 99)
 
     # Pass or run, from recent seasons (the league's balance shifts year to year).
-    sit = lambda f: situation(f["down"], f["togo"], f["yl"], f["diff"], f["game_sec"], f["half_sec"])
     calls = e[rp & e["season"].isin(recent_seasons)]
-    pass_w = fit_logistic(pass_features(sit(calls)), (calls["event"] != "run").to_numpy(float))
+    pass_model = fit_boosted(pass_frame_of(calls), (calls["event"] != "run").to_numpy(int), seed)
     log_fn(f"pass-or-run model from {len(calls)} plays")
 
     # Field-goal accuracy by distance.
@@ -766,9 +774,9 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
 
     summary = {"games": int(log["game"].nunique()), "plays": int(rp.sum()), "seasons": [int(s) for s in seasons],
                "pass_rate": float((calls["event"] != "run").mean()), "penalty_rate": penalty_rate}
-    return GameModel(pass_w=pass_w, fg_w=fg_w, plays=plays, hail=hail, penalties=penalties,
+    return GameModel(pass_model=pass_model, fg_w=fg_w, plays=plays, hail=hail, penalties=penalties,
                      penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
-                     quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD,
+                     quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
                      punt_seconds=punt_seconds, summary=summary)

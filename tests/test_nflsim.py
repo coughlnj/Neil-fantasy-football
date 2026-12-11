@@ -291,8 +291,8 @@ def test_late_game_calls(fitted):
     _, model = fitted
 
     def pass_chance(diff):
-        s = M.situation([1, 2], [10, 7], [50, 50], [diff, diff], [180, 180], [180, 180])
-        return M.predict(M.pass_features(s), model.pass_w).mean()
+        x = M.pass_frame(4, 180, 180, [diff, diff], 2, 2, [1, 2], [10, 7], 50, 0)
+        return M.boosted_prob(model.pass_model, x).mean()
 
     assert pass_chance(-12) > 0.85 and pass_chance(-12) > pass_chance(-20)
     assert pass_chance(4) > pass_chance(12)
@@ -427,6 +427,21 @@ def test_team_tempo_is_read_back_from_simulated_games(fitted):
     for side in (0, 1):
         assert abs(late(log)[late(log)["home_off"] == 1 - side]["no_huddle"].mean()
                    - late(plain)["no_huddle"].mean()) < 0.05
+
+
+@needs_data
+def test_team_pass_habits_are_read_back_from_simulated_games(fitted):
+    """Games simulated with known pass habits in each situation give them back."""
+    from nflsim import teams as T
+    _, model = fitted
+    style = {"pass_lean": (0.4, -0.3), "lean_red_zone": (0.8, -0.2), "lean_third": (-0.5, 0.5),
+             "lean_half_end": (0.6, 0.0), "lean_game_end": (0.0, 0.4)}
+    _, log = simulate(model, 600, np.random.default_rng(5), quality=(0.0, 0.0), log_games=600, **style)
+    log = log.assign(offence=np.where(log["home_off"] == 1, "A", "B"))
+    got = T.team_pass(log, model)
+    for name, (a, b) in style.items():
+        column = "lean" if name == "pass_lean" else name
+        assert abs(got.loc["A", column] - a) < 0.15 and abs(got.loc["B", column] - b) < 0.15, (name, got[column])
 
 
 @needs_data

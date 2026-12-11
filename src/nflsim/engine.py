@@ -93,15 +93,20 @@ class _Recorder:
 
 
 def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = 0.5,
-             pass_lean=0.0, pace=0.0, hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, season_type: str = "REG",
+             pass_lean=0.0, lean_red_zone=0.0, lean_third=0.0, lean_half_end=0.0, lean_game_end=0.0, pace=0.0,
+             hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, season_type: str = "REG",
              log_games: int = 0, on_play=None, max_steps: int = 700, threads: int | None = 1):
     """Simulate one matchup n times.
 
     quality: each offence's edge, -1 to 1 (a second real play is drawn and the better, or
       worse, one kept with this probability). One value per team, or shape (2, n). Each game
       adds its own draws around it: model.team_sd for each offence, model.game_sd for both.
+      Each offence's pass habit moves by its own draw too (model.plan_sd), outside the late
+      windows.
     run_quality: how strongly quality applies to designed runs relative to dropbacks.
-    pass_lean: added to each offence's pass-or-run log-odds; one per team or shape (2, n).
+    pass_lean: added to each offence's pass-or-run log-odds on early downs outside the
+      opponent's 20; lean_red_zone, lean_third, lean_half_end and lean_game_end instead in
+      the other situations of models.PASS_SITUATIONS. Each per team or shape (2, n).
     pace: seconds each offence takes before a huddled snap over the league average (normal
       tempo, or the clock restarting on the referee's signal); hurry_pace: the same before
       a snap without a huddle.
@@ -119,7 +124,9 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
 
     Returns (stats, log): stats[name] has shape (2, n); log is a DataFrame (empty unless
     log_games > 0)."""
-    style = {"lean": pass_lean, "pace": pace, "hurry": hurry, "hurry_behind": hurry_behind, "hurry_pace": hurry_pace}
+    style = {"lean": pass_lean, "lean_red_zone": lean_red_zone, "lean_third": lean_third, "lean_half_end": lean_half_end,
+             "lean_game_end": lean_game_end, "pace": pace, "hurry": hurry, "hurry_behind": hurry_behind,
+             "hurry_pace": hurry_pace}
     if threads is not None:
         from threadpoolctl import threadpool_limits
 
@@ -134,7 +141,12 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         # What the line doesn't know: each offence's form on the day, and conditions both share.
         quality = quality + model.team_sd * rng.standard_normal((2, n)) + model.game_sd * rng.standard_normal(n)
     quality = np.clip(quality, -0.95, 0.95)
-    lean, pace, hurry_pace = (_per_game(style[k], n) for k in ("lean", "pace", "hurry_pace"))
+    pace, hurry_pace = (_per_game(style[k], n) for k in ("pace", "hurry_pace"))
+    # Each offence's pass habit in each of the situations of models.PASS_SITUATIONS, with its
+    # game plan on the day outside the late windows (early downs, red zone, third down).
+    leans = np.stack([_per_game(style[k], n) for k in M.PASS_SITUATIONS])
+    if model.plan_sd > 0:
+        leans[:3] = leans[:3] + model.plan_sd * rng.standard_normal((2, n))
     # Named apart from `hurry`, each step's choice to go to the line without a huddle.
     habit_close, habit_behind = _per_game(style["hurry"], n), _per_game(style["hurry_behind"], n)
     hurry_habit = bool(np.any(habit_close != 0) or np.any(habit_behind != 0))
@@ -589,8 +601,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
 
     def scrimmage(k, t, diff, state, hurry):
         hs, gs = half_sec(k), game_sec(k)
-        sit = M.situation(down[k], togo[k], yl[k], diff, gs, hs)
-        logit = M.pass_features(sit) @ model.pass_w + lean[t, k]
+        x = M.pass_frame(qtr[k], hs, gs, diff, tos[t, k], tos[1 - t, k], down[k], togo[k], yl[k], hurry)
+        logit = M.pass_logit(model, x) + leans[M.pass_situation(qtr[k], late_window(qtr[k], hs, gs), down[k], yl[k]), t, k]
         is_run = (rng.random(len(k)) >= 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
         hail = (is_run == 0) & (hs <= 8) & (yl[k] >= 40) & np.isin(qtr[k], [2, 4, 5])
         bucket = M.bucket_index(is_run, down[k], togo[k], yl[k]) + M.N_BUCKETS * M.late_situation(qtr[k], hs, gs, diff)

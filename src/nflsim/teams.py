@@ -1,7 +1,12 @@
 """Team tendencies and strengths: how a team differs from the league.
 
 A team's style (`team_style`), one column per habit:
-  lean          how much more (or less) a team passes than the league in the same situations
+  lean          how much more (or less) a team passes than the league in the same situation
+                (log-odds), on early downs outside the opponent's 20
+  lean_red_zone, lean_third, lean_half_end, lean_game_end
+                the same on early downs inside the opponent's 20, on third and fourth
+                down, in the last two minutes of the first half, and in the last five
+                minutes of the game and overtime (models.PASS_SITUATIONS)
   pace          seconds a team lets run before a huddled snap over the league, at normal tempo
   hurry         how much more often (log-odds) it goes to the line without a huddle before
                 first to third down, outside the late windows of each half, unless down 9
@@ -22,7 +27,7 @@ from .engine import simulate
 from .log import RUNNING, late_window
 
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX", "OAK": "LV", "SD": "LAC", "STL": "LAR"}
-STYLE = ("lean", "pace", "hurry", "hurry_behind", "hurry_pace")
+STYLE = M.PASS_SITUATIONS + ("pace", "hurry", "hurry_behind", "hurry_pace")
 ENGINE_NAMES = {"lean": "pass_lean"}            # the engine's keyword where it differs
 
 
@@ -40,13 +45,45 @@ def with_teams(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     return log.assign(offence=off, defence=np.where(log["home_off"] == 1, away, home))
 
 
-def team_lean(log: pd.DataFrame, model: M.GameModel, shrink: float = 250.0) -> pd.Series:
-    """Pass-or-run log-odds shift per team (log must have an `offence` column)."""
-    p = log[log["event"].isin(["pass", "sack", "scramble", "run"]) & log["down"].between(1, 4) & log["yl"].between(1, 99)]
-    sit = M.situation(p["down"], p["togo"], p["yl"], p["off_score"] - p["def_score"], p["game_sec"], p["half_sec"])
-    over = (p["event"] != "run").to_numpy(float) - M.predict(M.pass_features(sit), model.pass_w)
-    lean = pd.Series(over).groupby(p["offence"].to_numpy()).agg(["mean", "size"])
-    return (lean["mean"] * lean["size"] / (lean["size"] + shrink) / 0.24).rename("lean")
+# How much real teams' pass habits differ, lasting from one half of a season to the other
+# (2021-26, against the rest of the league each season), in log-odds over the engine's
+# pass-or-run model. A team's habit on early downs outside the opponent's 20 has an sd of
+# 0.21. In each other situation of models.PASS_SITUATIONS its habit follows that one (red
+# zone 1.2 times as strongly, third and fourth downs and the end of the first half 1.15
+# times, the end of the game 0.6 times) plus a part of its own.
+LEAN_SD = 0.21
+PASS_SLOPE = (1.0, 1.2, 1.15, 1.15, 0.6)
+PASS_OWN_SD = (0.25, 0.35, 0.35, 0.29)
+
+
+def team_pass(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
+    """Each team's pass habit in each situation of models.PASS_SITUATIONS (columns), from
+    real games (log must have an `offence` column): its habit on early downs times each
+    situation's slope, plus the situation's own part, fitted together and shrunk toward the
+    league by how much real teams differ. Each game's plan (models.PLAN_SD) is fitted along
+    with them, so that a few games with unusual plans count for no more than they show."""
+    p = log[log["event"].isin(["pass", "sack", "scramble", "run"]) & log["down"].between(1, 4)
+            & log["yl"].between(1, 99)]
+    logit = M.pass_logit(model, M.pass_frame_of(p))
+    y = (p["event"] != "run").to_numpy(float)
+    sit = M.pass_situation(p["qtr"], late_window(p["qtr"], p["half_sec"], p["game_sec"]), p["down"], p["yl"])
+    slope = np.asarray(PASS_SLOPE)
+    design = np.column_stack([slope[sit]] + [(sit == j).astype(float) for j in range(1, len(slope))])
+    team = p["offence"].to_numpy()
+    # Each team's habits and each game's plan, in turn: for normal shrinkage this converges
+    # to fitting both together.
+    planned = sit <= 2
+    game = (p["game"].astype(str) + "|" + p["offence"].astype(str)).to_numpy()[planned]
+    plan = np.zeros(len(p))
+    for _ in range(4):
+        b = _logit_shifts(logit + plan, y, team, design, (LEAN_SD,) + PASS_OWN_SD)
+        habit = np.einsum("ij,ij->i", design, b.reindex(team).to_numpy())
+        if model.plan_sd <= 0:
+            break
+        g = _logit_shift(logit[planned] + habit[planned], y[planned], game, model.plan_sd)
+        plan[planned] = g.reindex(game).to_numpy()
+    own = np.column_stack([np.zeros(len(b)), b.to_numpy()[:, 1:]])
+    return pd.DataFrame(b.to_numpy()[:, :1] * slope + own, index=b.index, columns=list(M.PASS_SITUATIONS))
 
 
 # How much real teams' tempo habits differ, lasting from one half of a season to the other
@@ -75,6 +112,32 @@ def _logit_shift(logit: np.ndarray, y: np.ndarray, team: np.ndarray, prior_sd: f
         if np.abs(step).max() < 1e-6:
             break
     return pd.Series(b, index=names)
+
+
+def _logit_shifts(logit: np.ndarray, y: np.ndarray, team: np.ndarray, design: np.ndarray,
+                  prior_sd) -> pd.DataFrame:
+    """Each team's shifts b, one per column of `design`, such that a choice's log-odds are
+    `logit` + design @ b, best fitting its choices `y` (0/1), each shrunk toward 0 by a
+    normal prior with sd `prior_sd` (one per column, all above 0)."""
+    codes, names = pd.factorize(team)
+    n, k = len(names), design.shape[1]
+    prec = 1.0 / np.asarray(prior_sd, float) ** 2
+    b = np.zeros((n, k))
+    for _ in range(60):
+        q = 1.0 / (1.0 + np.exp(-np.clip(logit + np.einsum("ij,ij->i", design, b[codes]), -30, 30)))
+        r, w = y - q, q * (1 - q)
+        grad = np.column_stack([np.bincount(codes, design[:, j] * r, n) for j in range(k)]) - b * prec
+        hess = np.empty((n, k, k))
+        for j in range(k):
+            for m in range(j, k):
+                hess[:, j, m] = hess[:, m, j] = np.bincount(codes, design[:, j] * design[:, m] * w, n)
+        hess += np.diag(prec)
+        # Damped as in _logit_shift.
+        step = np.clip(np.linalg.solve(hess, grad[..., None])[..., 0], -1.0, 1.0)
+        b = b + step
+        if np.abs(step).max() < 1e-6:
+            break
+    return pd.DataFrame(b, index=names)
 
 
 def _shrunk_mean(resid: pd.Series, team: np.ndarray, prior_sd: float) -> pd.Series:
@@ -125,7 +188,7 @@ def team_tempo(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
 
 def team_style(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     """Every team's style (one row per team, columns STYLE) from its real games."""
-    return team_tempo(log, model).join(team_lean(log, model), how="outer").fillna(0.0)[list(STYLE)]
+    return team_tempo(log, model).join(team_pass(log, model), how="outer").fillna(0.0)[list(STYLE)]
 
 
 class QualityMap:
@@ -141,8 +204,10 @@ class QualityMap:
     straight line says). Each game's two qualities are then solved for together, by
     Newton's method."""
 
-    # A little wider than real teams' (lean 0.15, pace 0.9 to 1.0, hurry 1.2, the rest below).
-    STYLE_SD = {"lean": 0.2, "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8}
+    # A little wider than real teams' (pass habits 0.2 to 0.45, pace 1.0, hurry 1.2, the rest
+    # below).
+    STYLE_SD = {"lean": 0.3, "lean_red_zone": 0.5, "lean_third": 0.55, "lean_half_end": 0.55, "lean_game_end": 0.4,
+                "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8}
     QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
                      "opponent's squared")
 
