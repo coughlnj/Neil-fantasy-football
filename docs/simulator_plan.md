@@ -31,7 +31,7 @@ pytest tests/test_nflsim.py               # rules every simulated game must obey
 
 `check` fits the models and replays every 2025–26 regular-season game twice, each
 with its betting line and each team's habits (pass rates by situation, no-huddle use and
-pace). It then trains a classifier (gradient-boosted trees, 5-fold cross-validation) to
+pace, and its head coach's fourth-down and two-point habits). It then trains a classifier (gradient-boosted trees, 5-fold cross-validation) to
 tell real from simulated at three levels:
 
 - **Games.** Plays, pass rate, yards per play, points, margin, drives, three-and-outs,
@@ -53,7 +53,9 @@ into even and odd weeks. A lasting habit is what carries over from one half to t
 other: across teams, the covariance of their figures in the two halves, each against
 the rest of the league that season. Each half is replayed twice, with every team's
 habits measured on the other half, and compared with the real games of the same half.
-For each habit the command prints:
+A head coach's fourth-down and two-point habits with the team last from season to
+season, and half a season shows too few calls, so those are measured on all of the
+coach's other games with the team. For each habit the command prints:
 
 - how much real and simulated teams' lasting habits differ (sd);
 - the reliability of half a season: the share of the spread between teams in one half
@@ -93,24 +95,25 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Lines priced with each team's style; what the line doesn't know, drawn per game (phase 1b step 7) | 0.67 ± 0.02 | 0.59 | 0.63 |
 | Each team's no-huddle use and pace (phase 2 step 1) | 0.64 ± 0.03 | 0.59 | 0.63 |
 | Boosted pass-or-run model; each team's pass rates by situation, and its game plan (phase 2 step 2) | 0.64 ± 0.03 | 0.58 | 0.63 |
+| Each head coach's fourth-down and two-point habits with the team (phase 2 step 3) | 0.64 ± 0.03 | 0.58 | 0.63 |
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 930 real team-games:
 
-| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 | After phase 2 step 1 | After phase 2 step 2 |
-|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|---------------------:|---------------------:|
-| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 | 0.56 | 0.51 |
-| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 | 22.3 | 22.4 |
-| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 | 61.4 | 61.4 |
-| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 | 36.7 | 36.6 |
-| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% | 63.9% | 63.8% |
-| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 | 6.97 | 6.95 |
-| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 | 0.78 | 0.78 |
-| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 | 2.46 | 2.44 |
-| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 | 3.83 | 3.80 |
-| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 | 118 | 118 |
-| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 | 13.7 | 13.9 |
-| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 | 13.9 | 14.2 |
+| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 | After phase 2 step 1 | After phase 2 step 2 | After phase 2 step 3 |
+|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|---------------------:|---------------------:|---------------------:|
+| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 | 0.56 | 0.51 | 0.52 |
+| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 | 22.3 | 22.4 | 22.5 |
+| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 | 61.4 | 61.4 | 61.4 |
+| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 | 36.7 | 36.6 | 36.7 |
+| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% | 63.9% | 63.8% | 63.8% |
+| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 | 6.97 | 6.95 | 6.95 |
+| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 | 0.78 | 0.78 | 0.77 |
+| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 | 2.46 | 2.44 | 2.45 |
+| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 | 3.83 | 3.80 | 3.79 |
+| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 | 118 | 118 | 118 |
+| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 | 13.7 | 13.9 | 13.6 |
+| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 | 13.9 | 14.2 | 14.1 |
 
 The real column changed with step 6. It has 28 more team-games (the 2026 season has
 gone on; the earlier columns were measured against 902). Its points are now the final
@@ -129,7 +132,7 @@ can no longer tell them apart. No mean moved beyond noise; the spreads did. Each
 pass rates by situation and its game plan (phase 2 step 2) make its pass volume move
 from game to game more as real teams' does: dropbacks per team-game have an sd of 7.6
 (step 1 7.1, real 8.3), and the share of a team's plays that are dropbacks 9.9 points
-(9.1, real 10.2).
+(9.1, real 10.2). Step 3's AUCs ranged from 0.49 to 0.55, and no mean moved beyond noise.
 
 The new engine's box scores are now a little closer to real than the old engine's,
 and it also produces a full play-by-play the old engine cannot: the game clock and
@@ -150,9 +153,9 @@ engine's spreads of totals and margins now match real games.
 The engine plays 2,000 games in 5.7–6.1 seconds on one thread, with or without team
 habits. Phase 2 step 2 made it about 10% slower: its boosted pass-or-run model costs more
 to ask than the logistic one it replaced (step 1 took 5.1–5.5, step 7 5.2–6.1; in earlier
-runs step 6's code took 5.8 and step 5's 5.3). Timings move by about half a second
-between runs. Each replay, `check` included, first builds the QualityMap from 40,000
-simulated games: about 80 seconds (70 before step 2).
+runs step 6's code took 5.8 and step 5's 5.3). Step 3 added nothing (5.7–5.9). Timings
+move by about half a second between runs. Each replay, `check` included, first builds
+the QualityMap from 40,000 simulated games: about 80 seconds (70 before step 2).
 
 ## What the engine does now
 
@@ -180,8 +183,10 @@ simulated games: about 80 seconds (70 before step 2).
   timeouts, whether the offence went to the line without a huddle, and how urgent the
   margin is for the minutes left; phase 2 step 2); fourth down (punt,
   field goal or go: one boosted model on the same inputs as the clock decisions, so
-  late in a game the choice turns on the score and the clock together); field-goal
-  accuracy; going for two. When a play ends, the defence may call a timeout.
+  late in a game the choice turns on the score and the clock together. It is fitted on
+  fourth downs without a flag before the snap, and the engine turns 6.6% of the plays
+  it calls into such flags, so it asks for a play that much more often; phase 2 step 3);
+  field-goal accuracy; going for two. When a play ends, the defence may call a timeout.
   Otherwise the offence makes one choice,
   fitted to real snaps: huddle, hurry to the line, spike, or call a timeout. This
   sets no-huddle use at every score, not only late. The defence's timeout, the
@@ -230,9 +235,16 @@ simulated games: about 80 seconds (70 before step 2).
   - how often it goes to the line without a huddle: a shift to the offence's choice on
     first to third down outside the end of each half, with a shift of its own when down
     9 or more;
-  - how many seconds it lets run before a huddled snap, and before a no-huddle one.
+  - how many seconds it lets run before a huddled snap, and before a no-huddle one;
+  - its head coach's habits with the team: going for it on fourth down over the
+    engine's model, outside the end of each half and, at 0.45 of that strength plus a
+    part of its own, in the last two minutes of the first half, the last five of the
+    game and overtime; and going for two after a touchdown. These last from season to
+    season, so they are measured on all of the coach's games with the team (in `teams`,
+    all but the half replayed; in `check`, the seasons the engine is fitted on).
 
-  The tempo habits came with phase 2 step 1, the pass habits by situation with step 2.
+  The tempo habits came with phase 2 step 1, the pass habits by situation with step 2,
+  and the coach's habits with step 3.
 - **What the line doesn't know.** Each game draws its own conditions around the line:
   each offence's edge moves by a draw with an sd of 0.08 (its form on the day, about
   1.6 points), and both move together by one with an sd of 0.10 (conditions both
@@ -247,8 +259,8 @@ simulated games: about 80 seconds (70 before step 2).
 
 Measured by `check`, which prints most of these, on the 2025–26 replays (each game
 twice, averaged over two seeds) against the real games. Figures are per game, real
-first, and after step 6 unless marked; neither step 7 nor phase 2 steps 1 and 2 moved
-gaps 1 and 2 beyond noise. Gap 3 comes from replaying every 2021–26 game (`teams`).
+first, and after step 6 unless marked; neither step 7 nor phase 2 steps 1 to 3 moved
+gaps 1 and 2 by much. Gap 3 comes from replaying every 2021–26 game (`teams`).
 
 1. **Too many plays:** 121.2 against 123.2 (rush and pass plays in regulation: 120.4
    against 122.5), 21.0 drives against 21.5, 7.3 punts against 7.6. Steps 1–3 of
@@ -262,7 +274,10 @@ gaps 1 and 2 beyond noise. Gap 3 comes from replaying every 2021–26 game (`tea
    points and has not been tried for plays. Step 4b added 0.15 punts: its fourth-down
    model calls as offences did over 2021–26, and 2025–26 offences go for it more often
    in midfield (27% of fourth downs between the 45s against 24% in 2021–24). Weighting
-   recent seasons in that model did not predict 2025–26 better.
+   recent seasons in that model did not predict 2025–26 better. After phase 2 step 3
+   (three seeds) the engine punts 7.54 times a game (step 2 7.66) and tries 3.94 field
+   goals (3.84, real 4.09): each nearer real by about two standard errors. It goes for
+   it on 3.02 fourth downs a game (3.01, real 3.07).
 2. **The end of each half.** Steps 4 and 4b fixed how offences choose between
    huddling, hurrying, spiking and a timeout, how often they pass, what they do on
    fourth down, how late plays turn out, and when they let a half run out. What is
@@ -803,25 +818,26 @@ half of a season to the other, and how much of each the engine reproduced. Pass 
 are over the engine's pass-or-run model in the same situation, and fourth downs over its
 fourth-down model. Differences are in percentage points unless marked.
 
-| Habit | Real teams differ (sd) | Reliability of half a season | Share reproduced before phase 2 | After step 1 | Slope after step 1 | After step 2 | Slope after step 2 |
-|-------|-----------------------:|-----------------------------:|--------------------------------:|-------------:|-------------------:|-------------:|-------------------:|
-| Pass rate over expected | 4.0 | 0.75 | 0.54 | 0.52 | 1.35 | 0.77 | 0.99 |
-| – early downs, within 8 points | 4.8 | 0.63 | 0.47 | 0.49 | 1.06 | 0.75 | 0.92 |
-| – third and fourth downs, within 8 | 4.0 | 0.49 | 0.22 | 0.18 | – | 0.64 | 1.01 |
-| – inside the opponent's 20 | 7.0 | 0.64 | 0.26 | 0.25 | – | 0.62 | 1.06 |
-| No-huddle share | 8.4 | 0.93 | 0.01 | 0.88 | 1.06 | 0.89 | 1.05 |
-| – within 8 points | 8.6 | 0.94 | 0.01 | 0.90 | 1.04 | 0.90 | 1.04 |
-| – behind by 9+ | 9.0 | 0.59 | −0.03 | 0.85 | 0.88 | 0.80 | 0.98 |
-| Seconds between snaps, huddled | 1.0 s | 0.80 | 0.51 | 0.85 | 0.99 | 0.83 | 0.99 |
-| – no huddle | 2.5 s | 0.56 | −0.02 | 0.63 | 1.04 | 0.57 | 0.89 |
-| Shotgun share, within 8 points | 11.6 | 0.91 | −0.01 | 0.02 | – | 0.03 | – |
-| Fourth downs: goes for it over expected | 2.5 | 0.43 | 0.02 | −0.01 | – | −0.02 | – |
+| Habit | Real teams differ (sd) | Reliability of half a season | Share reproduced before phase 2 | After step 1 | Slope after step 1 | After step 2 | Slope after step 2 | After step 3 | Slope after step 3 |
+|-------|-----------------------:|-----------------------------:|--------------------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|
+| Pass rate over expected | 4.0 | 0.75 | 0.54 | 0.52 | 1.35 | 0.77 | 0.99 | 0.76 | 1.02 |
+| – early downs, within 8 points | 4.8 | 0.63 | 0.47 | 0.49 | 1.06 | 0.75 | 0.92 | 0.75 | 0.99 |
+| – third and fourth downs, within 8 | 4.0 | 0.49 | 0.22 | 0.18 | – | 0.64 | 1.01 | 0.61 | 1.03 |
+| – inside the opponent's 20 | 7.0 | 0.64 | 0.26 | 0.25 | – | 0.62 | 1.06 | 0.61 | 1.10 |
+| No-huddle share | 8.4 | 0.93 | 0.01 | 0.88 | 1.06 | 0.89 | 1.05 | 0.91 | 1.05 |
+| – within 8 points | 8.6 | 0.94 | 0.01 | 0.90 | 1.04 | 0.90 | 1.04 | 0.91 | 1.03 |
+| – behind by 9+ | 9.0 | 0.59 | −0.03 | 0.85 | 0.88 | 0.80 | 0.98 | 0.89 | 0.97 |
+| Seconds between snaps, huddled | 1.0 s | 0.80 | 0.51 | 0.85 | 0.99 | 0.83 | 0.99 | 0.85 | 0.97 |
+| – no huddle | 2.5 s | 0.56 | −0.02 | 0.63 | 1.04 | 0.57 | 0.89 | 0.64 | 0.90 |
+| Shotgun share, within 8 points | 11.6 | 0.91 | −0.01 | 0.02 | – | 0.03 | – | 0.01 | – |
+| Fourth downs: goes for it over expected | 2.5 | 0.43 | 0.02 | −0.01 | – | −0.02 | – | 0.72 | 0.85 |
+| – outside the end of each half | 2.9 | 0.47 | – | – | – | – | – | 0.73 | 1.03 |
 
 Shares carry standard errors of 0.01 to 0.07 and slopes of 0.03 to 0.17; a slope is left
-out where the engine's teams barely differ. Step 2's columns average two seeds; one seed
-moves a share by up to 0.07 and a slope by up to 0.15. From step 2 the pass rows are over
-the engine's new pass-or-run model, over which real teams differ by about as much (step 2
-below). Before phase 2:
+out where the engine's teams barely differ. Step 2's and step 3's columns average two
+seeds; one seed moves a share by up to 0.07 and a slope by up to 0.15 (the fourth-down
+shares by 0.09). From step 2 the pass rows are over the engine's new pass-or-run model,
+over which real teams differ by about as much (step 2 below). Before phase 2:
 
 - The pass lean reproduced about half of real teams' lasting pass rates, and it was
   played too timidly (slope 1.49). Teams also differ by situation beyond their overall
@@ -967,11 +983,88 @@ below). Before phase 2:
    - The engine is about 10% slower (2,000 games in 5.7–6.1 seconds).
    - Still open: the late cells the model misses (above), and the total's small pull on
      the game plan, which the engine leaves out.
-3. **Fourth downs and two-point tries by head coach.** Next. Real teams differ by 2.5 points in
-   going for it over the model, and the engine has none of it. Measured by head coach
-   (nflverse's `home_coach` and `away_coach`), a habit can carry across seasons and
-   teams, which half-seasons alone are too short to show for two-point tries.
-4. **Shotgun, play-action and personnel.** Shotgun use differs by 11.6 points between
+3. **Fourth downs and two-point tries by head coach.** Done. Measured on 2021–26 as
+   shifts in log-odds over the engine's own models: going for it on fourth down (against
+   punting or kicking a field goal; 22,131 calls) and going for two after a touchdown
+   (7,777), by head coach and team (nflverse's `home_coach` and `away_coach`).
+   - **A fourth-down habit belongs to the coach with the team.** Across half-seasons a
+     team's habit has an sd of 0.46 (reliability 0.43). The same coach with the same team
+     carries it from season to season just as strongly, and without fading: covariance
+     0.22 a season apart and 0.21 two to five apart (± 0.03). The next coach of the team
+     inherits none of it (0.01 ± 0.02), and the eight coaches who led two teams over
+     2021–26 took none of it with them (−0.01 ± 0.02). Outside the last two minutes of
+     the first half, the last five of the game and overtime, the pair's habit has an sd
+     of 0.54. In those late windows half a season shows no lasting habit (covariance
+     −0.02 ± 0.08), but seasons do: the late habit follows the usual one at 0.45 of its
+     strength plus a part of its own (sd 0.28). One shift serves the whole field: the
+     habit on fourth and 1–2 correlates 0.97 with the one on longer fourth downs, the one
+     in the offence's own half 0.63 with the one at the opponent's 31–50, and that one
+     0.76 with the one inside the 30. The extremes: Dan Campbell's Lions +1.1 (where the
+     model says one fourth down in five, about two in five), Nick Sirianni's Eagles +0.8,
+     Bill Belichick's Patriots −1.0 (one in twelve).
+   - **Two-point tries** are too few for half a season to show a habit (reliability
+     0.04), but the same coach with the same team carries one from season to season: sd
+     0.33 (covariance 0.11 ± 0.035). The team may keep some of it under the next coach
+     (0.04 ± 0.03), and a coach may take some to a new team (0.07 ± 0.05): too uncertain
+     to use.
+   - **The data.** nflverse lists interim head coaches for 2021–23 but not for 2024: it
+     gives Robert Saleh for all of the Jets' 2024 season (Jeff Ulbrich from week 6) and
+     Dennis Allen for all of the Saints' (Darren Rizzi from week 10).
+     `realdata.INTERIM_COACHES` corrects those two. Changes during 2025 and 2026 are
+     taken as nflverse lists them.
+
+   The engine plays each head coach's habits with the team (`teams.team_calls`;
+   `simulate` takes `go`, `go_late` and `two_point`), measured on all of the pair's games
+   (in `teams` all but the half replayed, before it and after; in `check` the seasons the
+   engine is fitted on). Each is shrunk toward the league with the spreads above as
+   priors, the usual and the late fourth-down habit fitted together; a coach new to the
+   team plays the league's. Fitted this way on the other games, the habits predict real
+   calls they have not seen at the right strength: a slope in log-odds of 0.99 ± 0.07
+   outside the late windows (17,482 calls), 0.73 ± 0.24 in them (4,649) and 1.13 ± 0.30
+   on two-point tries (3.8 standard errors from none).
+
+   Reading the habits back from simulated games found a bias in the engine. Its
+   fourth-down model is fitted on fourth downs without a flag before the snap, but the
+   engine turns 6.6% of the plays it calls into such flags, so its offences went for it
+   0.6 points less often than the model says (−0.05 in log-odds), whatever their habit.
+   It now asks for a play 1 / (1 − 0.066) times as often, and with no habits goes for it
+   as the model does.
+
+   The QualityMap prices the new habits as it does the others (54 terms). Two
+   league-style teams land 0.09 points under a 22.5–22.5 line, two that go for it 0.8
+   more than the league (0.36 more late) 0.07 under, two that go 0.8 less 0.19 under, and
+   two-point habits of ±0.5 within 0.11.
+
+   Results (two seeds of `teams`; the table above; `check` and the box scores in the
+   tables at the top):
+   - Fourth downs: the engine reproduces 0.73 of real teams' lasting habit within a
+     season outside the late windows (the two seeds 0.81 and 0.64), at a slope of 1.03,
+     and 0.72 over all fourth downs (before 0.02) at 0.85: the late windows, where half a
+     season shows no lasting habit, pull that slope down. Both beat the reliability of
+     half a season (0.43 and 0.47), since each habit is measured on the pair's other
+     seasons too. Measured across seasons instead, the engine reproduces 0.73 to 0.92
+     outside the late windows (slopes 0.95 and 1.11). Two-point tries last too little
+     within a season to measure there.
+   - `check` AUCs (three seeds): games 0.60 to 0.67, drives 0.57 to 0.58, plays 0.63; box
+     scores 0.49 to 0.55 (four seeds). No change beyond noise. The engine punts 7.54
+     times a game (step 2 7.66, real 7.31) and tries 3.94 field goals (3.84, real 4.09),
+     each nearer real by about two standard errors; it goes for it on 3.02 fourth downs a
+     game (3.01, real 3.07).
+   - How the two teams in a game move together: plays −0.55, pass share −0.36, first
+     downs −0.20 (step 2 −0.54, −0.34 and −0.19).
+   - Two pass rows moved by chance. The last two minutes of the first half reproduce 0.50
+     (step 2 0.68): one run moves this share by about 0.07, and the quality map moves how
+     strongly a replay reads the lean back (by about 0.005 per unit of lean). Replays on
+     five quality maps fitted with the flag fix read the lean back at 0.126 per unit, on
+     eight fitted without it at 0.133 (± 0.003 and 0.002); played alone, with every other
+     habit random, the engine plays the lean identically with and without the fix (0.132
+     and 0.133). The last five minutes of the game reproduce 0.42 at a slope of 0.72
+     (step 2 0.48 and 0.97); its slope ranges from 0.7 to 1.6 between seeds.
+   - The engine is no slower (2,000 games in 5.7–5.9 seconds).
+   - Still open: changes of head coach during 2025 and 2026 that nflverse may not list;
+     and a coach who has just joined a team plays the league's habits until the team's
+     games show the coach's own.
+4. **Shotgun, play-action and personnel.** Next. Shotgun use differs by 11.6 points between
    teams (reliability 0.91); whether plays from the shotgun turn out differently in the
    engine's pools is still to measure. Play-action and personnel groupings need FTN
    charting and participation data, which phase 3 needs for player usage too.

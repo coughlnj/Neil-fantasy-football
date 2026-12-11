@@ -18,7 +18,7 @@ COLUMNS = [
     "field_goal_result", "kick_distance", "extra_point_result", "two_point_conv_result", "two_point_attempt",
     "qb_spike", "qb_kneel", "qb_scramble", "sack", "no_huddle", "shotgun", "timeout_team", "posteam_score",
     "defteam_score", "spread_line", "total_line", "air_yards", "pass_attempt", "rush_attempt", "return_touchdown",
-    "touchback", "desc", "aborted_play", "timeout",
+    "touchback", "desc", "aborted_play", "timeout", "home_coach", "away_coach",
 ]
 NOT_EVENTS = ["GAME_START", "END_QUARTER", "END_GAME", "COMMENT"]
 
@@ -149,12 +149,24 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
     return log
 
 
+# Interim head coaches the play-by-play misses: from this week on, the fired coach is still
+# listed for the rest of the season.
+INTERIM_COACHES = {(2024, "NYJ"): ("Jeff Ulbrich", 6), (2024, "NO"): ("Darren Rizzi", 10)}
+
+
 def games_table(p: pd.DataFrame) -> pd.DataFrame:
-    """One row per game: teams, betting lines and the final score."""
+    """One row per game: teams, head coaches and betting lines."""
+    coaches = {c: (c, "first") for c in ("home_coach", "away_coach") if c in p}
     g = p.groupby("game_id").agg(season=("season", "first"), week=("week", "first"), season_type=("season_type", "first"),
                                  home_team=("home_team", "first"), away_team=("away_team", "first"),
-                                 spread_line=("spread_line", "first"), total_line=("total_line", "first"))
-    return g.reset_index().rename(columns={"game_id": "game"})
+                                 spread_line=("spread_line", "first"), total_line=("total_line", "first"), **coaches)
+    g = g.reset_index().rename(columns={"game_id": "game"})
+    if coaches:
+        for (season, team), (coach, week) in INTERIM_COACHES.items():
+            for side in ("home", "away"):
+                fix = (g["season"] == season) & (g[f"{side}_team"] == team) & (g["week"] >= week)
+                g.loc[fix, f"{side}_coach"] = coach
+    return g
 
 
 def load_events(directory: str = "data/raw/pbp", seasons=None) -> tuple[pd.DataFrame, pd.DataFrame]:

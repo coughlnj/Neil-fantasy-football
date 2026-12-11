@@ -400,6 +400,32 @@ def choice_prob(model, x: np.ndarray, n: int = len(CHOICES)) -> np.ndarray:
     return out
 
 
+def fourth_down_calls(log: pd.DataFrame) -> np.ndarray:
+    """Which rows of an event log are fourth downs the offence chose on: a punt, a field goal
+    or a play."""
+    return ((log["down"] == 4) & log["event"].isin(["pass", "sack", "scramble", "run", "punt", "field_goal"])
+            & log["yl"].between(1, 99)).to_numpy()
+
+
+def go_chance(model, f: pd.DataFrame) -> np.ndarray:
+    """The league's chance of going for it on each of these fourth downs (rows of an event
+    log), as the engine asks it: no field goal from beyond the opponent's 47."""
+    x = decision_frame(f["qtr"], f["half_sec"], f["game_sec"], f["off_score"] - f["def_score"], f["off_to"],
+                       f["def_to"], f["clock_before"], f["down"], f["togo"], f["yl"],
+                       run_out(f["half_sec"], f["down"], f["def_to"], False), 0)
+    prob = choice_prob(model.fourth, x, len(FOURTH))
+    prob[:, FIELD_GOAL] *= f["yl"].to_numpy() <= 47
+    return prob[:, GO] / prob.sum(axis=1)
+
+
+def two_point_chance(model, t: pd.DataFrame) -> np.ndarray:
+    """The league's chance of going for two after each of these touchdowns (the extra-point
+    and two-point rows of an event log)."""
+    x = decision_frame(t["qtr"], t["half_sec"], t["game_sec"], t["off_score"] - t["def_score"], t["off_to"],
+                       t["def_to"], STOPPED, 0, 0, 0)
+    return boosted_prob(model.two_point, x)
+
+
 # ---------------------------------------------------------------- the fitted model
 # What a betting line doesn't know, as spreads of the offences' quality drawn once per game:
 # each team's form on the day, and conditions both teams share. Sized in phase 1b step 7 so

@@ -17,6 +17,8 @@ playing habits harder reproduces more of them but pushes the slope below 1. A ha
 measured on more plays than the figure counts can beat the reliability at a slope of 1
 (the engine's pace is measured against the league in the same situation, and its
 no-huddle habit when trailing leans on the team's no-huddle use at every score).
+Fourth-down and two-point habits belong to a head coach with a team and last from season
+to season, so they are measured on all of the pair's games outside the half replayed.
 
     python -m nflsim teams          # replay 2021-26 this way and print the tables
 """
@@ -28,21 +30,24 @@ import pandas as pd
 from . import models as M
 from . import teams as T
 from .benchmark import team_points
-from .log import RUNNING, STOPPED, drives
+from .log import RUNNING, drives, late_window
 
 RP = ["pass", "sack", "scramble", "run"]
 
 
 def name_teams(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     """Add season, week, offence and defence to an event log, real or simulated (simulated
-    games are named '<game>#<rep>')."""
+    games are named '<game>#<rep>'), and the offence's head coach where `games` has them."""
     base = log["game"].astype(str).str.split("#").str[0]
     g = games.set_index("game")
     home = base.map(g["home_team"]).replace(T.TEAM_ALIASES).to_numpy()
     away = base.map(g["away_team"]).replace(T.TEAM_ALIASES).to_numpy()
     at_home = log["home_off"].to_numpy() == 1
-    return log.assign(season=base.map(g["season"]).to_numpy(), week=base.map(g["week"]).to_numpy(),
-                      offence=np.where(at_home, home, away), defence=np.where(at_home, away, home))
+    out = log.assign(season=base.map(g["season"]).to_numpy(), week=base.map(g["week"]).to_numpy(),
+                     offence=np.where(at_home, home, away), defence=np.where(at_home, away, home))
+    if "home_coach" in g:
+        out["coach"] = np.where(at_home, base.map(g["home_coach"]), base.map(g["away_coach"]))
+    return out
 
 
 # The habits, in the order they are reported. Pass rates are over what the league does in
@@ -53,7 +58,8 @@ HABITS = ["pass rate over expected", "  early downs, within 8 points", "  third 
           "  behind by 9+",
           "no-huddle share", "  within 8 points", "  behind by 9+ ", "seconds between snaps, huddled",
           "seconds between snaps, no huddle", "shotgun share, within 8 points",
-          "fourth downs: goes for it over expected", "two-point tries over expected"]
+          "fourth downs: goes for it over expected", "  outside the end of each half", "  end of each half",
+          "two-point tries over expected"]
 
 
 def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
@@ -108,26 +114,22 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     add(HABITS[13], rp & normal & close, e["shotgun"].fillna(0).to_numpy(float))
 
     # Fourth down: punt, field goal or go, over the engine's model of the call.
-    fourth = (down == 4) & e["event"].isin(RP + ["punt", "field_goal"]).to_numpy() & (yl >= 1) & (yl <= 99)
+    fourth = M.fourth_down_calls(e)
     f = e[fourth]
     if len(f):
-        x = M.decision_frame(f["qtr"], f["half_sec"], f["game_sec"], f["off_score"] - f["def_score"], f["off_to"],
-                             f["def_to"], f["clock_before"], f["down"], f["togo"], f["yl"],
-                             M.run_out(f["half_sec"], f["down"], f["def_to"], False), 0)
-        prob = M.choice_prob(model.fourth, x, len(M.FOURTH))
-        prob[:, M.FIELD_GOAL] *= f["yl"].to_numpy() <= 47              # as the engine asks it
         go = np.full(len(e), np.nan)
-        go[fourth] = f["event"].isin(RP).to_numpy(float) - prob[:, M.GO] / prob.sum(axis=1)
+        go[fourth] = f["event"].isin(RP).to_numpy(float) - M.go_chance(model, f)
+        late = late_window(e["qtr"], e["half_sec"], e["game_sec"]) | (qtr >= 5)
         add(HABITS[14], fourth, go)
+        add(HABITS[15], fourth & ~late, go)
+        add(HABITS[16], fourth & late, go)
     # Two-point tries after touchdowns.
     pat = e["event"].isin(["extra_point", "two_point"]).to_numpy()
     t = e[pat]
     if len(t):
-        x = M.decision_frame(t["qtr"], t["half_sec"], t["game_sec"], t["off_score"] - t["def_score"], t["off_to"],
-                             t["def_to"], STOPPED, 0, 0, 0)
         two = np.full(len(e), np.nan)
-        two[pat] = (t["event"] == "two_point").to_numpy(float) - M.boosted_prob(model.two_point, x)
-        add(HABITS[15], pat, two)
+        two[pat] = (t["event"] == "two_point").to_numpy(float) - M.two_point_chance(model, t)
+        add(HABITS[17], pat, two)
     return pd.concat(parts, ignore_index=True)
 
 
@@ -259,15 +261,20 @@ def pair_table(real: pd.DataFrame, sim: pd.DataFrame, boot: int = 200, seed: int
 def replay_halves(model: M.GameModel, real: pd.DataFrame, games: pd.DataFrame, seasons, reps: int = 2, seed: int = 0,
                   qmap: T.QualityMap | None = None, log=lambda msg: None) -> pd.DataFrame:
     """Replay each half of each season (even or odd weeks) with every team's habits measured
-    on the other half. `real`: the real event log with season, week and offence. Returns the
-    simulated log with teams named (`name_teams`)."""
+    on the other half, and its head coach's fourth-down and two-point habits on all of the
+    coach's other games with the team (other seasons too: half a season shows little of
+    them).
+    `real`: the real event log with season, week, offence and coach. Returns the simulated
+    log with teams named (`name_teams`)."""
     qmap = qmap or T.QualityMap(model, seed=seed)
     logs = []
     for season in seasons:
         for half in (0, 1):
-            other = real[(real["season"] == season) & (real["week"] % 2 != half)]
-            style = T.team_style(other, model)
+            this = (real["season"] == season) & (real["week"] % 2 == half)
+            other = real[(real["season"] == season) & ~this]
             part = games[(games["season"] == season) & (games["week"] % 2 == half)]
+            coaches = T.head_coaches(part) if "home_coach" in part else None
+            style = T.team_style(other, model, history=real[~this], coaches=coaches)
             _, sim = T.replay(model, part, style, reps=reps, seed=seed * 10000 + season * 2 + half, qmap=qmap)
             logs.append(sim)
         log(f"replayed {season}")

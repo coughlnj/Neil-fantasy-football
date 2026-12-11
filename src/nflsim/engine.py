@@ -94,7 +94,8 @@ class _Recorder:
 
 def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, run_quality: float = 0.5,
              pass_lean=0.0, lean_red_zone=0.0, lean_third=0.0, lean_half_end=0.0, lean_game_end=0.0, pace=0.0,
-             hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, season_type: str = "REG",
+             hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, go=0.0, go_late=0.0, two_point=0.0,
+             season_type: str = "REG",
              log_games: int = 0, on_play=None, max_steps: int = 700, threads: int | None = 1):
     """Simulate one matchup n times.
 
@@ -113,6 +114,10 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     hurry: added to each offence's log-odds of going to the line without a huddle before
       first to third down, outside the last two minutes of the first half and the last five
       of the game; hurry_behind: the same when down 9 or more. Each per team or shape (2, n).
+    go: added to each offence's log-odds of going for it on fourth down (against punting or
+      kicking a field goal), outside the late windows of each half; go_late: the same in
+      them and in overtime. two_point: added to the log-odds of going for two after a
+      touchdown. Each per team or shape (2, n).
     log_games: keep the event log of this many games (see log.py).
     on_play: optional callback(games, offence, rows, gain, scored, is_run, yl, half) for the
       dropbacks and runs of each step, to attach players (rows index model.plays).
@@ -126,7 +131,7 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     log_games > 0)."""
     style = {"lean": pass_lean, "lean_red_zone": lean_red_zone, "lean_third": lean_third, "lean_half_end": lean_half_end,
              "lean_game_end": lean_game_end, "pace": pace, "hurry": hurry, "hurry_behind": hurry_behind,
-             "hurry_pace": hurry_pace}
+             "hurry_pace": hurry_pace, "go": go, "go_late": go_late, "two_point": two_point}
     if threads is not None:
         from threadpoolctl import threadpool_limits
 
@@ -150,6 +155,9 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     # Named apart from `hurry`, each step's choice to go to the line without a huddle.
     habit_close, habit_behind = _per_game(style["hurry"], n), _per_game(style["hurry_behind"], n)
     hurry_habit = bool(np.any(habit_close != 0) or np.any(habit_behind != 0))
+    # Fourth-down and two-point habits (log-odds shifts), each offence's.
+    go_normal, go_late, two_habit = (_per_game(style[k], n) for k in ("go", "go_late", "two_point"))
+    go_habit, two_on = bool(np.any(go_normal != 0) or np.any(go_late != 0)), bool(np.any(two_habit != 0))
     post = season_type == "POST"
     col = model.plays.columns
     codes = {"plays": np.array([CODE[e] for e in col["event"]]),
@@ -320,7 +328,11 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         team = pos[g]
         diff = score[team, g] - score[1 - team, g]
         x = M.decision_frame(qtr[g], half_sec(g), game_sec(g), diff, tos[team, g], tos[1 - team, g], STOPPED, 0, 0, 0)
-        two = rng.random(len(g)) < M.boosted_prob(model.two_point, x)
+        p = M.boosted_prob(model.two_point, x)
+        if two_on:
+            p = np.clip(p, 1e-6, 1 - 1e-6)
+            p = 1.0 / (1.0 + (1 - p) / p * np.exp(-two_habit[team, g]))
+        two = rng.random(len(g)) < p
         good = rng.random(len(g)) < np.where(two, model.two_point_rate, model.xp_rate)
         for flag, name in ((two, "two_point"), (~two, "extra_point")):
             k = g[flag]
@@ -514,6 +526,13 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         if fourth.any():
             p = M.choice_prob(model.fourth, xo[fourth], len(M.FOURTH))
             p[:, M.FIELD_GOAL] *= yl[g][fourth] <= 47          # a 65-yard try at most
+            # The model's chances are of fourth downs without a flag before the snap, and a
+            # flag (below) can only take the place of a play: ask for one a little more often.
+            p[:, M.GO] /= 1.0 - model.penalty_rate
+            if go_habit:
+                gf, of = g[fourth], off[fourth]
+                late = late_window(qtr[gf], hs[fourth], gs[fourth]) | (qtr[gf] >= 5)
+                p[:, M.GO] *= np.exp(np.where(late, go_late[of, gf], go_normal[of, gf]))
             cum = np.cumsum(p, axis=1)
             call[fourth] = (rng.random(int(fourth.sum()))[:, None] * cum[:, -1:] > cum).sum(axis=1)
         fg = late_fg | (fourth & (call == M.FIELD_GOAL))

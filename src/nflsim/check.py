@@ -34,11 +34,13 @@ def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, rece
     log(f"fitted on {len(fit_seasons)} seasons in {time.time() - t:.0f}s")
     real = events[events["season"].isin(test_seasons)]
     named = T.with_teams(real, games)
+    # Each head coach's fourth-down and two-point habits with a team, from all their games together.
+    history = T.with_teams(events[events["season"].isin(fit_seasons)], games)
     qmap = T.QualityMap(model, seed=seed)
     logs = []
     for season in test_seasons:
         part = named[named["season"] == season]
-        style = T.team_style(part, model)
+        style = T.team_style(part, model, history=history)
         _, sim = T.replay(model, games[games["season"] == season], style, reps=reps, seed=seed + season, qmap=qmap)
         logs.append(sim)
     sim = pd.concat(logs, ignore_index=True)

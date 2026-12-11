@@ -445,6 +445,43 @@ def test_team_pass_habits_are_read_back_from_simulated_games(fitted):
 
 
 @needs_data
+def test_team_call_habits_are_read_back_from_simulated_games(fitted):
+    """Games simulated with known fourth-down and two-point habits give them back, and each
+    team plays the habits of its own head coach with it."""
+    from nflsim import teams as T
+    _, model = fitted
+    style = {"go": (0.6, -0.4), "go_late": (0.5, 0.0), "two_point": (0.5, -0.4)}
+    _, log = simulate(model, 2000, np.random.default_rng(5), quality=(0.0, 0.0), log_games=2000, **style)
+    home = log["home_off"] == 1
+    got = T.team_calls(log.assign(offence=np.where(home, "A", "B"), coach=np.where(home, "a", "b")), model)
+    for name, (a, b) in style.items():
+        tol = 0.3 if name == "go_late" else 0.2
+        assert abs(got.loc["A", name] - a) < tol and abs(got.loc["B", name] - b) < tol, (name, got[name])
+    # One team, two coaches: it plays the habits of the one named.
+    one = log.assign(offence="A", coach=np.where(home, "a", "b"))
+    for coach, (a, b) in (("a", (0.6, 0.5)), ("b", (-0.4, 0.0)), ("c", (0.0, 0.0))):
+        got = T.team_calls(one, model, coaches=pd.Series({"A": coach}))
+        assert abs(got.loc["A", "go"] - a) < 0.2 and abs(got.loc["A", "go_late"] - b) < 0.3, (coach, got)
+
+
+def test_games_table_names_head_coaches():
+    """Head coaches come with each game, with the interim coaches the play-by-play misses."""
+    from nflsim import teams as T
+    from nflsim.realdata import games_table
+    rows = [("2024_05_NYJ_MIN", 5, "NYJ", "MIN", "Robert Saleh", "Kevin O'Connell"),
+            ("2024_06_NYJ_BUF", 6, "BUF", "NYJ", "Sean McDermott", "Robert Saleh"),
+            ("2024_07_NYJ_PIT", 7, "PIT", "NYJ", "Mike Tomlin", "Robert Saleh")]
+    p = pd.DataFrame([{"game_id": g, "season": 2024, "week": w, "season_type": "REG", "home_team": h, "away_team": a,
+                       "spread_line": 0.0, "total_line": 44.0, "home_coach": hc, "away_coach": ac}
+                      for g, w, h, a, hc, ac in rows])
+    g = games_table(p).set_index("game")
+    assert g.loc["2024_05_NYJ_MIN", "home_coach"] == "Robert Saleh"
+    assert g.loc["2024_06_NYJ_BUF", "away_coach"] == "Jeff Ulbrich" == g.loc["2024_07_NYJ_PIT", "away_coach"]
+    assert g.loc["2024_07_NYJ_PIT", "home_coach"] == "Mike Tomlin"
+    assert T.head_coaches(g.reset_index())["NYJ"] == "Jeff Ulbrich"
+
+
+@needs_data
 def test_replayed_teams_keep_their_tempo(fitted):
     """Replaying a season, each half with the habits of the other: teams go without a huddle
     as differently from each other as real teams do, and one team's no-huddle use no

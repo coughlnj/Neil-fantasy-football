@@ -13,6 +13,12 @@ A team's style (`team_style`), one column per habit:
                 or more
   hurry_behind  the same when down 9 or more
   hurry_pace    seconds it lets run before a snap without a huddle, over the league
+  go            how much more often (log-odds) it goes for it on fourth down than the league
+                in the same situation, outside the late windows of each half
+  go_late       the same in the late windows and overtime
+  two_point     how much more often (log-odds) it goes for two after a touchdown
+The last three belong to the head coach with that team: they are measured on all of the
+pair's games (`team_calls`).
 And its strength:
   quality       how much better (or worse) an offence's plays turn out, set so the simulated
                 scoring matches what the betting line expects
@@ -27,7 +33,7 @@ from .engine import simulate
 from .log import RUNNING, late_window
 
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX", "OAK": "LV", "SD": "LAC", "STL": "LAR"}
-STYLE = M.PASS_SITUATIONS + ("pace", "hurry", "hurry_behind", "hurry_pace")
+STYLE = M.PASS_SITUATIONS + ("pace", "hurry", "hurry_behind", "hurry_pace", "go", "go_late", "two_point")
 ENGINE_NAMES = {"lean": "pass_lean"}            # the engine's keyword where it differs
 
 
@@ -37,12 +43,24 @@ def engine_style(style: dict | None) -> dict:
 
 
 def with_teams(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
-    """Add the offence's and defence's team names to an event log of real games."""
-    g = games.set_index("game")[["home_team", "away_team"]]
+    """Add the offence's and defence's team names to an event log of real games, and the
+    offence's head coach where `games` has them."""
+    g = games.set_index("game")
     home = log["game"].map(g["home_team"]).replace(TEAM_ALIASES)
     away = log["game"].map(g["away_team"]).replace(TEAM_ALIASES)
-    off = np.where(log["home_off"] == 1, home, away)
-    return log.assign(offence=off, defence=np.where(log["home_off"] == 1, away, home))
+    at_home = log["home_off"] == 1
+    out = log.assign(offence=np.where(at_home, home, away), defence=np.where(at_home, away, home))
+    if "home_coach" in g:
+        out["coach"] = np.where(at_home, log["game"].map(g["home_coach"]), log["game"].map(g["away_coach"]))
+    return out
+
+
+def head_coaches(games: pd.DataFrame) -> pd.Series:
+    """Each team's head coach in `games` (the one who coached most of them)."""
+    sides = [games[[f"{side}_team", f"{side}_coach"]].set_axis(["team", "coach"], axis=1) for side in ("home", "away")]
+    g = pd.concat(sides, ignore_index=True)
+    g["team"] = g["team"].replace(TEAM_ALIASES)
+    return g.groupby("team")["coach"].agg(lambda c: c.value_counts().index[0])
 
 
 # How much real teams' pass habits differ, lasting from one half of a season to the other
@@ -186,9 +204,57 @@ def team_tempo(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     return out.fillna(0.0)
 
 
-def team_style(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
-    """Every team's style (one row per team, columns STYLE) from its real games."""
-    return team_tempo(log, model).join(team_pass(log, model), how="outer").fillna(0.0)[list(STYLE)]
+# How much real head coaches' fourth-down and two-point habits differ (2021-26), in log-odds
+# over the engine's models. A habit belongs to a coach with a team: it carries from one
+# season to the next as fully as from one half of a season to the other, and two to five
+# seasons apart nearly as much, but not to the team's next coach (covariance 0.01 +/- 0.02)
+# nor, for the eight coaches who moved, to their next team. Going for it on fourth down,
+# outside the late windows of each half: sd 0.54. In them the habit follows that one 0.45
+# times as strongly, plus a part of its own (sd 0.28). Going for two: sd 0.33, too little
+# to see in half a season (one season shows a seventh of it), so it is measured on all of
+# the pair's seasons.
+GO_SD, GO_LATE_SLOPE, GO_LATE_OWN_SD = 0.54, 0.45, 0.28
+TWO_POINT_SD = 0.33
+
+
+def team_calls(log: pd.DataFrame, model: M.GameModel, coaches: pd.Series | None = None) -> pd.DataFrame:
+    """Each team's fourth-down and two-point habits (go, go_late, two_point): log-odds shifts
+    over the engine's models, measured on the real games in `log` (columns offence and coach)
+    of each head coach with each team, and shrunk toward the league by how much coaches
+    differ. `coaches` names the coach whose habits each team plays (team -> coach; by
+    default the one who called most of its plays in `log`); a team whose coach has no games
+    with it in `log` plays the league's."""
+    pair = (log["offence"].astype(str) + "|" + log["coach"].astype(str)).to_numpy()
+    fourth = M.fourth_down_calls(log)
+    f = log[fourth]
+    p = np.clip(M.go_chance(model, f), 1e-6, 1 - 1e-6)
+    late = (late_window(f["qtr"], f["half_sec"], f["game_sec"]) | (f["qtr"] >= 5)).to_numpy()
+    design = np.column_stack([np.where(late, GO_LATE_SLOPE, 1.0), late.astype(float)])
+    b = _logit_shifts(np.log(p / (1 - p)), f["event"].isin(["pass", "sack", "scramble", "run"]).to_numpy(float),
+                      pair[fourth], design, (GO_SD, GO_LATE_OWN_SD))
+    calls = pd.DataFrame({"go": b[0], "go_late": GO_LATE_SLOPE * b[0] + b[1]})
+    pat = log["event"].isin(["extra_point", "two_point"]).to_numpy()
+    t = log[pat]
+    p = np.clip(M.two_point_chance(model, t), 1e-6, 1 - 1e-6)
+    two = _logit_shift(np.log(p / (1 - p)), (t["event"] == "two_point").to_numpy(float), pair[pat], TWO_POINT_SD)
+    calls = calls.join(two.rename("two_point"), how="outer").fillna(0.0)
+    if coaches is None:
+        coaches = log.groupby("offence")["coach"].agg(lambda c: c.value_counts().index[0])
+    out = calls.reindex((coaches.index.astype(str) + "|" + coaches.astype(str)).to_numpy()).fillna(0.0)
+    return out.set_axis(coaches.index)
+
+
+def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | None = None,
+               coaches: pd.Series | None = None) -> pd.DataFrame:
+    """Every team's style (one row per team, columns STYLE) from its real games: pass and
+    tempo habits from `log`; fourth-down and two-point habits from its head coach's games
+    with the team in `history` (default: `log`), for the coaches in `coaches` (see
+    `team_calls`). Without coaches in the log those are the league's."""
+    style = team_tempo(log, model).join(team_pass(log, model), how="outer")
+    history = log if history is None else history
+    if "coach" in history:
+        style = style.join(team_calls(history, model, coaches), how="outer")
+    return style.reindex(columns=list(STYLE)).fillna(0.0)
 
 
 class QualityMap:
@@ -204,10 +270,11 @@ class QualityMap:
     straight line says). Each game's two qualities are then solved for together, by
     Newton's method."""
 
-    # A little wider than real teams' (pass habits 0.2 to 0.45, pace 1.0, hurry 1.2, the rest
-    # below).
+    # A little wider than real teams' (pass habits 0.2 to 0.45, pace 1.0, hurry 1.2, going for
+    # it on fourth down 0.54, the rest below).
     STYLE_SD = {"lean": 0.3, "lean_red_zone": 0.5, "lean_third": 0.55, "lean_half_end": 0.55, "lean_game_end": 0.4,
-                "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8}
+                "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8, "go": 0.7, "go_late": 0.45,
+                "two_point": 0.45}
     QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
                      "opponent's squared")
 
