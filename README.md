@@ -328,14 +328,14 @@ Links between offenses and the opposing defense were checked with both sides adj
 
 Known gaps: teammates still move together a little less than in real games, since receivers do not share good days; the two lead running backs move against each other a little too much (-0.09 against -0.03 over 2019-2025), since lead backs leave very early twice as often as in real games (under a quarter of their usual snaps: 3.2% against 1.6%); passing yardage still varies a little less than in real games (63.1 against 66.6 around the line), and four-touchdown passing games are a little rare (4.3% against 5.2%); and every play is independent given the situation.
 
-## Game simulator in development (nflsim)
+## Scrimmage: the game simulator in development
 
-`src/nflsim/` is a new simulator, built as its own package, that plays games snap by snap with the real game clock, play clock, timeouts, two-minute drill, kneel-downs, spikes and overtime rules. The aim is a play-by-play that cannot be told from a real one. It is not used by the weekly run yet. The plan, the realism measures and progress so far are in `docs/simulator_plan.md`.
+Scrimmage (`src/scrimmage/`) is a new simulator, built as its own package, that plays games snap by snap with the real game clock, play clock, timeouts, two-minute drill, kneel-downs, spikes and overtime rules. The aim is a play-by-play that cannot be told from a real one. It is not used by the weekly run yet. The plan, the realism measures and progress so far are in `docs/simulator_plan.md`.
 
 ```
 pip install -e ".[dev,sim]"
-python -m nflsim check        # replay the 2025-26 games and report how real the simulated ones look, and the known gaps
-python -m nflsim teams        # each team's habits (pass rates, no-huddle use, pace, fourth downs, two-point tries, shotgun, play-action, personnel, how its dropbacks end), real against simulated
+python -m scrimmage check        # replay the 2025-26 games and report how real the simulated ones look, and the known gaps
+python -m scrimmage teams        # each team's habits (pass rates, no-huddle use, pace, fourth downs, two-point tries, shotgun, play-action, personnel, how its dropbacks end), real against simulated
 ```
 
 Each team plays its own habits: how much it passes over the league in the same situation (on early downs, in the red zone, on third and fourth downs, and at the end of each half), how often it goes without a huddle, and how fast it snaps, huddled or not. How often it goes for it on fourth down and goes for two after a touchdown is its head coach's habit with that team: it lasts from season to season, does not follow the coach to another team, and is not inherited by the next coach. Each game it also draws a game plan that moves its pass rate, as real teams' pass rates move from game to game. It lines up as it does, too: how often it is in the shotgun, uses play-action and puts each personnel grouping on the field. Each snap picks its look first and then a real play of that look, since looks change how plays turn out (a play-action dropback gains about a yard more than another in the same situation). How its dropbacks end is a habit too: how often it is sacked, scrambles, throws at or behind the line and throws 20 yards or more. A dropback picks its ending among the real plays of its look, and then a play that ended that way. Play-action and personnel come from nflverse's FTN charting and participation data (`python scripts/fetch_nflverse.py 2021 2026 participation ftn`); a season not yet published plays the head coach's habits with the team from earlier seasons. `teams` replays each half of every 2021-26 season with the habits measured on the other half (a coach's fourth-down and two-point habits on all of the coach's other games with the team), and reports how much of each real team's lasting habits the simulated games reproduce.
@@ -453,12 +453,12 @@ pytest
 
 ## Layout
 
-| Path          | Contents                                   |
-|---------------|--------------------------------------------|
-| `src/ffsim/`  | The tools                                  |
-| `src/nflsim/` | The game simulator in development          |
-| `contests/`   | Contest definitions                        |
-| `data/`       | Projections; `data/raw/` is not committed  |
-| `notes/`      | Strategy and league notes                  |
-| `docs/`       | Plans                                      |
-| `tests/`      | Automated tests                            |
+| Path             | Contents                                   |
+|------------------|--------------------------------------------|
+| `src/ffsim/`     | The tools                                  |
+| `src/scrimmage/` | The game simulator in development          |
+| `contests/`      | Contest definitions                        |
+| `data/`          | Projections; `data/raw/` is not committed  |
+| `notes/`         | Strategy and league notes                  |
+| `docs/`          | Plans                                      |
+| `tests/`         | Automated tests                            |

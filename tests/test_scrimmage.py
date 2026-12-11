@@ -4,11 +4,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nflsim import benchmark as B
-from nflsim import models as M
-from nflsim.engine import simulate
-from nflsim.log import RESTART, RUNNING, STOPPED, clock_after, drives
-from nflsim.realdata import load_events
+from scrimmage import benchmark as B
+from scrimmage import models as M
+from scrimmage.engine import simulate
+from scrimmage.log import RESTART, RUNNING, STOPPED, clock_after, drives
+from scrimmage.realdata import load_events
 
 REAL_DATA = "data/raw/pbp"
 needs_data = pytest.mark.skipif(not os.path.exists(os.path.join(REAL_DATA, "play_by_play_2025.csv.gz")),
@@ -30,7 +30,7 @@ def test_clock_rules():
 
 
 def test_timeouts_are_put_where_they_were_called():
-    from nflsim.realdata import place_timeouts
+    from scrimmage.realdata import place_timeouts
     rows = [
         ("g1", 1, 4, 70, "RUSH"),
         ("g1", 2, 4, 66, "RUSH"),
@@ -58,7 +58,7 @@ def test_timeouts_are_put_where_they_were_called():
 
 @needs_data
 def test_real_timeouts_come_right_before_a_snap_at_their_clock():
-    from nflsim.realdata import NOT_EVENTS, place_timeouts, read_pbp
+    from scrimmage.realdata import NOT_EVENTS, place_timeouts, read_pbp
     p = read_pbp(REAL_DATA, [2025])
     p = p[p["play_type_nfl"].notna() & ~p["play_type_nfl"].isin(NOT_EVENTS) & p["qtr"].notna()].reset_index(drop=True)
 
@@ -286,7 +286,7 @@ def test_dropback_endings():
 
 
 def test_personnel_groups():
-    from nflsim.realdata import personnel_group
+    from scrimmage.realdata import personnel_group
     assert personnel_group("1 RB, 1 TE, 3 WR") == "11" and personnel_group("6 OL, 2 RB, 1 TE, 1 WR") == "21"
     assert personnel_group("1 C, 1 FB, 2 G, 1 QB, 1 RB, 2 T, 1 TE, 2 WR") == "21"
     assert personnel_group("1 C, 2 G, 1 QB, 1 RB, 2 T, 3 TE, 1 WR") == "13"
@@ -313,7 +313,7 @@ def test_long_gains(fitted):
 
 
 def test_quality_map_solves_both_sides_together():
-    from nflsim import teams as T
+    from scrimmage import teams as T
     qmap = object.__new__(T.QualityMap)
     qmap.names = ("lean", "pace")
     qmap.coef = np.array([23.0, 20.3, -3.9, 1.3, 0.0, 2.2, 2.7, 1.6, 0.0, 0.0, -0.2, -0.17, 0.05, 0.04])
@@ -449,7 +449,7 @@ def test_classifier_cannot_tell_real_from_real(fitted):
 def test_lasting_habits_are_told_from_chance():
     """The habit table finds how much teams really differ, how much of that half a season
     can show, and whether simulated habits are played at the right strength."""
-    from nflsim import tendencies as H
+    from scrimmage import tendencies as H
     rng = np.random.default_rng(0)
     teams = pd.MultiIndex.from_product([range(2021, 2027), [f"T{i}" for i in range(32)]], names=["season", "offence"])
     habit = 0.05 * rng.standard_normal(len(teams))            # each team's lasting habit
@@ -477,7 +477,7 @@ def test_lasting_habits_are_told_from_chance():
 def test_team_tempo_is_read_back_from_simulated_games(fitted):
     """Games simulated with known tempo habits give them back, and the habits stay out of
     the late windows of each half."""
-    from nflsim import teams as T
+    from scrimmage import teams as T
     _, model = fitted
     style = {"hurry": (1.5, -1.0), "hurry_behind": (1.5, -1.0), "pace": (1.0, -1.0), "hurry_pace": (2.0, -2.0)}
     _, log = simulate(model, 600, np.random.default_rng(3), quality=(0.0, 0.0), log_games=600, **style)
@@ -499,7 +499,7 @@ def test_team_tempo_is_read_back_from_simulated_games(fitted):
 @needs_data
 def test_team_pass_habits_are_read_back_from_simulated_games(fitted):
     """Games simulated with known pass habits in each situation give them back."""
-    from nflsim import teams as T
+    from scrimmage import teams as T
     _, model = fitted
     style = {"pass_lean": (0.4, -0.3), "lean_red_zone": (0.8, -0.2), "lean_third": (-0.5, 0.5),
              "lean_half_end": (0.6, 0.0), "lean_game_end": (0.0, 0.4)}
@@ -515,7 +515,7 @@ def test_team_pass_habits_are_read_back_from_simulated_games(fitted):
 def test_team_call_habits_are_read_back_from_simulated_games(fitted):
     """Games simulated with known fourth-down and two-point habits give them back, and each
     team plays the habits of its own head coach with it."""
-    from nflsim import teams as T
+    from scrimmage import teams as T
     _, model = fitted
     style = {"go": (0.6, -0.4), "go_late": (0.5, 0.0), "two_point": (0.5, -0.4)}
     _, log = simulate(model, 2000, np.random.default_rng(5), quality=(0.0, 0.0), log_games=2000, **style)
@@ -536,7 +536,7 @@ def test_team_call_habits_are_read_back_from_simulated_games(fitted):
 def test_team_looks_are_read_back_from_simulated_games(fitted):
     """Games simulated with known look habits give them back. Without habits the engine
     lines up as the league did."""
-    from nflsim import teams as T
+    from scrimmage import teams as T
     events, model = fitted
     style = {"gun": (0.8, -0.6), "play_action": (0.4, -0.3), "pers_12": (0.6, -0.5), "pers_21": (1.5, -1.0),
              "pers_13": (-1.0, 1.0), "gun_run": (1.0, -0.5), "pers_21_run": (1.5, -1.2), "pers_other_run": (-0.8, 0.6)}
@@ -565,7 +565,7 @@ def test_team_endings_are_read_back_from_simulated_games(fitted):
     """Games simulated with known ending habits give them back, whatever each side's quality
     (the second play drawn for quality ends the same way). Without habits the engine's
     dropbacks end as the league's did."""
-    from nflsim import teams as T
+    from scrimmage import teams as T
     events, model = fitted
     style = {"behind": (0.3, -0.25), "deep": (-0.3, 0.25), "sack": (0.35, -0.3), "scramble": (-0.8, 0.7)}
     _, log = simulate(model, 600, np.random.default_rng(7), quality=(0.3, -0.3), log_games=600, endings=style)
@@ -583,8 +583,8 @@ def test_team_endings_are_read_back_from_simulated_games(fitted):
 
 def test_games_table_names_head_coaches():
     """Head coaches come with each game, with the interim coaches the play-by-play misses."""
-    from nflsim import teams as T
-    from nflsim.realdata import games_table
+    from scrimmage import teams as T
+    from scrimmage.realdata import games_table
     rows = [("2024_05_NYJ_MIN", 5, "NYJ", "MIN", "Robert Saleh", "Kevin O'Connell"),
             ("2024_06_NYJ_BUF", 6, "BUF", "NYJ", "Sean McDermott", "Robert Saleh"),
             ("2024_07_NYJ_PIT", 7, "PIT", "NYJ", "Mike Tomlin", "Robert Saleh")]
@@ -603,8 +603,8 @@ def test_replayed_teams_keep_their_tempo(fitted):
     """Replaying a season, each half with the habits of the other: teams go without a huddle
     as differently from each other as real teams do, and one team's no-huddle use no
     longer pushes the other's down."""
-    from nflsim import teams as T
-    from nflsim import tendencies as H
+    from scrimmage import teams as T
+    from scrimmage import tendencies as H
     events, model = fitted
     _, games = load_events(REAL_DATA, [2025])
     games = games[games["season_type"] == "REG"]

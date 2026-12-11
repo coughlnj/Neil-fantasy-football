@@ -25,7 +25,7 @@ same situation (models.look_chances), counted where the data has the tag: play-a
 scrambles, throws at or behind the line, deep throws) is over the league's mix among plays of
 the same look in the same situation (models.ending_chances).
 
-    python -m nflsim teams          # replay 2021-26 this way and print the tables
+    python -m scrimmage teams          # replay 2021-26 this way and print the tables
 """
 from __future__ import annotations
 

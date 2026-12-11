@@ -1,8 +1,8 @@
 """Fit the simulator, replay real games with their betting lines, and report how real
 the simulated games look.
 
-    python -m nflsim check --test-seasons 2025 2026
-    python -m nflsim teams                       # team habits and how the two teams in a game move together
+    python -m scrimmage check --test-seasons 2025 2026
+    python -m scrimmage teams                    # team habits and how the two teams in a game move together
 """
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def run_teams(pbp_dir: str = "data/raw/pbp", seasons=None, reps: int = 2, seed: 
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="python -m nflsim")
+    parser = argparse.ArgumentParser(prog="python -m scrimmage")
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="how real do simulated games look")
     check.add_argument("--pbp-dir", default="data/raw/pbp")

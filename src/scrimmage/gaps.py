@@ -1,5 +1,5 @@
 """The known gaps between simulated and real games (docs/simulator_plan.md), measured
-the same way on both. `python -m nflsim check` prints these tables after the classifier.
+the same way on both. `python -m scrimmage check` prints these tables after the classifier.
 
 Each function takes an event log (log.py) and returns one value per row label, so a
 table is the real and simulated columns side by side.

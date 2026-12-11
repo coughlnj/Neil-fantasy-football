@@ -1,4 +1,4 @@
-# Game simulator (nflsim): plan and progress
+# Scrimmage, the game simulator: plan and progress
 
 ## The goal
 
@@ -10,23 +10,23 @@ get: betting lines, player props, and ETR's mean, floor and ceiling projections.
 
 ## Where it lives
 
-`src/nflsim/` is a separate package in this repository. `ffsim` will use it, and
-`nflsim` never imports `ffsim`.
+Scrimmage (`src/scrimmage/`) is a separate package in this repository. `ffsim` will use it, and
+`scrimmage` never imports `ffsim`.
 
 It stays in this repository for now because it shares the play-by-play download and
 the test setup, and its first user is the weekly slate run. While the interfaces are
 still changing, one repository means one change instead of two that have to be
 coordinated. Because the dependency runs one way, the package can be split out with
-its history (`git subtree split --prefix=src/nflsim`) whenever it is worth having on
+its history (`git subtree split --prefix=src/scrimmage`) whenever it is worth having on
 its own.
 
 ## How "can't tell the difference" is measured
 
 ```
 pip install -e ".[dev,sim]"
-python -m nflsim check                    # fit, replay 2025-26, report (several minutes)
-python -m nflsim teams                    # team habits, real against simulated (about 3 minutes)
-pytest tests/test_nflsim.py               # rules every simulated game must obey
+python -m scrimmage check                    # fit, replay 2025-26, report (several minutes)
+python -m scrimmage teams                    # team habits, real against simulated (about 3 minutes)
+pytest tests/test_scrimmage.py               # rules every simulated game must obey
 ```
 
 `check` fits the models and replays every 2025–26 regular-season game twice, each
@@ -53,9 +53,9 @@ games, plays score 0.61 kept whole against 0.63 split at random, and drives 0.58
 against 0.588. In the progress table below, the rows before phase 2 step 5 were split at
 random. The command also prints real and simulated means and spreads
 side by side, which features give the simulation away, and the known gaps below,
-real against simulated (`nflsim/gaps.py`).
+real against simulated (`scrimmage/gaps.py`).
 
-`teams` checks that each team plays like itself (phase 2, `nflsim/tendencies.py`). One
+`teams` checks that each team plays like itself (phase 2, `scrimmage/tendencies.py`). One
 season of a team's games mixes its habits with chance, so each 2021–26 season is split
 into even and odd weeks. A lasting habit is what carries over from one half to the
 other: across teams, the covariance of their figures in the two halves, each against
@@ -79,7 +79,7 @@ amount reproduces the reliability at a slope of 1; one measured on more plays th
 figure counts can do better. The command also prints how the two teams in a game move
 together (gap 3).
 
-The real and simulated play-by-play share one event format (`nflsim/log.py`). It
+The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
 official play-by-play records it. Timeouts are put back where they were called:
 nflverse lists most of them one row late (phase 1b, step 1), and some after the last
@@ -850,7 +850,7 @@ plays. Step 4 needs the clean timeout data from step 1.
 
 ### Phase 2: who calls what (team and coach tendencies) (in progress)
 
-Measured with `python -m nflsim teams` (see the top), and each step also with `check`,
+Measured with `python -m scrimmage teams` (see the top), and each step also with `check`,
 the box scores and the known gaps, as in phase 1b. Before phase 2 the engine gave each
 team only a pass lean and a pace. Replaying 2021–26 that way (each half-season with the
 habits of the other half; 192 team-seasons) shows which habits real teams carry from one
@@ -1440,7 +1440,7 @@ over which real teams differ by about as much (step 2 below). Before phase 2:
 
 ### Phase 7: use it for the slate
 
-- `ffsim simulate --engine nflsim`, writing the same output file as the other engines.
+- `ffsim simulate --engine scrimmage`, writing the same output file as the other engines.
 - Walk-forward test against the current engines on past weeks before it becomes a
   default.
 
