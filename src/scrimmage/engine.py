@@ -109,10 +109,11 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     quality: each offence's edge, -1 to 1 (a second real play of the same look and ending is
       drawn and the better, or worse, one kept with this probability; one that ended
       differently, complete rather than incomplete or kept rather than turned over, only
-      part of the time: model.swap_complete, model.swap_turnover). One value per team, or shape (2, n). Each game
-      adds its own draws around it: model.team_sd for each offence, model.game_sd for both.
-      Each offence's pass habit moves by its own draw too (model.plan_sd), outside the late
-      windows.
+      part of the time: model.swap_complete, model.swap_turnover; and one that succeeded
+      where the first had too, models.play_success, only model.swap_success of the time).
+      One value per team, or shape (2, n). Each game adds its own draws around it:
+      model.team_sd for each offence, model.game_sd for both. Each offence's pass habit
+      moves by its own draw too (model.plan_sd), outside the late windows.
     run_quality: how strongly quality applies to designed runs relative to dropbacks.
     run_edge: added to each offence's quality on its runs (after run_quality); run_stop:
       taken off the quality of the runs against each team's defence. Each per team or
@@ -196,7 +197,11 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     post = season_type == "POST"
     col = model.plays.columns
     ends = M.play_end(col)
-    partial_swap = model.swap_complete < 1 or model.swap_turnover < 1
+    success_swap = model.swap_success < 1
+    partial_swap = model.swap_complete < 1 or model.swap_turnover < 1 or success_swap
+    if success_swap:
+        pool_lost = (col["interception"] + col["fumble_lost"]) > 0
+        pool_first = (col["penalty"] == 1) & (col["next_first"] == 1)
     codes = {"plays": np.array([CODE[e] for e in col["event"]]),
              "hail": np.array([CODE[e] for e in model.hail.columns["event"]])}
     RUN, PASS, SACK, SCRAMBLE = CODE["run"], CODE["pass"], CODE["sack"], CODE["scramble"]
@@ -688,8 +693,16 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
                 # A second play that ends differently from the first (complete rather than
                 # incomplete, kept rather than turned over) replaces it only part of the time.
                 a, b = ends[row], ends[other]
-                share = np.where((a == M.TURNOVER) | (b == M.TURNOVER), model.swap_turnover, model.swap_complete)
-                swap &= (a == b) | (rng.random(len(k)) < share)
+                share = np.where(a == b, 1.0, np.where((a == M.TURNOVER) | (b == M.TURNOVER), model.swap_turnover,
+                                                       model.swap_complete))
+                if success_swap:
+                    # So does one that succeeded where the first had too (a longer gain).
+                    both = np.ones(len(k), dtype=bool)
+                    for r in (row, other):
+                        both &= M.play_success(col["gain"][r], col["td"][r], pool_lost[r], pool_first[r], down[k],
+                                               togo[k], yl[k])
+                    share = np.where(both, share * model.swap_success, share)
+                swap &= rng.random(len(k)) < share
             row = np.where(swap, other, row)
 
         hail_rows = model.hail.draw(np.zeros(int(hail.sum()), int), rng.random(int(hail.sum())))

@@ -730,8 +730,9 @@ def two_point_chance(model, t: pd.DataFrame) -> np.ndarray:
 # took that from 20.2 to 15.9 (quality no longer changes how a dropback ends) and scaled
 # them from 0.08 and 0.10 to keep their points; phase 2 step 7 took it to about 8.4
 # (SWAP_COMPLETE, RUN_QUALITY), and they were sized again: 0.155 and 0.23, about 1.3 points
-# for a team's form and 1.9 for shared conditions.
-TEAM_SD, GAME_SD = 0.155, 0.23
+# for a team's form and 1.9 for shared conditions. Phase 2 step 9 took it to about 6.7
+# (SWAP_SUCCESS), and 0.19 and 0.28 keep those points.
+TEAM_SD, GAME_SD = 0.19, 0.28
 # Each offence's game plan: its pass habit moves from game to game by a draw with this sd
 # (log-odds), outside the late windows. Real teams' pass rates over the pass-or-run model
 # move by 4.0 points a game beyond chance around their own habit (2021-26), about 0.21 in
@@ -750,10 +751,19 @@ PLAN_SD = 0.19
 # over, 0.15 of the time; else when one was an incomplete pass, 0.3. Sized in phase 2 step 7
 # so that completions and giveaways follow the line as in real games.
 SWAP_COMPLETE, SWAP_TURNOVER = 0.3, 0.15
+# Real strong offences keep their series on schedule more than they lengthen their gains. On
+# 2021-26, per point of the line, they gain 6 to 9 yards on 0.21 points more of their plays
+# and 10 to 19 yards on 0.34 more, and run 0.054 more plays a drive; always keeping the
+# longer of two plays gave 0.10, 0.47 and 0.027 (replaying every game with the league's
+# habits): it made gains of 3 to 5 yards into ones of 10 to 19, and gave first downs on first
+# down. So a second play that succeeded (play_success) where the first had too replaces it
+# only this share of the time: then 0.21, 0.40 and 0.051 (phase 2 step 9).
+SWAP_SUCCESS = 0.4
 # How strongly an offence's quality applies to its designed runs, against its dropbacks.
-# Real runs' strength (run_strength) moves by 0.027 a point of the line (2021-26, every game).
-# Half of each offence's quality did about that when a unit was worth 15.9 points; with the
-# shares above a unit is worth about 8.4, and a quarter does (phase 2 step 7).
+# Real runs' strength (run_strength) moves by 0.027 a point of the line (2021-26, every game),
+# 0.030 as phase 2 step 9 reads it. Half of each offence's quality did about that when a unit
+# was worth 15.9 points; with the shares above a unit is worth about 8.4, and a quarter does
+# (phase 2 step 7). With SWAP_SUCCESS a unit is worth about 6.7, and a quarter gives 0.028.
 RUN_QUALITY = 0.25
 
 
@@ -812,6 +822,9 @@ class GameModel:
     # (swap_complete). 1: whenever it is better. See SWAP_COMPLETE.
     swap_complete: float = 1.0
     swap_turnover: float = 1.0
+    # A second play that succeeded (play_success) where the first had too replaces it only
+    # this share of the time. 1: whenever it is better. See SWAP_SUCCESS.
+    swap_success: float = 1.0
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -995,8 +1008,13 @@ def ending_chances(model, snaps: pd.DataFrame) -> np.ndarray:
 # they were drawn from, against half for one, so a play played with strength q ranks q / 6
 # above the middle on average. A real run's rank among the plays the engine would draw for
 # its snap (`run_ranks`) thus measures the strength it was run with: 6 * (mean rank - 1/2)
-# over a team's runs is its quality on runs (teams.team_runs). Read on the engine's own
-# games, it gives back about 0.94 of the quality their runs were played with.
+# over a team's runs is its quality on runs (teams.team_runs). A second play that succeeded
+# where the first had too replaces it only part of the time (SWAP_SUCCESS): when a share p
+# of the plays succeed, that takes (1 - swap_success) p^3 / 6 off the better of two's rise,
+# and the rank is read over what is left (run_strength). Read on the engine's own games, it
+# gives back about 0.96 of the quality their runs were played with (+0.8 reads +0.77, -0.4
+# reads -0.39), as it did before the share; without reading over what is left, about a tenth
+# less.
 
 # How a play ends, for keeping the better of two: the ball kept (a completion, a run, a sack
 # or a scramble), an incomplete pass, or the ball lost (intercepted or fumbled away).
@@ -1014,6 +1032,21 @@ def play_value(gain, td, lost) -> np.ndarray:
     """How the engine ranks two real plays drawn for one snap: the yards to the next snap,
     25 more for a touchdown, 20 fewer for a turnover."""
     return np.asarray(gain, float) + 25.0 * np.asarray(td, float) - 20.0 * np.asarray(lost, float)
+
+
+# Whether a play kept its series on schedule (its success): the ball kept and 40% of the
+# yards to go gained on first down, 60% on second or all of them on third and fourth, or a
+# first down or a touchdown.
+SUCCESS_NEED = np.array([0.4, 0.6, 1.0, 1.0])
+
+
+def play_success(gain, td, lost, first, down, togo, yl) -> np.ndarray:
+    """Whether plays that gained `gain` (with a touchdown `td`, the ball lost `lost`, a first
+    down from a flag `first`) succeeded on a snap of `down` and `togo` at `yl`."""
+    gain, togo = np.asarray(gain, float), np.asarray(togo, float)
+    need = SUCCESS_NEED[np.clip(np.asarray(down, np.int64), 1, 4) - 1] * togo
+    return ~np.asarray(lost, bool) & ((np.asarray(td) == 1) | (gain >= np.asarray(yl, float)) | (gain >= need)
+                                      | np.asarray(first, bool))
 
 
 def drive_goes_on(e: pd.DataFrame) -> pd.Series:
@@ -1041,10 +1074,11 @@ def snap_values(log: pd.DataFrame) -> np.ndarray:
     return play_value(pool_gain(e), e["touchdown"], lost)
 
 
-def run_ranks(model, runs: pd.DataFrame, value) -> np.ndarray:
+def run_ranks(model, runs: pd.DataFrame, value, need=None):
     """Each run's rank by `value` (0 to 1, ties counted half) among the real runs the engine
     would draw for its snap, of the looks that agree with what is known of its own
-    (look_consistent). NaN where there are none."""
+    (look_consistent). NaN where there are none. With `need` (the yards each run needed for a
+    success, play_success), also the share of those runs that gained them."""
     pool = model.plays
     c = pool.columns
     n = len(c["look"])
@@ -1059,26 +1093,38 @@ def run_ranks(model, runs: pd.DataFrame, value) -> np.ndarray:
     ok = look_consistent(runs["shotgun"].fillna(0), pa, pers)
     lo, hi = pool._look_bounds(*pool.draw_window(bucket, yl, togo))
     total = ((hi - lo) * ok).sum(axis=1).astype(float)
-    v = np.rint(np.asarray(value, float)).astype(np.int64)
-    out = np.full(len(runs), np.nan)
-    for level in np.unique(v):
-        i = np.flatnonzero(v == level)
-        less = np.concatenate([[0], np.cumsum(kv < level)])
-        same = np.concatenate([[0], np.cumsum(kv == level)])
-        below = ((less[hi[i]] - less[lo[i]]) * ok[i]).sum(axis=1)
-        tie = ((same[hi[i]] - same[lo[i]]) * ok[i]).sum(axis=1)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            out[i] = (below + 0.5 * tie) / total[i]
-    return out
+
+    def share_below(levels, ties):
+        out = np.full(len(runs), np.nan)
+        for level in np.unique(levels):
+            i = np.flatnonzero(levels == level)
+            less = np.concatenate([[0], np.cumsum(kv < level)])
+            below = ((less[hi[i]] - less[lo[i]]) * ok[i]).sum(axis=1)
+            if ties:
+                same = np.concatenate([[0], np.cumsum(kv == level)])
+                below = below + 0.5 * ((same[hi[i]] - same[lo[i]]) * ok[i]).sum(axis=1)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out[i] = below / total[i]
+        return out
+
+    rank = share_below(np.rint(np.asarray(value, float)).astype(np.int64), True)
+    if need is None:
+        return rank
+    # A play gained what it needed when its value reaches it (a touchdown is worth more).
+    return rank, 1.0 - share_below(np.ceil(np.asarray(need, float) - 1e-9).astype(np.int64), False)
 
 
 def run_strength(model, log: pd.DataFrame) -> np.ndarray:
-    """For each designed run of an event log in game order, 6 * (rank - 1/2) by run_ranks:
-    the quality it was run with, on average. NaN for the other rows."""
+    """For each designed run of an event log in game order, 6 * (rank - 1/2) by run_ranks,
+    over 1 - (1 - model.swap_success) p^3 where p is the share of those runs that would have
+    succeeded: the quality it was run with, on average. NaN for the other rows."""
     value = snap_values(log)
     keep = ((log["event"] == "run") & log["down"].between(1, 4) & log["yl"].between(1, 99)).to_numpy()
+    runs = log[keep]
+    need = SUCCESS_NEED[np.clip(runs["down"].to_numpy(np.int64), 1, 4) - 1] * runs["togo"].to_numpy(float)
+    rank, p = run_ranks(model, runs, value[keep], need=need)
     out = np.full(len(log), np.nan)
-    out[keep] = 6.0 * (run_ranks(model, log[keep], value[keep]) - 0.5)
+    out[keep] = 6.0 * (rank - 0.5) / (1.0 - (1.0 - model.swap_success) * p ** 3)
     return out
 
 
@@ -1390,6 +1436,6 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
                      quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
-                     swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER,
+                     swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,
                      punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known,
                      ending_beta=ending_beta)
