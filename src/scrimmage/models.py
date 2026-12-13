@@ -734,10 +734,12 @@ def two_point_chance(model, t: pd.DataFrame) -> np.ndarray:
 TEAM_SD, GAME_SD = 0.155, 0.23
 # Each offence's game plan: its pass habit moves from game to game by a draw with this sd
 # (log-odds), outside the late windows. Real teams' pass rates over the pass-or-run model
-# move by 4.0 points a game beyond chance around their own habit (2021-26), about 0.2 in
-# log-odds; the betting line explains almost none of it, and the two teams in a game barely
-# move together (correlation 0.05). Sized in phase 2 step 2.
-PLAN_SD = 0.2
+# move by 4.0 points a game beyond chance around their own habit (2021-26), about 0.21 in
+# log-odds. The line explains about a seventh of that variance (teams.PLAN_LINE, played
+# apart from this draw); the rest is 3.7 points, about 0.19. The two teams' plans in a game
+# barely move together (correlation 0.15 +/- 0.09 beyond chance). Sized in phase 2 steps 2
+# and 8.
+PLAN_SD = 0.19
 # Keeping the better of two plays makes an offence better at everything a play can do. Real
 # strong offences are better mostly at how far their plays go: on 2021-26, per point of the
 # line, their completion rate rises 0.57 points and their giveaways fall by 0.042 per 100

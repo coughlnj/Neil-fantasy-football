@@ -25,9 +25,10 @@ same situation (models.look_chances), counted where the data has the tag: play-a
 scrambles, throws at or behind the line, deep throws) is over the league's mix among plays of
 the same look in the same situation (models.ending_chances). Run strength is the quality a
 team's runs were run with, measured by each run's rank among the real runs the engine would
-draw for it (models.run_strength), by the offence and by the defence it ran against. Third
-downs converted are over the league's rate in the same log at the same yards to go; plays per
-drive count the drives that start before the last two minutes of each half.
+draw for it (models.run_strength), by the offence and by the defence it ran against. Pass
+rates over expected are counted by the defence faced too, outside the late windows of each
+half. Third downs converted are over the league's rate in the same log at the same yards to
+go; plays per drive count the drives that start before the last two minutes of each half.
 
     python -m scrimmage teams          # replay 2021-26 this way and print the tables
 """
@@ -64,7 +65,7 @@ def name_teams(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
 # the engine's models of those calls.
 HABITS = ["pass rate over expected", "  early downs, within 8 points", "  third and fourth downs, within 8",
           "  inside the opponent's 20", "  last 2:00 of the first half", "  last 5:00 of the game", "  ahead by 9+",
-          "  behind by 9+",
+          "  behind by 9+", "  against each defence, outside the late windows",
           "no-huddle share", "  within 8 points", "  behind by 9+ ", "seconds between snaps, huddled",
           "seconds between snaps, no huddle", "shotgun share, within 8 points",
           "fourth downs: goes for it over expected", "  outside the end of each half", "  end of each half",
@@ -113,12 +114,13 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     add(HABITS[5], scrim & (qtr == 4) & (e["game_sec"].to_numpy() <= 300), over)
     add(HABITS[6], scrim & (diff >= 9) & normal, over)
     add(HABITS[7], scrim & (diff <= -9) & normal, over)
+    add(HABITS[8], scrim & normal, over, team=e["defence"].to_numpy())
 
     # Tempo.
     hurry = e["no_huddle"].fillna(0).to_numpy(float)
-    add(HABITS[8], rp & normal, hurry)
-    add(HABITS[9], rp & normal & close, hurry)
-    add(HABITS[10], rp & normal & (diff <= -9), hurry)
+    add(HABITS[9], rp & normal, hurry)
+    add(HABITS[10], rp & normal & close, hurry)
+    add(HABITS[11], rp & normal & (diff <= -9), hurry)
     nxt = e.groupby("game", sort=False).shift(-1)
     runoff = (e["elapsed"] - M.play_duration(e["event"], e["yards"].fillna(0), e["complete"].fillna(0))).to_numpy()
     paced = (rp & (M.tempo_window(e["qtr"], e["half_sec"], e["game_sec"]) == 0) & (np.abs(diff) <= 14)
@@ -126,9 +128,9 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
              & nxt["event"].isin(RP + ["punt", "field_goal", "penalty"]).to_numpy()
              & (nxt["home_off"] == e["home_off"]).to_numpy())
     next_hurry = nxt["no_huddle"].fillna(0).to_numpy() == 1
-    add(HABITS[11], paced & ~next_hurry, runoff)
-    add(HABITS[12], paced & next_hurry, runoff)
-    add(HABITS[13], rp & normal & close, e["shotgun"].fillna(0).to_numpy(float))
+    add(HABITS[12], paced & ~next_hurry, runoff)
+    add(HABITS[13], paced & next_hurry, runoff)
+    add(HABITS[14], rp & normal & close, e["shotgun"].fillna(0).to_numpy(float))
 
     # Fourth down: punt, field goal or go, over the engine's model of the call.
     fourth = M.fourth_down_calls(e)
@@ -137,16 +139,16 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
         go = np.full(len(e), np.nan)
         go[fourth] = f["event"].isin(RP).to_numpy(float) - M.go_chance(model, f)
         late = late_window(e["qtr"], e["half_sec"], e["game_sec"]) | (qtr >= 5)
-        add(HABITS[14], fourth, go)
-        add(HABITS[15], fourth & ~late, go)
-        add(HABITS[16], fourth & late, go)
+        add(HABITS[15], fourth, go)
+        add(HABITS[16], fourth & ~late, go)
+        add(HABITS[17], fourth & late, go)
     # Two-point tries after touchdowns.
     pat = e["event"].isin(["extra_point", "two_point"]).to_numpy()
     t = e[pat]
     if len(t):
         two = np.full(len(e), np.nan)
         two[pat] = (t["event"] == "two_point").to_numpy(float) - M.two_point_chance(model, t)
-        add(HABITS[17], pat, two)
+        add(HABITS[18], pat, two)
     # Looks, over the league's mix in the same situation.
     if model.plays.look_key is not None and scrim.any():
         chance = M.look_chances(model, p)
@@ -160,12 +162,12 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
             return out
 
         gun = over(p["shotgun"].fillna(0).to_numpy(float), chance @ M.LOOK_SHOTGUN)
-        add(HABITS[18], scrim & ~run, gun)
-        add(HABITS[19], scrim & run, gun)
-        add(HABITS[20], scrim & ~run, over(pa, chance @ M.LOOK_PLAY_ACTION))
+        add(HABITS[19], scrim & ~run, gun)
+        add(HABITS[20], scrim & run, gun)
+        add(HABITS[21], scrim & ~run, over(pa, chance @ M.LOOK_PLAY_ACTION))
         for j in range(4):
             used = np.where(np.isfinite(pers), pers == j, np.nan)
-            add(HABITS[21 + j], scrim, over(used, chance @ (M.LOOK_PERSONNEL == j)))
+            add(HABITS[22 + j], scrim, over(used, chance @ (M.LOOK_PERSONNEL == j)))
     # How dropbacks end, over the league's mix among plays of the same look in the same
     # situation (last-second throws from far out left out).
     hail = (half_sec <= 8) & (yl >= 40) & np.isin(qtr, [2, 4, 5])
@@ -174,15 +176,15 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
         d = e[dropback]
         chance = M.ending_chances(model, d)
         ending = M.dropback_ending(d["event"], d["air_yards"])
-        for name, j in zip(HABITS[25:29], (3, 4, 1, 2)):
+        for name, j in zip(HABITS[26:30], (3, 4, 1, 2)):
             value = np.full(len(e), np.nan)
             value[dropback] = (ending == j) - chance[:, j]
             add(name, dropback, value)
     # Strength on runs (models.run_strength), by the offence and by the defence.
     if model.plays.look_key is not None:
         strength = M.run_strength(model, e)
-        add(HABITS[29], np.isfinite(strength), strength)
-        add(HABITS[30], np.isfinite(strength), strength, team=e["defence"].to_numpy())
+        add(HABITS[30], np.isfinite(strength), strength)
+        add(HABITS[31], np.isfinite(strength), strength, team=e["defence"].to_numpy())
     # Third downs converted (a first down or a touchdown), over the league's rate in the same
     # log at the same yards to go (to 15).
     third = scrim & (down == 3)
@@ -191,14 +193,14 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
         done = ((t3["first_down"] == 1) | (t3["touchdown"] == 1)).astype(float)
         over = np.full(len(e), np.nan)
         over[third] = done - done.groupby(np.minimum(t3["togo"].to_numpy(), 15)).transform("mean")
-        add(HABITS[31], third, over)
+        add(HABITS[32], third, over)
     # Plays per drive, of the drives that start before the last two minutes of each half.
     d = drives(e)
     d = d[(d["half"] <= 2) & (d["start_half_sec"] > 120)]
     who = e.groupby(["game", "home_off"])[["season", "week", "offence"]].first()
     who = who.reindex(pd.MultiIndex.from_arrays([d["game"], d["home_off"]]))
     d_rep = d["game"].astype(str).str.split("#").str[1].fillna(0).astype(int).to_numpy()
-    parts.append(pd.DataFrame({"habit": HABITS[32], "season": who["season"].to_numpy(),
+    parts.append(pd.DataFrame({"habit": HABITS[33], "season": who["season"].to_numpy(),
                                "half": who["week"].to_numpy() % 2, "offence": who["offence"].to_numpy(),
                                "rep": d_rep, "value": d["plays"].to_numpy(float)}))
     return pd.concat(parts, ignore_index=True)

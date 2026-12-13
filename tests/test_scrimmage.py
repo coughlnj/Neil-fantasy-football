@@ -545,6 +545,70 @@ def test_team_pass_habits_are_read_back_from_simulated_games(fitted):
         assert abs(got.loc["A", column] - a) < 0.15 and abs(got.loc["B", column] - b) < 0.15, (name, got[column])
 
 
+def test_game_plans_follow_the_line():
+    """In each game an offence's pass habits move with the points its line expects of it, in
+    every situation by its slope, and outside the late windows with the pass_against of the
+    defence it faces; the engine gets no pass_against of its own."""
+    from scrimmage import teams as T
+    habits = {"lean": np.array([[0.2, 0.0], [-0.1, 0.0]]), "lean_third": np.array([[0.0, 0.0], [0.3, 0.0]]),
+              "pass_against": np.array([[0.1, 0.0], [-0.2, 0.0]]), "pace": np.array([[1.0, 0.0], [0.0, 0.0]])}
+    home, away = np.array([T.LINE_CENTRE + 6, T.LINE_CENTRE]), np.array([T.LINE_CENTRE - 2, T.LINE_CENTRE])
+    plans = T.game_plans(habits, home, away)
+    assert "pass_against" not in plans and np.array_equal(plans["pace"], habits["pace"])
+    line = T.PLAN_LINE * np.array([[6.0, 0.0], [-2.0, 0.0]])
+    for j, name in enumerate(M.PASS_SITUATIONS):
+        against = habits["pass_against"][::-1] if j < 3 else 0.0
+        assert np.allclose(plans[name], habits.get(name, 0.0) + T.PASS_SLOPE[j] * line + against), name
+    # League teams with a line at the centre play the league's plan.
+    assert all(np.allclose(v[:, 1], 0.0) for v in plans.values())
+    # Without the line's part only the defences' habits are added; without habits, only it.
+    flat = T.game_plans(habits, home, away, plan_line=0.0)
+    assert np.allclose(flat["lean"], habits["lean"] + habits["pass_against"][::-1])
+    assert np.allclose(flat["lean_game_end"], 0.0)
+    assert np.allclose(T.game_plans({}, home, away)["lean_red_zone"], T.PASS_SLOPE[1] * line)
+
+
+@needs_data
+def test_team_pass_habits_are_read_back_net_of_the_line(fitted):
+    """Games simulated at their betting lines, each offence's plan following its line and the
+    defence it faces, give back the offences' habits net of the line and the defences'
+    pass_against."""
+    from scrimmage import teams as T
+    _, model = fitted
+    rng = np.random.default_rng(12)
+    teams, n = np.array(["A", "B", "C", "D"]), 1200
+    home = rng.integers(0, 4, n)
+    away = (home + rng.integers(1, 4, n)) % 4
+    # A's games are expected to score more, so A's plans lean more on the pass for that alone.
+    total = rng.normal(45, 4, n) + 8.0 * ((home == 0) | (away == 0))
+    games = pd.DataFrame({"game": [f"g{i}" for i in range(n)], "home_team": teams[home], "away_team": teams[away],
+                          "spread_line": rng.normal(0, 6, n), "total_line": total})
+    lean, third = np.array([0.3, -0.2, 0.0, 0.0]), np.array([0.0, 0.0, 0.4, -0.3])
+    against = np.array([0.0, 0.0, 0.25, -0.2])
+    habits = {name: np.vstack([v[home], v[away]]) for name, v in
+              (("lean", lean), ("lean_third", third), ("pass_against", against))}
+    plans = T.game_plans(habits, *T.implied_points(games))
+    _, log = simulate(model, n, rng, quality=(0.0, 0.0), log_games=n, **T.engine_style(plans))
+    g = log["game"].to_numpy(int)
+    at_home = log["home_off"].to_numpy() == 1
+    log = log.assign(game=games["game"].to_numpy()[g], offence=np.where(at_home, teams[home][g], teams[away][g]),
+                     defence=np.where(at_home, teams[away][g], teams[home][g]))
+    got = T.team_pass(log, model, games)
+    # Differences between teams: how a shift common to all splits between offences and
+    # defences is the priors' call.
+    assert abs(got.loc["A", "lean"] - got.loc["B", "lean"] - 0.5) < 0.06, got
+    assert abs(got.loc["C", "lean"] - got.loc["D", "lean"]) < 0.06, got
+    # Third downs are fewer: over ten seeds the gaps reached 0.12.
+    assert abs(got.loc["C", "lean_third"] - got.loc["D", "lean_third"] - 0.7) < 0.15, got
+    assert abs(got.loc["A", "lean_third"] - got.loc["B", "lean_third"]) < 0.15, got
+    assert abs(got.loc["C", "pass_against"] - got.loc["D", "pass_against"] - 0.45) < 0.06, got
+    assert abs(got.loc["A", "pass_against"] - got.loc["B", "pass_against"]) < 0.06, got
+    # Measured without the lines, A's habit takes in what they gave it (its offence was
+    # expected to score 2.7 points a game more than B's; over ten seeds the gap was 0.14 to 0.17).
+    gross = T.team_pass(log, model)
+    assert (gross.loc["A", "lean"] - gross.loc["B", "lean"]) - (got.loc["A", "lean"] - got.loc["B", "lean"]) > 0.05
+
+
 @needs_data
 def test_team_call_habits_are_read_back_from_simulated_games(fitted):
     """Games simulated with known fourth-down and two-point habits give them back, and each

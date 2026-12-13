@@ -108,24 +108,25 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | How each team's dropbacks end: sacks, scrambles, throws at or behind the line and deep (phase 2 step 5; play and drive folds keep each game whole) | 0.65 ± 0.03 | 0.58 | 0.61 |
 | Each team's strength on runs, on offence and on defence (phase 2 step 6) | 0.64 ± 0.04 | 0.57 | 0.60 |
 | Strength changes how plays end only part of the time; runs at a quarter of it (phase 2 step 7) | 0.62 ± 0.04 | 0.57 | 0.60 |
+| Each game's plan follows its line; each defence's pass habit (phase 2 step 8) | 0.64 ± 0.03 | 0.57 | 0.60 |
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 930 real team-games:
 
-| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 | After phase 2 step 1 | After phase 2 step 2 | After phase 2 step 3 | After phase 2 step 4 | After phase 2 step 5 | After phase 2 step 6 | After phase 2 step 7 |
-|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|
-| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 | 0.56 | 0.51 | 0.52 | 0.53 | 0.53 | 0.54 | 0.53 |
-| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 | 22.3 | 22.4 | 22.5 | 22.4 | 22.3 | 22.3 | 22.4 |
-| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 | 61.4 | 61.4 | 61.4 | 61.5 | 61.6 | 61.6 | 61.4 |
-| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 | 36.7 | 36.6 | 36.7 | 36.8 | 36.8 | 36.9 | 36.7 |
-| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% | 63.9% | 63.8% | 63.8% | 63.5% | 63.2% | 63.2% | 64.1% |
-| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 | 6.97 | 6.95 | 6.95 | 6.94 | 6.91 | 6.89 | 6.97 |
-| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 | 0.78 | 0.78 | 0.77 | 0.79 | 0.80 | 0.79 | 0.75 |
-| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 | 2.46 | 2.44 | 2.45 | 2.51 | 2.40 | 2.42 | 2.40 |
-| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 | 3.83 | 3.80 | 3.79 | 3.83 | 3.86 | 3.89 | 3.78 |
-| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 | 118 | 118 | 118 | 117 | 117 | 118 | 118 |
-| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 | 13.7 | 13.9 | 13.6 | 13.9 | 13.7 | 14.0 | 14.0 |
-| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 | 13.9 | 14.2 | 14.1 | 14.2 | 14.2 | 14.2 | 13.6 |
+| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 | After phase 2 step 1 | After phase 2 step 2 | After phase 2 step 3 | After phase 2 step 4 | After phase 2 step 5 | After phase 2 step 6 | After phase 2 step 7 | After phase 2 step 8 |
+|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|
+| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 | 0.56 | 0.51 | 0.52 | 0.53 | 0.53 | 0.54 | 0.53 | 0.52 |
+| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 | 22.3 | 22.4 | 22.5 | 22.4 | 22.3 | 22.3 | 22.4 | 22.4 |
+| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 | 61.4 | 61.4 | 61.4 | 61.5 | 61.6 | 61.6 | 61.4 | 61.5 |
+| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 | 36.7 | 36.6 | 36.7 | 36.8 | 36.8 | 36.9 | 36.7 | 36.8 |
+| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% | 63.9% | 63.8% | 63.8% | 63.5% | 63.2% | 63.2% | 64.1% | 64.0% |
+| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 | 6.97 | 6.95 | 6.95 | 6.94 | 6.91 | 6.89 | 6.97 | 6.96 |
+| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 | 0.78 | 0.78 | 0.77 | 0.79 | 0.80 | 0.79 | 0.75 | 0.75 |
+| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 | 2.46 | 2.44 | 2.45 | 2.51 | 2.40 | 2.42 | 2.40 | 2.35 |
+| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 | 3.83 | 3.80 | 3.79 | 3.83 | 3.86 | 3.89 | 3.78 | 3.77 |
+| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 | 118 | 118 | 118 | 117 | 117 | 118 | 118 | 117 |
+| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 | 13.7 | 13.9 | 13.6 | 13.9 | 13.7 | 14.0 | 14.0 | 13.9 |
+| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 | 13.9 | 14.2 | 14.1 | 14.2 | 14.2 | 14.2 | 13.6 | 14.0 |
 
 The real column changed with step 6. It has 28 more team-games (the 2026 season has
 gone on; the earlier columns were measured against 902). Its points are now the final
@@ -158,7 +159,8 @@ interceptions and yards per attempt came back toward real (64.1%, 0.75 and 6.97;
 offences a little below neutral, and keeping the worse of two plays now changes how a play
 ends only part of the time (step 7 below). The spread of winning margins read 13.4 to 13.8
 (step 6 13.8 to 14.5, real 14.0); in `check` it reads 13.5 to 14.4 (real 13.9), and over
-all 2021–26 games 13.8 and 14.2 (real 14.1).
+all 2021–26 games 13.8 and 14.2 (real 14.1). Step 8's ranged from 0.52 to 0.53, and no mean
+moved beyond noise; the spread of winning margins read 13.7 to 14.3 (real 14.0).
 
 The new engine's box scores are now a little closer to real than the old engine's,
 and it also produces a full play-by-play the old engine cannot: the game clock and
@@ -191,7 +193,9 @@ shifts are fitted on every play). Step 5 added nothing measurable: timed one aft
 other, step 4's code took 6.8–7.3 seconds and step 5's 6.9–7.3, and fitting 35 and 36.
 Step 6 added nothing either: timed in turn, twice each, step 5's code took 7.0–7.6 seconds
 and step 6's 7.0–7.6, and fitting 35–37 and 34–35. Nor did step 7: step 6's code took
-6.8–7.3 seconds and step 7's 6.9–7.6, and fitting 34–35 both.
+6.8–7.3 seconds and step 7's 6.9–7.6, and fitting 34–35 both. Nor did step 8, which works
+out each game's plan before the game: on a quieter machine, step 7's code took 4.7–5.4
+seconds and step 8's 4.7–5.5, and fitting 26–29.
 
 ## What the engine does now
 
@@ -273,13 +277,16 @@ and step 6's 7.0–7.6, and fitting 35–37 and 34–35. Nor did step 7: step 6'
 - **Team habits.** Each team plays its own habits, measured on its real games (the
   season replayed in `check`, the other half of it in `teams`) and shrunk toward the
   league by how much those games show:
-  - how much more often it passes than the league in the same situation, in each of
-    five situations: early downs outside the opponent's 20, early downs inside it,
-    third and fourth downs, the last two minutes of the first half, and the last five
-    minutes of the game and overtime. Each
+  - how much more often it passes than the league in the same situation, beyond what
+    each game's line gives it (game plans, below), in each of five situations: early
+    downs outside the opponent's 20, early downs inside it, third and fourth downs, the
+    last two minutes of the first half, and the last five minutes of the game and
+    overtime. Each
     follows the team's habit on early downs (more strongly in the red zone, on third
     and fourth down and before the half; less at the end of the game) plus a part of
     its own;
+  - how often the offences its defence faces pass, beyond their own habits, outside the
+    end of each half;
   - how often it goes to the line without a huddle: a shift to the offence's choice on
     first to third down outside the end of each half, with a shift of its own when down
     9 or more;
@@ -301,7 +308,14 @@ and step 6's 7.0–7.6, and fitting 35–37 and 34–35. Nor did step 7: step 6'
     all but the half replayed; in `check`, the seasons the engine is fitted on).
 
   The tempo habits came with phase 2 step 1, the pass habits by situation with step 2,
-  the coach's habits with step 3, the looks with step 4 and the endings with step 5.
+  the coach's habits with step 3, the looks with step 4, the endings with step 5 and the
+  defences' pass habit with step 8.
+- **Game plans.** Each offence's pass habits move with the points its line expects of it:
+  0.039 in log-odds for each point over 22.4 on early downs outside the opponent's 20 (about
+  0.8 points of pass rate), and in each other situation that times the slope its habit
+  follows there. Outside the end of each half they also move with the habit of the defence
+  it faces (`teams.game_plans`; phase 2 step 8). The QualityMap prices each game's plans as
+  it prices the habits.
 - **What the line doesn't know.** Each game draws its own conditions around the line:
   each offence's edge moves by a draw with an sd of 0.155 (its form on the day, about
   1.3 points), and both move together by one with an sd of 0.23 (conditions both
@@ -309,8 +323,8 @@ and step 6's 7.0–7.6, and fitting 35–37 and 34–35. Nor did step 7: step 6'
   in phase 2 step 5 to keep their points when a unit of edge came to be worth fewer, and
   sized again in phase 2 step 7.
   Each offence also draws its game plan: outside the end of each half, its pass habit
-  moves by a draw with an sd of 0.2 in log-odds, about 4 points of pass rate (phase 2
-  step 2).
+  moves by a draw with an sd of 0.19 in log-odds, about 3.7 points of pass rate, beyond
+  what its line gives it (phase 2 steps 2 and 8).
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
@@ -341,7 +355,8 @@ gaps 1 and 2 by much. Gap 3 comes from replaying every 2021–26 game (`teams`).
    and 3.84 field-goal tries, mostly by chance (step 4 below). After phase 2 step 7 (three
    seeds) it runs 122.1 rush and pass plays in regulation (step 6 122.4), 21.3 drives
    (21.5) and 7.6 punts (7.8): turnovers now follow the line as real ones do, and the
-   handicap no longer adds them (2.39 a game; step 6 2.52, real 2.39).
+   handicap no longer adds them (2.39 a game; step 6 2.52, real 2.39). After phase 2 step 8
+   (three seeds): 121.9 plays, 21.2 drives and 7.6 punts.
 2. **The end of each half.** Steps 4 and 4b fixed how offences choose between
    huddling, hurrying, spiking and a timeout, how often they pass, what they do on
    fourth down, how late plays turn out, and when they let a half run out. What is
@@ -369,18 +384,22 @@ gaps 1 and 2 by much. Gap 3 comes from replaying every 2021–26 game (`teams`).
 3. **How the two teams in a game share the ball.** Step 7 closed what was gap 3, the
    spread of scores. Replaying every 2021–26 game with its line shows what is left, as
    correlations between the two teams in a game, real against the engine after phase 2
-   step 7 (two seeds): plays −0.47 ± 0.02 against −0.55 and −0.54 (after phase 2 step 6
-   −0.53), and first downs −0.15 ± 0.03 against −0.23 and −0.22 (−0.18 and −0.20). In
-   the engine a team runs fewer plays the higher its opponent's line, which real teams
-   barely do (−0.11 a point, real −0.01; phase 2 step 7 below), and real teams' game
-   plans follow their lines more (phase 2 step 8). Phase 2 closed the rest. The two
+   step 8 (two seeds): plays −0.47 ± 0.02 against −0.54 and −0.54 (after phase 2 step 7
+   −0.55 and −0.54), and first downs −0.15 ± 0.03 against −0.22 and −0.23 (−0.23 and
+   −0.22). In the engine a team ran fewer plays the higher its opponent's line, which real
+   teams barely do (−0.11 a point after phase 2 step 7, real −0.01). With each game's plan
+   following its line (phase 2 step 8) it is −0.04, and a team with a high line runs more
+   plays (+0.26 a point; real +0.35, step 7 +0.19), yet the two teams' plays still move
+   apart more than in real games: strong offences sustain their drives less (phase 2 step
+   9). Phase 2 closed the rest. The two
    teams' yards per play moved together more than in real games, +0.13 to +0.15 against
    +0.06 ± 0.03, until phase 2 step 7 (now +0.05 and +0.07). No-huddle use was
    −0.03 against −0.35: in real games it is mostly a team's habit, while in the engine
    the score decided it and so pushed the two teams apart. Step 1 gave each team its own
    no-huddle use and paces, and it is now −0.12. The share of plays that are dropbacks
    was −0.31 against −0.43. Step 2 gave each team its pass rates by situation and a game
-   plan that moves from game to game, and it is now −0.34.
+   plan that moves from game to game, and it was −0.34 to −0.37 until step 8, whose plans
+   follow each game's line: now −0.32 and −0.31 (two seeds), as in real games.
 4. **Penalties:** 13.2 a game against 12.2 in 2025–26. Real flags have become more
    frequent: 11.5 a game in 2021–23, 12.9 in 2024, 12.7 in 2025 and 13.9 so far in
    2026. The engine draws them at the rate of 2021–26 as a whole (12.2 a game, as those
@@ -886,46 +905,54 @@ half of a season to the other, and how much of each the engine reproduced. Pass 
 are over the engine's pass-or-run model in the same situation, and fourth downs over its
 fourth-down model. Differences are in percentage points unless marked.
 
-| Habit | Real teams differ (sd) | Reliability of half a season | Share reproduced before phase 2 | After step 1 | Slope after step 1 | After step 2 | Slope after step 2 | After step 3 | Slope after step 3 | After step 4 | Slope after step 4 | After step 5 | Slope after step 5 | After step 6 | Slope after step 6 | After step 7 | Slope after step 7 |
-|-------|-----------------------:|-----------------------------:|--------------------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|
-| Pass rate over expected | 4.0 | 0.75 | 0.54 | 0.52 | 1.35 | 0.77 | 0.99 | 0.76 | 1.02 | 0.74 | 1.02 | 0.74 | 1.01 | 0.76 | 0.99 | 0.74 | 1.05 |
-| – early downs, within 8 points | 4.8 | 0.63 | 0.47 | 0.49 | 1.06 | 0.75 | 0.92 | 0.75 | 0.99 | 0.71 | 0.95 | 0.73 | 0.93 | 0.76 | 0.95 | 0.70 | 0.99 |
-| – third and fourth downs, within 8 | 4.0 | 0.49 | 0.22 | 0.18 | – | 0.64 | 1.01 | 0.61 | 1.03 | 0.69 | 1.08 | 0.66 | 1.01 | 0.62 | 0.94 | 0.65 | 0.87 |
-| – inside the opponent's 20 | 7.0 | 0.64 | 0.26 | 0.25 | – | 0.62 | 1.06 | 0.61 | 1.10 | 0.59 | 0.98 | 0.60 | 1.18 | 0.59 | 1.11 | 0.59 | 1.13 |
-| No-huddle share | 8.4 | 0.93 | 0.01 | 0.88 | 1.06 | 0.89 | 1.05 | 0.91 | 1.05 | 0.90 | 1.05 | 0.90 | 1.05 | 0.90 | 1.04 | 0.91 | 1.04 |
-| – within 8 points | 8.6 | 0.94 | 0.01 | 0.90 | 1.04 | 0.90 | 1.04 | 0.91 | 1.03 | 0.92 | 1.03 | 0.90 | 1.04 | 0.91 | 1.03 | 0.92 | 1.03 |
-| – behind by 9+ | 9.0 | 0.59 | −0.03 | 0.85 | 0.88 | 0.80 | 0.98 | 0.89 | 0.97 | 0.85 | 0.97 | 0.87 | 0.92 | 0.85 | 0.90 | 0.90 | 0.96 |
-| Seconds between snaps, huddled | 1.0 s | 0.80 | 0.51 | 0.85 | 0.99 | 0.83 | 0.99 | 0.85 | 0.97 | 0.81 | 0.99 | 0.83 | 0.99 | 0.82 | 1.01 | 0.83 | 0.97 |
-| – no huddle | 2.5 s | 0.56 | −0.02 | 0.63 | 1.04 | 0.57 | 0.89 | 0.64 | 0.90 | 0.65 | 0.88 | 0.67 | 0.97 | 0.75 | 1.13 | 0.67 | 0.90 |
-| Shotgun share, within 8 points | 11.6 | 0.91 | −0.01 | 0.02 | – | 0.03 | – | 0.01 | – | 0.89 | 1.05 | 0.89 | 1.04 | 0.89 | 1.04 | 0.89 | 1.05 |
-| Fourth downs: goes for it over expected | 2.5 | 0.43 | 0.02 | −0.01 | – | −0.02 | – | 0.72 | 0.85 | 0.74 | 0.90 | 0.74 | 0.89 | 0.70 | 0.99 | 0.76 | 0.93 |
-| – outside the end of each half | 2.9 | 0.47 | – | – | – | – | – | 0.73 | 1.03 | 0.66 | 0.95 | 0.69 | 0.83 | 0.66 | 1.02 | 0.71 | 0.94 |
-| Shotgun over expected: dropbacks | 6.7 | 0.91 | – | – | – | – | – | – | – | 0.91 | 1.00 | 0.90 | 1.01 | 0.90 | 1.00 | 0.89 | 1.01 |
-| – runs | 15.1 | 0.90 | – | – | – | – | – | – | – | 0.91 | 1.00 | 0.92 | 0.99 | 0.90 | 0.99 | 0.90 | 1.00 |
-| Play-action over expected (dropbacks) | 4.2 | 0.69 | – | – | – | – | – | – | – | 0.81 | 0.85 | 0.78 | 0.88 | 0.77 | 0.84 | 0.78 | 0.87 |
-| 11 personnel over expected | 12.5 | 0.94 | – | – | – | – | – | – | – | 0.87 | 1.08 | 0.86 | 1.08 | 0.87 | 1.08 | 0.87 | 1.08 |
-| 12 personnel over expected | 8.6 | 0.90 | – | – | – | – | – | – | – | 0.89 | 1.01 | 0.88 | 1.01 | 0.89 | 1.02 | 0.88 | 1.01 |
-| 21 personnel over expected | 8.9 | 0.97 | – | – | – | – | – | – | – | 0.95 | 1.02 | 0.96 | 1.01 | 0.95 | 1.03 | 0.94 | 1.04 |
-| 13 personnel over expected | 4.0 | 0.89 | – | – | – | – | – | – | – | 0.89 | 1.01 | 0.88 | 1.02 | 0.89 | 1.00 | 0.89 | 0.99 |
-| Sacks over expected (dropbacks) | 1.2 | 0.42 | – | – | – | – | – | – | – | 0.27 | 0.79 | 0.45 | 0.78 | 0.40 | 0.68 | 0.46 | 0.85 |
-| Scrambles over expected | 2.2 | 0.75 | – | – | – | – | – | – | – | 0.02 | – | 0.79 | 0.91 | 0.80 | 1.00 | 0.83 | 0.93 |
-| Throws at or behind the line over expected | 2.8 | 0.57 | – | – | – | – | – | – | – | 0.03 | – | 0.66 | 0.93 | 0.68 | 0.87 | 0.68 | 0.85 |
-| Deep throws (20+ yards) over expected | 1.5 | 0.44 | – | – | – | – | – | – | – | 0.05 | – | 0.49 | 1.03 | 0.48 | 0.80 | 0.56 | 1.28 |
-| Run strength, offence (quality on runs) | 0.12 | 0.48 | – | – | – | – | – | – | – | – | – | 0.53 | 1.06 | 0.58 | 1.15 | 0.54 | 1.10 |
-| – runs against each defence | 0.09 | 0.27 | – | – | – | – | – | – | – | – | – | 0.54 | 1.14 | 0.63 | 1.02 | 0.60 | 1.25 |
-| Third downs converted over expected | 2.7 | 0.26 | – | – | – | – | – | – | – | – | – | 0.94 | 1.18 | 0.94 | 1.32 | 0.78 | 1.36 |
-| Plays per drive | 0.25 plays | 0.30 | – | – | – | – | – | – | – | – | – | 0.51 | 0.58 | 0.72 | 0.82 | 0.42 | 1.18 |
+| Habit | Real teams differ (sd) | Reliability of half a season | Share reproduced before phase 2 | After step 1 | Slope after step 1 | After step 2 | Slope after step 2 | After step 3 | Slope after step 3 | After step 4 | Slope after step 4 | After step 5 | Slope after step 5 | After step 6 | Slope after step 6 | After step 7 | Slope after step 7 | After step 8 | Slope after step 8 |
+|-------|-----------------------:|-----------------------------:|--------------------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|-------------:|-------------------:|
+| Pass rate over expected | 4.0 | 0.75 | 0.54 | 0.52 | 1.35 | 0.77 | 0.99 | 0.76 | 1.02 | 0.74 | 1.02 | 0.74 | 1.01 | 0.76 | 0.99 | 0.74 | 1.05 | 0.79 | 1.04 |
+| – early downs, within 8 points | 4.8 | 0.63 | 0.47 | 0.49 | 1.06 | 0.75 | 0.92 | 0.75 | 0.99 | 0.71 | 0.95 | 0.73 | 0.93 | 0.76 | 0.95 | 0.70 | 0.99 | 0.84 | 1.05 |
+| – third and fourth downs, within 8 | 4.0 | 0.49 | 0.22 | 0.18 | – | 0.64 | 1.01 | 0.61 | 1.03 | 0.69 | 1.08 | 0.66 | 1.01 | 0.62 | 0.94 | 0.65 | 0.87 | 0.68 | 0.92 |
+| – inside the opponent's 20 | 7.0 | 0.64 | 0.26 | 0.25 | – | 0.62 | 1.06 | 0.61 | 1.10 | 0.59 | 0.98 | 0.60 | 1.18 | 0.59 | 1.11 | 0.59 | 1.13 | 0.66 | 1.17 |
+| – against each defence, outside the late windows | 1.7 | 0.24 | – | – | – | – | – | – | – | – | – | – | – | – | – | 0.50 | – | 1.21 | 0.93 |
+| No-huddle share | 8.4 | 0.93 | 0.01 | 0.88 | 1.06 | 0.89 | 1.05 | 0.91 | 1.05 | 0.90 | 1.05 | 0.90 | 1.05 | 0.90 | 1.04 | 0.91 | 1.04 | 0.90 | 1.06 |
+| – within 8 points | 8.6 | 0.94 | 0.01 | 0.90 | 1.04 | 0.90 | 1.04 | 0.91 | 1.03 | 0.92 | 1.03 | 0.90 | 1.04 | 0.91 | 1.03 | 0.92 | 1.03 | 0.91 | 1.04 |
+| – behind by 9+ | 9.0 | 0.59 | −0.03 | 0.85 | 0.88 | 0.80 | 0.98 | 0.89 | 0.97 | 0.85 | 0.97 | 0.87 | 0.92 | 0.85 | 0.90 | 0.90 | 0.96 | 0.86 | 0.87 |
+| Seconds between snaps, huddled | 1.0 s | 0.80 | 0.51 | 0.85 | 0.99 | 0.83 | 0.99 | 0.85 | 0.97 | 0.81 | 0.99 | 0.83 | 0.99 | 0.82 | 1.01 | 0.83 | 0.97 | 0.83 | 0.98 |
+| – no huddle | 2.5 s | 0.56 | −0.02 | 0.63 | 1.04 | 0.57 | 0.89 | 0.64 | 0.90 | 0.65 | 0.88 | 0.67 | 0.97 | 0.75 | 1.13 | 0.67 | 0.90 | 0.63 | 0.94 |
+| Shotgun share, within 8 points | 11.6 | 0.91 | −0.01 | 0.02 | – | 0.03 | – | 0.01 | – | 0.89 | 1.05 | 0.89 | 1.04 | 0.89 | 1.04 | 0.89 | 1.05 | 0.88 | 1.05 |
+| Fourth downs: goes for it over expected | 2.5 | 0.43 | 0.02 | −0.01 | – | −0.02 | – | 0.72 | 0.85 | 0.74 | 0.90 | 0.74 | 0.89 | 0.70 | 0.99 | 0.76 | 0.93 | 0.76 | 1.13 |
+| – outside the end of each half | 2.9 | 0.47 | – | – | – | – | – | 0.73 | 1.03 | 0.66 | 0.95 | 0.69 | 0.83 | 0.66 | 1.02 | 0.71 | 0.94 | 0.74 | 1.05 |
+| Shotgun over expected: dropbacks | 6.7 | 0.91 | – | – | – | – | – | – | – | 0.91 | 1.00 | 0.90 | 1.01 | 0.90 | 1.00 | 0.89 | 1.01 | 0.89 | 1.01 |
+| – runs | 15.1 | 0.90 | – | – | – | – | – | – | – | 0.91 | 1.00 | 0.92 | 0.99 | 0.90 | 0.99 | 0.90 | 1.00 | 0.90 | 1.00 |
+| Play-action over expected (dropbacks) | 4.2 | 0.69 | – | – | – | – | – | – | – | 0.81 | 0.85 | 0.78 | 0.88 | 0.77 | 0.84 | 0.78 | 0.87 | 0.75 | 0.84 |
+| 11 personnel over expected | 12.5 | 0.94 | – | – | – | – | – | – | – | 0.87 | 1.08 | 0.86 | 1.08 | 0.87 | 1.08 | 0.87 | 1.08 | 0.86 | 1.08 |
+| 12 personnel over expected | 8.6 | 0.90 | – | – | – | – | – | – | – | 0.89 | 1.01 | 0.88 | 1.01 | 0.89 | 1.02 | 0.88 | 1.01 | 0.89 | 1.01 |
+| 21 personnel over expected | 8.9 | 0.97 | – | – | – | – | – | – | – | 0.95 | 1.02 | 0.96 | 1.01 | 0.95 | 1.03 | 0.94 | 1.04 | 0.94 | 1.03 |
+| 13 personnel over expected | 4.0 | 0.89 | – | – | – | – | – | – | – | 0.89 | 1.01 | 0.88 | 1.02 | 0.89 | 1.00 | 0.89 | 0.99 | 0.90 | 0.99 |
+| Sacks over expected (dropbacks) | 1.2 | 0.42 | – | – | – | – | – | – | – | 0.27 | 0.79 | 0.45 | 0.78 | 0.40 | 0.68 | 0.46 | 0.85 | 0.50 | 0.91 |
+| Scrambles over expected | 2.2 | 0.75 | – | – | – | – | – | – | – | 0.02 | – | 0.79 | 0.91 | 0.80 | 1.00 | 0.83 | 0.93 | 0.79 | 0.97 |
+| Throws at or behind the line over expected | 2.8 | 0.57 | – | – | – | – | – | – | – | 0.03 | – | 0.66 | 0.93 | 0.68 | 0.87 | 0.68 | 0.85 | 0.63 | 1.00 |
+| Deep throws (20+ yards) over expected | 1.5 | 0.44 | – | – | – | – | – | – | – | 0.05 | – | 0.49 | 1.03 | 0.48 | 0.80 | 0.56 | 1.28 | 0.41 | 0.78 |
+| Run strength, offence (quality on runs) | 0.12 | 0.48 | – | – | – | – | – | – | – | – | – | 0.53 | 1.06 | 0.58 | 1.15 | 0.54 | 1.10 | 0.55 | 1.16 |
+| – runs against each defence | 0.09 | 0.27 | – | – | – | – | – | – | – | – | – | 0.54 | 1.14 | 0.63 | 1.02 | 0.60 | 1.25 | 0.58 | 1.22 |
+| Third downs converted over expected | 2.7 | 0.26 | – | – | – | – | – | – | – | – | – | 0.94 | 1.18 | 0.94 | 1.32 | 0.78 | 1.36 | 0.76 | 1.52 |
+| Plays per drive | 0.25 plays | 0.30 | – | – | – | – | – | – | – | – | – | 0.51 | 0.58 | 0.72 | 0.82 | 0.42 | 1.18 | 0.48 | 1.29 |
 
 Shares carry standard errors of 0.01 to 0.07 and slopes of 0.03 to 0.17 (the sack row's
 0.15 to 0.6); a slope is left out where the engine's teams barely differ. Step 2's to step
-7's columns average two seeds; one seed moves a share by up to 0.07 and a slope by up to
-0.15 (the fourth-down shares by 0.09, the sack slope by 0.3). The last four rows came with
+8's columns average two seeds; one seed moves a share by up to 0.07 and a slope by up to
+0.15 (the fourth-down shares by 0.09, the sack slope by 0.3; in step 8 the deep-throw share
+by 0.15). The last four rows came with
 step 6, with their step 5 columns measured the same way on step 5's replays (two seeds):
 run strength is in the units of quality (step 6 below), third downs in points and plays per
 drive in plays. Their shares carry standard errors of 0.07 to 0.28 and their slopes of 0.2
 to 0.5 (third downs up to 1.0); the run rows' slopes moved by up to 0.3 between seeds. Step
 7's slopes for third downs and plays per drive are from one seed each: in the other, the
-engine's teams barely differed. The look rows came with step
+engine's teams barely differed; step 8's for plays per drive too. The defence row came with
+step 8: the pass rate over expected of the offences each defence faced, outside the late
+windows, with its step 7 column measured the same way on step 7's replays. Real defences
+differ by 1.7 points (± 0.3). Step 7's engine gave its defences no habit of their own, so
+they differed by chance alone, and the 0.50 it reproduced came from the offences on their
+schedules; its share carries a standard error of 0.4 (one seed's of step 8 up to 1.7). The
+look rows came with step
 4 (play-action over 2022–26, personnel over 2021–25, the seasons with the data; in shares of
 each kind of play). Before it the engine drew plays without regard to their look, so its
 teams' looks differed by chance alone, as the shotgun row shows. The ending rows came with
@@ -1033,7 +1060,9 @@ over which real teams differ by about as much (step 2 below). Before phase 2:
      turns until both settle (four rounds), so that a few games with an unusual plan do
      not count as a habit. Weighting each play down instead shrank the habits by
      situation too far (slopes of 1.19 on third and fourth down and 1.34 in the red
-     zone).
+     zone). Step 8 found that the line explains more of the game plan than this: about
+     a seventh of its variance beyond chance. These correlations were with each game's
+     observed pass rate, which chance dilutes (step 8 below).
 
    The QualityMap prices the pass habits as it does the tempo ones (42 terms). Two
    league-style teams land 0.08 points over a 22.5–22.5 line. Two that both pass 0.4
@@ -1657,17 +1686,127 @@ over which real teams differ by about as much (step 2 below). Before phase 2:
        instead of 800, as 800 left it to chance (3 seeds of 21 missed, before step 7 too).
      - The engine is no slower: timed in turn, twice each, step 6's code took 6.8 to 7.3
        seconds for 2,000 games and step 7's 6.9 to 7.6, and fitting 34 to 35 seconds both.
-8. **Game plans follow the line.** Next. Real offences pass more than the pass-or-run model
-   expects the higher their line: 0.82 points of pass rate per point of it on early and
-   third downs outside the late windows (± 0.07), and 0.18 per point of the opponent's line
-   (± 0.05). The engine gives 0.34 and 0.03, from its strength alone. Split as in step 7,
-   real teams' pass rate over the model follows the offence's season level (0.93 a point;
-   the engine 0.68, through each team's pass habits) and the game's own part (0.66 ± 0.06;
-   the engine 0.07), which the lines' learning would if anything weaken. So a team's game
-   plan follows each game's line as its points do. It is likely also why real teams with
-   high lines run more plays (+0.35 a point; the engine +0.19): their incompletions stop the
-   clock. Make each offence's game plan follow its line and its opponent's, measured
-   forward as in step 7, and check plays per team, pass rates by situation and gap 3.
+8. **Game plans follow the line.** Done. Step 7 found real offences passing more than the
+   pass-or-run model expects the higher their line: 0.82 points of pass rate per point of
+   it on early and third downs outside the late windows (± 0.07), where the engine gave
+   0.34, from its strength alone. Split as in step 7, it followed the offence's season
+   level (0.93 a point) and the game's own part (0.66 ± 0.06; the engine −0.03). Each
+   game's plan now follows its line, and each defence has a pass habit of its own.
+   - **The line.** Per point of a team's line (the points it implies for the team), in
+     log-odds over the model, with each offence's habit for the season fitted alongside,
+     and outside the late windows each defence's too (2021–26, 191,180 plays):
+
+     | Situation | Own line | Opponent's line | Own, over `PASS_SLOPE` |
+     |-----------|---------:|----------------:|-----------------------:|
+     | Early downs outside the opponent's 20 | +0.037 ± 0.004 | +0.001 ± 0.003 | 0.037 |
+     | Early downs inside it | +0.045 ± 0.009 | +0.009 ± 0.008 | 0.038 |
+     | Third and fourth down | +0.056 ± 0.008 | +0.022 ± 0.008 | 0.048 |
+     | Last 2:00 of the first half | +0.045 ± 0.010 | −0.011 ± 0.009 | 0.039 |
+     | Last 5:00 of the game | +0.022 ± 0.010 | +0.006 ± 0.007 | 0.036 |
+
+     Divided by the slope each situation's habit follows the early-down one by
+     (`teams.PASS_SLOPE`: 1, 1.2, 1.15, 1.15 and 0.6), they agree with one value, 0.039 ±
+     0.003 (chi² 2.2 on 4 degrees of freedom): about 0.8 points of pass rate per point of
+     the line on early downs. So the line moves a team's plan as a habit does. Outside the
+     late windows together, the opponent's line adds 0.004 ± 0.003.
+   - **Known before the game.** Unlike step 7's points, this is not hindsight. Measured
+     forward as in step 7 (weeks 4–18, against what was known before the game), a team's
+     pass rate over the model rose 0.63 ± 0.06 points per point its line had moved from its
+     earlier lines, and 0.00 ± 0.06 per point its opponent's had. The game's own part of the
+     line moved it 0.64, 0.63 and 0.62 points a point in weeks 1–6, 7–12 and 13–18 (±
+     0.12), where points showed the lines' learning.
+   - **Defences.** The offences a defence faces pass more or less than the model expects
+     beyond their own habits, outside the late windows: a lasting sd of 0.11 in log-odds
+     (about 1.9 points of pass rate), with half a season showing 0.39 of it (for offences'
+     own habits 0.19 and 0.67, measured the same way). A little goes with the team's own
+     offence: per point of its offence's line, the offences its defence faces pass 0.16 to
+     0.24 points more (correlations 0.13 and 0.21, in even and odd weeks), and 1.9 points
+     remain beyond it.
+   - **Habits and plans beyond the line.** Without the line's part, a team's lasting
+     early-down habit spreads 0.175 ± 0.012 in log-odds (0.215 with it), so `LEAN_SD` goes
+     from 0.21 to 0.18. The habits in the other situations follow it by 1.16, 1.16, 0.86
+     and 0.79 (± 0.20 to 0.26) with parts of their own of 0.26 to 0.35: within noise of
+     before, so `PASS_SLOPE` and `PASS_OWN_SD` stay. Each game's plan, beyond chance, spreads
+     3.7 points (0.19 in log-odds; 4.0 and 0.21 with the line's part): the line explains
+     about a seventh of its variance, which step 2 missed by comparing the line with each
+     game's observed pass rate, diluted by chance. Beyond chance, the two teams' plans in a
+     game correlate 0.15 ± 0.09.
+   - **The change.** `teams.game_plans` adds the line's part to each offence's pass habits
+     in all five situations: 0.039 × `PASS_SLOPE` × its implied points over 22.4 (the mean
+     of 2025–26, the pass-or-run model's seasons; 2021–26 22.3). Outside the late windows
+     it adds the habit of the defence it faces too (`pass_against`, a new team habit with a
+     prior sd of 0.11). `team_pass` measures the habits beyond the line: it fits each
+     offence's habits, each game's plan and each defence's habit in turn, four rounds
+     (sixteen land within 0.0005). `replay` and `team_runs` play each game with its plans,
+     and the QualityMap prices them. Measured without lines, the habits keep the line's
+     part, and are replayed with `plan_line=0`. `models.PLAN_SD` goes from 0.2 to 0.19.
+   - **Results** (`teams`, two seeds; per point of a team's own line, and of its opponent's
+     in brackets):
+
+     | Per point of the line | Real | Step 7 | Step 8 |
+     |-----------------------|-----:|-------:|-------:|
+     | Pass rate over the model (points) | +0.82 [+0.18] | +0.34 [+0.03] | +0.80 [+0.05] |
+     | Dropback share (points) | +0.26 [+0.46] | −0.19 [+0.26] | +0.29 [+0.31] |
+     | Clock running after the play (points) | −0.14 [−0.16] | −0.03 [−0.12] | −0.20 [−0.17] |
+     | Rush and pass plays | +0.35 [−0.01] | +0.19 [−0.11] | +0.26 [−0.04] |
+     | Plays in normal times | +0.31 [−0.04] | +0.20 [−0.11] | +0.25 [−0.05] |
+     | Seconds per play (possession) | −0.04 [−0.11] | +0.04 [−0.10] | +0.00 [−0.10] |
+     | Points | +1.02 [−0.06] | +1.01 [−0.03] | +1.00 [−0.01] |
+     | Completion rate (points) | +0.57 [+0.06] | +0.51 [+0.02] | +0.48 [−0.04] |
+     | Interceptions per 100 passes | −0.045 [+0.024] | −0.030 [0.000] | −0.038 [+0.002] |
+     | Giveaways per 100 plays | −0.042 [+0.036] | −0.039 [+0.014] | −0.027 [+0.014] |
+     | Drives | −0.042 [−0.051] | −0.039 [−0.054] | −0.025 [−0.041] |
+     | Seconds per drive | +1.36 [+0.01] | +1.43 [−0.02] | +1.10 [−0.09] |
+     | Yards per play | +0.125 [+0.019] | +0.140 [+0.017] | +0.138 [+0.011] |
+     | Plays per drive | +0.054 [+0.024] | +0.041 [+0.020] | +0.038 [+0.019] |
+
+     Standard errors on the real figures: ± 0.07 on the pass rate (± 0.05 for the opponent's
+     line), ± 0.07 on the dropback share, ± 0.05 on the clock and on plays, ± 0.04 on plays
+     in normal times, ± 0.02 on seconds per play, and as in step 7 on the rest; the engine's
+     are a half to two thirds as large. A team's pass rate now follows its line as real ones
+     do, and so do its share of dropbacks and how often its plays stop the clock. A team
+     with a high line runs more plays (+0.26 a point; step 7 +0.19, real +0.35), and its
+     opponent's line now costs it almost none (−0.04; step 7 −0.11, real −0.01). Giveaways
+     and drives now follow the line less than real ones (−0.027 and −0.025 a point; real
+     −0.042 and −0.042), probably because teams with high lines now score their lines partly
+     by passing more, so the QualityMap gives them less of the quality that cuts giveaways.
+   - Elsewhere (`check` and the box scores in the tables at the top; the habit table above):
+     - `check` AUCs (three seeds): games 0.61 to 0.65 (step 7: 0.61 to 0.64), drives 0.567 to
+       0.577 (0.572 to 0.576), plays 0.600 to 0.606 (0.592 to 0.606). Box scores (four map
+       seeds): AUC 0.52 to 0.53 (0.52 to 0.54), and no mean moved beyond noise.
+     - Habits: the pass rate over expected is reproduced 0.79 (step 7 0.74), early downs
+       within 8 points 0.84 (0.70), third and fourth downs 0.68 (0.65) and the red zone 0.66
+       (0.59), at slopes of 0.92 to 1.17. The late windows moved within noise (± 0.16 to
+       0.28). The new defence row is reproduced 1.21 ± 0.44 at a slope of 0.93, where step
+       7's 0.50 came from chance and schedules alone. Deep throws came through less, 0.41
+       (step 7 0.56), but its two seeds gave 0.48 and 0.34, a spread as wide as the change.
+       The other habits moved within noise.
+     - Team by team, on 2025–26 replayed as `check` does (one seed): the teams stray 39 on
+       average against a chance level of 32 (step 7 40 against 35).
+     - Gap 3 (two seeds): the two teams' dropback shares now move apart as in real games
+       (−0.32 and −0.31; real −0.31 ± 0.02; step 7 −0.35 and −0.37). Their plays (−0.54 and
+       −0.54) and first downs (−0.22 and −0.23) did not come closer.
+     - Gap 1 (three seeds): 121.9 rush and pass plays in regulation (step 7 122.1, real
+       120.4), 21.2 drives and 7.6 punts.
+     - Two new tests: `game_plans` adds what the line gives in each situation, and
+       `team_pass` reads offences' and defences' habits back, beyond the line, from
+       simulated games whose lines differ.
+   - **What's left.** Real teams also pass more against strong offences: 0.27 points of pass
+     rate per point of the opposing offence's season level (± 0.05; looking forward, 0.28
+     per point of its earlier lines), but not with the game's own part of its line (0.05
+     ± 0.08). Per point of the opponent's line the engine gives +0.05 (step 7 +0.03, real
+     +0.18 ± 0.05). And a strong offence's drives still take fewer plays than real ones
+     (step 9).
+9. **Strength that sustains drives.** Next. A strong offence's plays go further than real
+   ones (yards per play +0.138 a point of its line, real +0.125 ± 0.006), and its drives
+   take fewer plays (+0.038, real +0.054 ± 0.006). With game plans that follow the line,
+   it runs 0.26 more plays a point (real 0.35 ± 0.05), and the two teams' plays in a game
+   still move apart more than in real games (gap 3). Keeping the better of two plays by
+   its value (`models.play_value`: yards, plus 25 for a touchdown, less 20 for losing the
+   ball) favours long gains, where real strength shows more in moving the chains. Measure
+   how strength shows by down and distance (third downs converted, gains short of the
+   sticks, plays per drive), make the pick between two plays weigh it, and check plays per
+   team, plays per drive, gap 3 and the box scores.
 
 ### Phase 3: players
 
