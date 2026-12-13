@@ -138,7 +138,9 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     endings: each offence's ending habits, by the names of models.ENDING_HABITS (throws at or
       behind the line, deep throws, sacks and scrambles; each per team or shape (2, n)):
       shifts in log-odds, each over a pass thrown 1 to 19 yards, to how the real plays of a
-      dropback's look in its window ended. A habit left out is the league's.
+      dropback's look in its window ended; and by the names of models.LONG_ENDING_HABITS,
+      what it adds to them on third and fourth down with 7 or more to go. A habit left out
+      is the league's.
     log_games: keep the event log of this many games (see log.py).
     on_play: optional callback(games, offence, rows, gain, scored, is_run, yl, half) for the
       dropbacks and runs of each step, to attach players (rows index model.plays).
@@ -189,10 +191,14 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         kind, feature = M.LOOK_HABITS[name]
         look_habit[:, :, kind, feature] = _per_game(value, n)
     tilted = model.plays.look_key is not None
-    # Ending habits: shape (2 teams, n games, ending features), for pools that keep endings.
-    ending_habit = np.zeros((2, n, M.ENDING_FEATURES.shape[1]))
+    # Ending habits: shape (2 teams, n games, 2 (other dropbacks, third and fourth down with 7
+    # or more to go), ending features), for pools that keep endings.
+    ending_habit = np.zeros((2, n, 2, M.ENDING_FEATURES.shape[1]))
     for name, value in style["endings"].items():
-        ending_habit[:, :, M.ENDING_HABITS[name]] = _per_game(value, n)
+        if name in M.LONG_ENDING_HABITS:
+            ending_habit[:, :, 1, M.LONG_ENDING_HABITS[name]] += _per_game(value, n)
+        else:
+            ending_habit[:, :, :, M.ENDING_HABITS[name]] += _per_game(value, n)[:, :, None]
     ended = model.plays.ending_key is not None
     post = season_type == "POST"
     col = model.plays.columns
@@ -677,7 +683,11 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             # quality.
             situation = M.look_situation(hurry, qtr[k], hs, gs, diff)
             shift = model.look_beta[is_run, situation] + look_habit[t, k, is_run]
-            ending_tilt = (model.ending_beta[situation] + ending_habit[t, k]) @ M.ENDING_FEATURES.T if ended else None
+            if ended:
+                habit = ending_habit[t, k, M.long_dropback(down[k], togo[k]).astype(np.int64)]
+                ending_tilt = (model.ending_beta[situation] + habit) @ M.ENDING_FEATURES.T
+            else:
+                ending_tilt = None
             rows = model.plays.draw_looks(bucket, rng.random(len(k)), yl[k], togo[k], shift @ M.LOOK_FEATURES.T,
                                           more=(rng.random(len(k)),) if compare else (), ending_tilt=ending_tilt)
             row, other = rows[0], rows[-1]

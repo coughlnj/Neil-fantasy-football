@@ -29,10 +29,14 @@ A team's style (`team_style`), one column per habit:
                 how its dropbacks end (models.ENDING_HABITS): how much more often (log-odds,
                 each over a pass thrown 1 to 19 yards) it throws at or behind the line, throws
                 20 yards or more, is sacked or scrambles, than the league from the same look in
-                the same situation (`team_endings`)
+                the same situation (`team_endings`), beyond what each game's line gives it
+  behind_long, deep_long, sack_long, scramble_long
+                what it adds to those on third and fourth down with 7 or more to go
+                (models.LONG_ENDING_HABITS)
 go, go_late and two_point belong to the head coach with that team: they are measured on all
 of the pair's games (`team_calls`). In each game the offence's pass habits move with what its
-line expects of it, and with the pass_against of the defence it faces (`game_plans`).
+line expects of it, and with the pass_against of the defence it faces, and so does how its
+dropbacks end with its line (`game_plans`).
 And its strength:
   quality       how much better (or worse) an offence's plays turn out, set so the simulated
                 scoring matches what the betting line expects
@@ -50,8 +54,10 @@ from .engine import simulate
 from .log import RUNNING, late_window
 
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX", "OAK": "LV", "SD": "LAC", "STL": "LAR"}
-STYLE = M.PASS_SITUATIONS + ("pass_against", "pace", "hurry", "hurry_behind", "hurry_pace", "go", "go_late",
-                             "two_point") + tuple(M.LOOK_HABITS) + tuple(M.ENDING_HABITS) + ("run_edge", "run_stop")
+STYLE = (M.PASS_SITUATIONS + ("pass_against", "pace", "hurry", "hurry_behind", "hurry_pace", "go", "go_late",
+                              "two_point") + tuple(M.LOOK_HABITS) + tuple(M.ENDING_HABITS)
+         + tuple(M.LONG_ENDING_HABITS) + ("run_edge", "run_stop"))
+ENDING_NAMES = {**M.ENDING_HABITS, **M.LONG_ENDING_HABITS}
 ENGINE_NAMES = {"lean": "pass_lean"}            # the engine's keyword where it differs
 
 
@@ -59,8 +65,8 @@ def engine_style(style: dict | None) -> dict:
     """A style as keywords for `simulate` (look habits go together as `looks`, ending habits
     as `endings`)."""
     style = style or {}
-    out = {ENGINE_NAMES.get(k, k): v for k, v in style.items() if k not in M.LOOK_HABITS and k not in M.ENDING_HABITS}
-    for keyword, names in (("looks", M.LOOK_HABITS), ("endings", M.ENDING_HABITS)):
+    out = {ENGINE_NAMES.get(k, k): v for k, v in style.items() if k not in M.LOOK_HABITS and k not in ENDING_NAMES}
+    for keyword, names in (("looks", M.LOOK_HABITS), ("endings", ENDING_NAMES)):
         part = {k: v for k, v in style.items() if k in names}
         if part:
             out[keyword] = part
@@ -107,6 +113,19 @@ PASS_OWN_SD = (0.25, 0.35, 0.35, 0.29)
 # nothing (0.004 +/- 0.003). Points count from LINE_CENTRE, the mean of 2025-26, the
 # pass-or-run model's seasons (2021-26: 22.3).
 PLAN_LINE, LINE_CENTRE = 0.039, 22.4
+# How its dropbacks end follows the line too. Per point a team's line expects of it over
+# LINE_CENTRE, in log-odds over a pass thrown 1 to 19 yards (models.ENDING_FEATURES: behind
+# the line, deep, sack, scramble), beyond each offence's habits for the season (2021-26,
+# 115,000 dropbacks): on third and fourth down with 7 or more to go (row 1) it throws behind
+# the line less (-0.023 +/- 0.005) and deep more (+0.026 +/- 0.006), and is sacked a little
+# less (-0.011 +/- 0.007); on its other dropbacks (row 0) it is sacked less (-0.031 +/- 0.003),
+# throws behind the line less (-0.017 +/- 0.002) and deep a little more (+0.009 +/- 0.003).
+# Scrambles barely move (+0.005 and +0.012, +/- 0.004 and 0.008), and the opponent's line
+# moves none much (at most 0.012 a point, +/- 0.006). Measured forward (weeks 4-18, the line
+# against the team's earlier ones), they move as much or a little more. (The standard errors
+# take the habits fitted alongside as known; for throws behind the line, replays of the engine
+# measured the same way vary about three times as much between seeds.)
+ENDING_LINE = np.array([[-0.017, 0.009, -0.031, 0.005], [-0.023, 0.026, -0.011, 0.012]])
 # And defences differ in how often the offences they face pass, beyond those offences' own
 # habits: an sd of 0.11 in log-odds outside the late windows, lasting from one half of a
 # season to the other (half a season shows 0.39 of it).
@@ -371,14 +390,19 @@ def team_looks(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | No
     return habits
 
 
-def team_endings(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
-    """Each team's ending habits (columns models.ENDING_HABITS) from real games (log must have
-    an `offence` column): on its dropbacks, shifts in log-odds to the mix of endings among
-    the real plays of the same look each snap draws from (models.ending_mix), over the
-    league's shift in the situation (models.ending_shift), shrunk toward the league by how
-    much real teams differ (models.ENDING_SD). Last-second throws from far out are left out:
-    the engine draws those from other plays."""
-    names = list(M.ENDING_HABITS)
+def team_endings(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame | None = None,
+                 ending_line: float = 1.0) -> pd.DataFrame:
+    """Each team's ending habits (columns models.ENDING_HABITS, then LONG_ENDING_HABITS) from
+    real games (log must have an `offence` column): on its dropbacks, shifts in log-odds to
+    the mix of endings among the real plays of the same look each snap draws from
+    (models.ending_mix), over the league's shift in the situation (models.ending_shift), and
+    what it adds to them on third and fourth down with 7 or more to go, fitted together and
+    shrunk toward the league by how much real teams differ (models.ENDING_SD and
+    LONG_ENDING_SD). Given the games' betting lines (`games`), the habits are beyond what
+    each game's line gives its offence (`game_plans`, ENDING_LINE times `ending_line`);
+    without them they keep it. Last-second throws from far out are left out: the engine draws
+    those from other plays."""
+    names = list(M.ENDING_HABITS) + list(M.LONG_ENDING_HABITS)
     keep = (log["event"].isin(["pass", "sack", "scramble"]) & log["down"].between(1, 4) & log["yl"].between(1, 99)
             & ~((log["half_sec"] <= 8) & (log["yl"] >= 40) & log["qtr"].isin([2, 4, 5]))).to_numpy()
     p = log[keep]
@@ -386,9 +410,22 @@ def team_endings(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
         return pd.DataFrame(columns=names, dtype=float)
     codes, teams = pd.factorize(p["offence"].to_numpy())
     ended = np.eye(M.N_ENDINGS, dtype=bool)[M.dropback_ending(p["event"], p["air_yards"])]
-    habit, = M.fit_look_shifts(M.ending_mix(model, p), ended, [(codes, len(teams), M.ENDING_SD)],
-                               offset=M.ending_shift(model, p), features=M.ENDING_FEATURES)
-    return pd.DataFrame(habit[:, [M.ENDING_HABITS[k] for k in names]], index=teams, columns=names)
+    long_ = M.long_dropback(p["down"], p["togo"])
+    offset = M.ending_shift(model, p)
+    if games is not None and ending_line:
+        implied = np.nan_to_num(own_implied(p, games), nan=LINE_CENTRE)
+        offset = offset + (ending_line * (implied - LINE_CENTRE)[:, None] * ENDING_LINE[long_.astype(np.int64)]) \
+            @ M.ENDING_FEATURES.T
+    # The extra on third and fourth down with 7 or more to go: one level per team there, and
+    # one held at 0 for every other dropback.
+    k = M.ENDING_FEATURES.shape[1]
+    extra_sd = np.vstack([np.tile(np.maximum(M.LONG_ENDING_SD, 1e-3), (len(teams), 1)), np.full((1, k), 1e-3)])
+    habit, extra = M.fit_look_shifts(M.ending_mix(model, p), ended,
+                                     [(codes, len(teams), M.ENDING_SD),
+                                      (np.where(long_, codes, len(teams)), len(teams) + 1, extra_sd)],
+                                     offset=offset, features=M.ENDING_FEATURES)
+    both = np.hstack([habit[:, list(M.ENDING_HABITS.values())], extra[:-1, list(M.LONG_ENDING_HABITS.values())]])
+    return pd.DataFrame(both, index=teams, columns=names)
 
 
 # How much real teams' strength on runs differs beyond what the engine gives them from their
@@ -454,11 +491,12 @@ def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | No
     (default: `log`), for the coaches in `coaches` (see `team_calls`). Without coaches in the
     log those are the league's. Its run edge and run stop (`team_runs`) from `log` too, given
     the games' betting lines (`games`) and the `qmap` that will play them; else the league's.
-    Pass habits are net of what each game's line gives (`team_pass`) given `games`; without
-    them they keep it, and are replayed with plan_line=0."""
+    Pass and ending habits are net of what each game's line gives (`team_pass`,
+    `team_endings`) given `games`; without them they keep it, and are replayed with
+    plan_line=0 and ending_line=0."""
     looks = team_looks(log, model, history, coaches)
     style = team_tempo(log, model).join(team_pass(log, model, games), how="outer").join(looks, how="outer") \
-        .join(team_endings(log, model), how="outer")
+        .join(team_endings(log, model, games), how="outer")
     history = log if history is None else history
     if "coach" in history:
         style = style.join(team_calls(history, model, coaches), how="outer")
@@ -482,12 +520,16 @@ class QualityMap:
 
     # A little wider than real teams' (pass habits with each game's plan, game_plans, 0.25 to
     # 0.45; pace 1.0, hurry 1.2, going for it on fourth down 0.54, looks models.LOOK_SD,
-    # endings models.ENDING_SD, the rest below).
+    # endings models.ENDING_SD and LONG_ENDING_SD with what each game's line gives them,
+    # ENDING_LINE at the 3.8 points real teams' lines spread, the rest below).
     STYLE_SD = {"lean": 0.3, "lean_red_zone": 0.5, "lean_third": 0.55, "lean_half_end": 0.55, "lean_game_end": 0.4,
                 "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8, "go": 0.7, "go_late": 0.45,
                 "two_point": 0.45,
                 **{name: 1.2 * float(M.LOOK_SD[k, j]) for name, (k, j) in M.LOOK_HABITS.items()},
-                **{name: 1.2 * float(M.ENDING_SD[j]) for name, j in M.ENDING_HABITS.items()},
+                **{name: 1.2 * float(np.hypot(M.ENDING_SD[j], 3.8 * ENDING_LINE[0, j]))
+                   for name, j in M.ENDING_HABITS.items()},
+                **{name: 1.2 * float(np.hypot(M.LONG_ENDING_SD[j], 3.8 * (ENDING_LINE[1, j] - ENDING_LINE[0, j])))
+                   for name, j in M.LONG_ENDING_HABITS.items()},
                 "run_edge": 1.5 * RUN_EDGE_SD, "run_stop": 1.5 * RUN_STOP_SD}
     QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
                      "opponent's squared")
@@ -555,12 +597,15 @@ def _game_habits(style: pd.DataFrame | None, home: pd.Series, away: pd.Series) -
             for k in STYLE if k in style}
 
 
-def game_plans(habits: dict, implied_home, implied_away, plan_line: float = PLAN_LINE) -> dict:
+def game_plans(habits: dict, implied_home, implied_away, plan_line: float = PLAN_LINE,
+               ending_line: float = 1.0) -> dict:
     """Each game's habits (by name, each of shape (2, games), as `_game_habits` gives them)
     with each offence's plan for it: its pass habits in models.PASS_SITUATIONS plus what its
     line gives it (plan_line times PASS_SLOPE for each point it is expected to score over
     LINE_CENTRE), and outside the late windows the pass_against of the defence it faces,
-    which the engine knows no other way (it is left out)."""
+    which the engine knows no other way (it is left out); and its ending habits plus what
+    its line gives them (ending_line times ENDING_LINE for each point: row 0 to
+    models.ENDING_HABITS, and what row 1 adds to it to LONG_ENDING_HABITS)."""
     out = {k: v for k, v in habits.items() if k != "pass_against"}
     implied = np.vstack([np.asarray(implied_home, float), np.asarray(implied_away, float)])
     against = habits.get("pass_against")
@@ -569,6 +614,12 @@ def game_plans(habits: dict, implied_home, implied_away, plan_line: float = PLAN
         if against is not None and j < 3:       # early downs, red zone, third down
             lean = lean + np.asarray(against, float)[::-1]
         out[k] = lean
+    if ending_line:
+        points = ending_line * (implied - LINE_CENTRE)
+        for k, j in M.ENDING_HABITS.items():
+            out[k] = out.get(k, 0.0) + ENDING_LINE[0, j] * points
+        for k, j in M.LONG_ENDING_HABITS.items():
+            out[k] = out.get(k, 0.0) + (ENDING_LINE[1, j] - ENDING_LINE[0, j]) * points
     return out
 
 
@@ -590,17 +641,18 @@ def own_implied(log: pd.DataFrame, games: pd.DataFrame) -> np.ndarray:
 
 def replay(model: M.GameModel, games: pd.DataFrame, style: pd.DataFrame | None = None, reps: int = 2, seed: int = 0,
            qmap: QualityMap | None = None, run_quality: float = M.RUN_QUALITY, log_games: bool = True,
-           plan_line: float = PLAN_LINE):
+           plan_line: float = PLAN_LINE, ending_line: float = 1.0):
     """Simulate real games again, each `reps` times, with their betting lines and the
     teams' styles (one row per team, columns from STYLE; a team or habit left out is the
-    league's), each offence's plan following its line at `plan_line` (`game_plans`).
-    Returns (stats, log); log games are named '<game id>#<rep>'."""
+    league's), each offence's plan and endings following its line at `plan_line` and
+    `ending_line` (`game_plans`). Returns (stats, log); log games are named
+    '<game id>#<rep>'."""
     games = games.dropna(subset=["spread_line", "total_line"]).reset_index(drop=True)
     qmap = qmap or QualityMap(model, seed=seed, run_quality=run_quality)
     ih, ia = (np.repeat(v, reps) for v in implied_points(games))
     home = pd.Series(games["home_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
     away = pd.Series(games["away_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
-    habits = game_plans(_game_habits(style, home, away), ih, ia, plan_line)
+    habits = game_plans(_game_habits(style, home, away), ih, ia, plan_line, ending_line)
     quality = qmap(ih, ia, habits)
     n = len(home)
     stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, run_quality=run_quality,

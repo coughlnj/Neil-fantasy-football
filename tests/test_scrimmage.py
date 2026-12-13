@@ -589,10 +589,12 @@ def test_team_pass_habits_are_read_back_from_simulated_games(fitted):
 def test_game_plans_follow_the_line():
     """In each game an offence's pass habits move with the points its line expects of it, in
     every situation by its slope, and outside the late windows with the pass_against of the
-    defence it faces; the engine gets no pass_against of its own."""
+    defence it faces; the engine gets no pass_against of its own. Its ending habits move
+    with its line too, differently on third and fourth down with 7 or more to go."""
     from scrimmage import teams as T
     habits = {"lean": np.array([[0.2, 0.0], [-0.1, 0.0]]), "lean_third": np.array([[0.0, 0.0], [0.3, 0.0]]),
-              "pass_against": np.array([[0.1, 0.0], [-0.2, 0.0]]), "pace": np.array([[1.0, 0.0], [0.0, 0.0]])}
+              "pass_against": np.array([[0.1, 0.0], [-0.2, 0.0]]), "pace": np.array([[1.0, 0.0], [0.0, 0.0]]),
+              "sack": np.array([[0.0, 0.0], [0.2, 0.0]])}
     home, away = np.array([T.LINE_CENTRE + 6, T.LINE_CENTRE]), np.array([T.LINE_CENTRE - 2, T.LINE_CENTRE])
     plans = T.game_plans(habits, home, away)
     assert "pass_against" not in plans and np.array_equal(plans["pace"], habits["pace"])
@@ -607,13 +609,22 @@ def test_game_plans_follow_the_line():
     assert np.allclose(flat["lean"], habits["lean"] + habits["pass_against"][::-1])
     assert np.allclose(flat["lean_game_end"], 0.0)
     assert np.allclose(T.game_plans({}, home, away)["lean_red_zone"], T.PASS_SLOPE[1] * line)
+    # Endings: row 0 of ENDING_LINE a point on most dropbacks; on third and fourth down with 7
+    # or more to go the engine adds the long habits to them, and the two make row 1.
+    points = np.array([[6.0, 0.0], [-2.0, 0.0]])
+    for name, j in M.ENDING_HABITS.items():
+        assert np.allclose(plans[name], habits.get(name, 0.0) + T.ENDING_LINE[0, j] * points), name
+        assert np.allclose(plans[name] + plans[f"{name}_long"], habits.get(name, 0.0) + T.ENDING_LINE[1, j] * points)
+    assert np.allclose(flat["sack"], plans["sack"])
+    still = T.game_plans(habits, home, away, ending_line=0.0)
+    assert np.array_equal(still["sack"], habits["sack"]) and "deep" not in still and "deep_long" not in still
 
 
 @needs_data
-def test_team_pass_habits_are_read_back_net_of_the_line(fitted):
+def test_team_habits_are_read_back_net_of_the_line(fitted):
     """Games simulated at their betting lines, each offence's plan following its line and the
-    defence it faces, give back the offences' habits net of the line and the defences'
-    pass_against."""
+    defence it faces and its endings its line, give back the offences' pass and ending habits
+    net of the line and the defences' pass_against."""
     from scrimmage import teams as T
     _, model = fitted
     rng = np.random.default_rng(12)
@@ -626,8 +637,10 @@ def test_team_pass_habits_are_read_back_net_of_the_line(fitted):
                           "spread_line": rng.normal(0, 6, n), "total_line": total})
     lean, third = np.array([0.3, -0.2, 0.0, 0.0]), np.array([0.0, 0.0, 0.4, -0.3])
     against = np.array([0.0, 0.0, 0.25, -0.2])
+    sack, deep_long = np.array([0.3, -0.2, 0.0, 0.0]), np.array([0.0, 0.0, 0.4, -0.3])
     habits = {name: np.vstack([v[home], v[away]]) for name, v in
-              (("lean", lean), ("lean_third", third), ("pass_against", against))}
+              (("lean", lean), ("lean_third", third), ("pass_against", against), ("sack", sack),
+               ("deep_long", deep_long))}
     plans = T.game_plans(habits, *T.implied_points(games))
     _, log = simulate(model, n, rng, quality=(0.0, 0.0), log_games=n, **T.engine_style(plans))
     g = log["game"].to_numpy(int)
@@ -648,6 +661,17 @@ def test_team_pass_habits_are_read_back_net_of_the_line(fitted):
     # expected to score 2.7 points a game more than B's; over ten seeds the gap was 0.14 to 0.17).
     gross = T.team_pass(log, model)
     assert (gross.loc["A", "lean"] - gross.loc["B", "lean"]) - (got.loc["A", "lean"] - got.loc["B", "lean"]) > 0.05
+    ends = T.team_endings(log, model, games)
+    assert abs(ends.loc["A", "sack"] - ends.loc["B", "sack"] - 0.5) < 0.12, ends
+    assert abs(ends.loc["C", "sack"] - ends.loc["D", "sack"]) < 0.12, ends
+    # Third and fourth downs with 7 or more to go are fewer still: over ten seeds the gaps
+    # reached 0.21.
+    assert abs(ends.loc["C", "deep_long"] - ends.loc["D", "deep_long"] - 0.7) < 0.3, ends
+    assert abs(ends.loc["A", "deep_long"] - ends.loc["B", "deep_long"]) < 0.3, ends
+    # Measured without the lines, A's sack habit takes in what they gave it, fewer sacks
+    # (over ten seeds -0.06 to -0.08).
+    gross = T.team_endings(log, model)
+    assert (gross.loc["A", "sack"] - gross.loc["B", "sack"]) - (ends.loc["A", "sack"] - ends.loc["B", "sack"]) < -0.04
 
 
 @needs_data
@@ -702,16 +726,22 @@ def test_team_looks_are_read_back_from_simulated_games(fitted):
 @needs_looks
 def test_team_endings_are_read_back_from_simulated_games(fitted):
     """Games simulated with known ending habits give them back, whatever each side's quality
-    (the second play drawn for quality ends the same way). Without habits the engine's
-    dropbacks end as the league's did."""
+    (the second play drawn for quality ends the same way), and those on third and fourth
+    down with 7 or more to go apart. Without habits the engine's dropbacks end as the
+    league's did."""
     from scrimmage import teams as T
     events, model = fitted
-    style = {"behind": (0.3, -0.25), "deep": (-0.3, 0.25), "sack": (0.35, -0.3), "scramble": (-0.8, 0.7)}
+    style = {"behind": (0.3, -0.25), "deep": (-0.3, 0.25), "sack": (0.35, -0.3), "scramble": (-0.8, 0.7),
+             "behind_long": (-0.4, 0.4), "deep_long": (0.4, -0.4)}
     _, log = simulate(model, 600, np.random.default_rng(7), quality=(0.3, -0.3), log_games=600, endings=style)
     log = log.assign(offence=np.where(log["home_off"] == 1, "A", "B"))
     got = T.team_endings(log, model)
     for name, (a, b) in style.items():
-        assert abs(got.loc["A", name] - a) < 0.12 and abs(got.loc["B", name] - b) < 0.12, (name, got[name])
+        # Third and fourth downs with 7 or more to go are fewer, and their habits shrink more
+        # (over ten seeds the gaps reached 0.16).
+        tol = 0.2 if name.endswith("_long") else 0.12
+        assert abs(got.loc["A", name] - a) < tol and abs(got.loc["B", name] - b) < tol, (name, got[name])
+    assert (got[["sack_long", "scramble_long"]].abs() < 0.01).all().all()
     _, plain = simulate(model, 600, np.random.default_rng(8), quality=(0.0, 0.0), log_games=600)
 
     def shares(e):

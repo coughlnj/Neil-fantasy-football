@@ -22,8 +22,9 @@ to season, so they are measured on all of the pair's games outside the half repl
 Looks (shotgun, play-action, personnel) are shares over the league's mix of looks in the
 same situation (models.look_chances), counted where the data has the tag: play-action from
 2022, personnel to the last season nflverse has published. How dropbacks end (sacks,
-scrambles, throws at or behind the line, deep throws) is over the league's mix among plays of
-the same look in the same situation (models.ending_chances). Run strength is the quality a
+scrambles, throws at or behind the line, deep throws, and those two on third and fourth down
+with 7 or more to go) is over the league's mix among plays of the same look in the same
+situation (models.ending_chances). Run strength is the quality a
 team's runs were run with, measured by each run's rank among the real runs the engine would
 draw for it (models.run_strength), by the offence and by the defence it ran against. Pass
 rates over expected are counted by the defence faced too, outside the late windows of each
@@ -73,9 +74,9 @@ HABITS = ["pass rate over expected", "  early downs, within 8 points", "  third 
           "shotgun over expected: dropbacks", "  runs", "play-action over expected (dropbacks)",
           "11 personnel over expected", "12 personnel over expected", "21 personnel over expected",
           "13 personnel over expected", "sacks over expected (dropbacks)", "scrambles over expected",
-          "throws at or behind the line over expected", "deep throws over expected",
-          "run strength (quality on runs)", "  runs against the defence", "third downs converted over expected",
-          "plays per drive"]
+          "throws at or behind the line over expected", "  third and fourth & 7+", "deep throws over expected",
+          "  third and fourth & 7+ ", "run strength (quality on runs)", "  runs against the defence",
+          "third downs converted over expected", "plays per drive"]
 
 
 def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
@@ -176,15 +177,18 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
         d = e[dropback]
         chance = M.ending_chances(model, d)
         ending = M.dropback_ending(d["event"], d["air_yards"])
-        for name, j in zip(HABITS[26:30], (3, 4, 1, 2)):
+        long_ = M.long_dropback(down, e["togo"].to_numpy())
+        for name, j, where in ((HABITS[26], 3, dropback), (HABITS[27], 4, dropback), (HABITS[28], 1, dropback),
+                               (HABITS[29], 1, dropback & long_), (HABITS[30], 2, dropback),
+                               (HABITS[31], 2, dropback & long_)):
             value = np.full(len(e), np.nan)
             value[dropback] = (ending == j) - chance[:, j]
-            add(name, dropback, value)
+            add(name, where, value)
     # Strength on runs (models.run_strength), by the offence and by the defence.
     if model.plays.look_key is not None:
         strength = M.run_strength(model, e)
-        add(HABITS[30], np.isfinite(strength), strength)
-        add(HABITS[31], np.isfinite(strength), strength, team=e["defence"].to_numpy())
+        add(HABITS[32], np.isfinite(strength), strength)
+        add(HABITS[33], np.isfinite(strength), strength, team=e["defence"].to_numpy())
     # Third downs converted (a first down or a touchdown), over the league's rate in the same
     # log at the same yards to go (to 15).
     third = scrim & (down == 3)
@@ -193,14 +197,14 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
         done = ((t3["first_down"] == 1) | (t3["touchdown"] == 1)).astype(float)
         over = np.full(len(e), np.nan)
         over[third] = done - done.groupby(np.minimum(t3["togo"].to_numpy(), 15)).transform("mean")
-        add(HABITS[32], third, over)
+        add(HABITS[34], third, over)
     # Plays per drive, of the drives that start before the last two minutes of each half.
     d = drives(e)
     d = d[(d["half"] <= 2) & (d["start_half_sec"] > 120)]
     who = e.groupby(["game", "home_off"])[["season", "week", "offence"]].first()
     who = who.reindex(pd.MultiIndex.from_arrays([d["game"], d["home_off"]]))
     d_rep = d["game"].astype(str).str.split("#").str[1].fillna(0).astype(int).to_numpy()
-    parts.append(pd.DataFrame({"habit": HABITS[33], "season": who["season"].to_numpy(),
+    parts.append(pd.DataFrame({"habit": HABITS[35], "season": who["season"].to_numpy(),
                                "half": who["week"].to_numpy() % 2, "offence": who["offence"].to_numpy(),
                                "rep": d_rep, "value": d["plays"].to_numpy(float)}))
     return pd.concat(parts, ignore_index=True)

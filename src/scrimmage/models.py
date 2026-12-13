@@ -393,6 +393,16 @@ N_ENDINGS = len(ENDINGS)
 ENDING_FEATURES = np.eye(N_ENDINGS)[:, 1:]          # shifts in log-odds over a short pass
 # Each team's ending habits (teams.team_endings), by style name: the feature each shifts.
 ENDING_HABITS = {"behind": 0, "deep": 1, "sack": 2, "scramble": 3}
+# And what it adds to them on third and fourth down with 7 or more to go (long_dropback),
+# where real teams differ in how often they throw behind the line or deep beyond their
+# habits elsewhere, and where each game's line moves its endings differently
+# (teams.ENDING_LINE).
+LONG_ENDING_HABITS = {"behind_long": 0, "deep_long": 1, "sack_long": 2, "scramble_long": 3}
+
+
+def long_dropback(down, togo) -> np.ndarray:
+    """Whether a dropback is on third or fourth down with 7 or more to go (LONG_ENDING_HABITS)."""
+    return (np.asarray(down) >= 3) & (np.asarray(togo) >= 7)
 
 
 def dropback_ending(event, air_yards) -> np.ndarray:
@@ -748,9 +758,14 @@ PLAN_SD = 0.19
 # half times as much. And completions keep the clock running, so the engine's strong offences
 # took the ball for longer than real ones do. So a second play that ends differently from
 # the first (play_end) replaces it only part of the time: when one of the two was turned
-# over, 0.15 of the time; else when one was an incomplete pass, 0.3. Sized in phase 2 step 7
-# so that completions and giveaways follow the line as in real games.
-SWAP_COMPLETE, SWAP_TURNOVER = 0.3, 0.15
+# over, 0.2 of the time; else when one was an incomplete pass, 0.3. Sized in phase 2 step 7
+# so that completions and giveaways follow the line as in real games, and the turnovers'
+# share again in step 10 (it was 0.15), when strong offences' dropbacks came to end in deep
+# throws more often, as real ones' do, and deep throws are intercepted more: replaying every
+# 2021-26 game with the league's habits (three seeds), giveaways now fall by 0.044 per 100
+# plays a point of the line and interceptions by 0.050 per 100 passes (0.029 and 0.028 with
+# 0.15; real 0.042 and 0.045).
+SWAP_COMPLETE, SWAP_TURNOVER = 0.3, 0.2
 # Real strong offences keep their series on schedule more than they lengthen their gains. On
 # 2021-26, per point of the line, they gain 6 to 9 yards on 0.21 points more of their plays
 # and 10 to 19 yards on 0.34 more, and run 0.054 more plays a drive; always keeping the
@@ -900,14 +915,20 @@ LOOK_SD = np.array([[0.82, 0.36, 0.80, 1.72, 1.44, 1.25],
 # much as it predicts of the other half.
 LOOK_DISPERSION = 2.5
 # How much real teams' ending habits differ, lasting from one half of a season to the other
-# (2021-26, against the rest of the league each season, +/- 0.015 to 0.02; scrambles 0.04), in
+# (2021-26, against the rest of the league each season, +/- 0.015 to 0.025; scrambles 0.04), in
 # log-odds over the mix of endings among the plays of the same look in each draw's window and
 # the league's shifts by situation (ending_beta), one per feature of ENDING_FEATURES (throws
 # at or behind the line, deep throws, sacks, scrambles, each over a pass thrown 1 to 19
-# yards). Half a season predicts the other half with reliability 0.57, 0.46, 0.44 and 0.77.
-# Unlike looks, a team's endings move from game to game by chance alone (each game's count
-# varies 0.97 to 1.09 times as much as chance gives it), so every play counts in full.
-ENDING_SD = np.array([0.21, 0.18, 0.24, 0.56])
+# yards), beyond what each game's line gives them (teams.ENDING_LINE; with it 0.21, 0.18,
+# 0.24 and 0.56). Half a season predicts the other half with reliability 0.54, 0.39, 0.29 and
+# 0.70. Unlike looks, a team's endings move from game to game by chance alone (each game's
+# count varies 0.97 to 1.09 times as much as chance gives it), so every play counts in full.
+ENDING_SD = np.array([0.20, 0.18, 0.20, 0.56])
+# On third and fourth down with 7 or more to go, a team's throws behind the line and deep
+# ones differ from its habits elsewhere by a lasting sd of 0.28 each (+/- 0.04 and 0.07; half
+# a season predicts the other half with reliability 0.25 and 0.20). Its sacks and scrambles
+# there differ by no more than its habits elsewhere.
+LONG_ENDING_SD = np.array([0.28, 0.28, 0.0, 0.0])
 
 
 def look_prior(codes, levels: int, play_action, personnel, kind: int) -> np.ndarray:
