@@ -68,10 +68,65 @@ def pass_frame_of(log: pd.DataFrame) -> np.ndarray:
                       log["no_huddle"].fillna(0))
 
 
+# Fitted on two seasons, the trees see the last two minutes of a game through a few hundred
+# plays a season and miss two states there (phase 2 step 13; 2021-26 against the model of
+# 2025-26): an offence ahead runs the clock (15% dropbacks, the model 23%), and one down 0-3
+# at the opponent's 35 or closer, there or in overtime, plays for the field goal (44%, the
+# model 53%; it kneels too, and lets the clock run before its last timeout). Flags for the
+# two states move the trees only partway (to 20% and 50%), so each state has a shift in
+# log-odds of its own, fitted over all seasons (fit_pass_shift).
+PASS_STATES = ("ahead, last 2:00", "field goal in hand")
+KICK_RANGE = 35                  # yards from the goal line: a field goal try of 52 yards or less
+KICK_SPIKE = 20                  # seconds: with a field goal in hand and no timeout, spike in the last 20
+
+
+def field_goal_in_hand(qtr, game_sec, diff, yl) -> np.ndarray:
+    """An offence a field goal would tie or put ahead (down 0-3) at KICK_RANGE or closer, in
+    the last two minutes of the game or in overtime."""
+    qtr, game_sec, diff, yl = (np.asarray(v) for v in (qtr, game_sec, diff, yl))
+    late = ((qtr == 4) & (game_sec <= 120)) | (qtr >= 5)
+    return late & (diff >= -3) & (diff <= 0) & (yl <= KICK_RANGE)
+
+
+def pass_state(x: np.ndarray) -> np.ndarray:
+    """0: other snaps; else 1 + the index in PASS_STATES, from pass_frame columns."""
+    qtr, game_sec, diff, yl = x[:, 0], x[:, 2], x[:, 3], x[:, 8]
+    ahead = (qtr == 4) & (game_sec <= 120) & (diff > 0)
+    return np.select([ahead, field_goal_in_hand(qtr, game_sec, diff, yl)], [1, 2], 0)
+
+
+def fit_pass_shift(pass_model, x: np.ndarray, y: np.ndarray, min_rows: int = 100) -> np.ndarray:
+    """For each state of pass_state, the shift in log-odds that gives the trees' chances the
+    real dropback share of the state's rows (0 for other snaps, and for a state with fewer
+    than `min_rows`)."""
+    state = pass_state(x)
+    p = np.clip(boosted_prob(pass_model, x), 1e-6, 1 - 1e-6)
+    base = np.log(p / (1 - p))
+    shift = np.zeros(len(PASS_STATES) + 1)
+    for s in range(1, len(shift)):
+        m = state == s
+        if m.sum() < min_rows:
+            continue
+        lo, hi = -4.0, 4.0
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            lo, hi = (lo, mid) if (1 / (1 + np.exp(-(base[m] + mid)))).mean() > y[m].mean() else (mid, hi)
+        shift[s] = (lo + hi) / 2
+    return shift
+
+
 def pass_logit(model, x: np.ndarray) -> np.ndarray:
     """The league's log-odds of a dropback (pass, sack or scramble) rather than a run."""
     p = np.clip(boosted_prob(model.pass_model, x), 1e-6, 1 - 1e-6)
-    return np.log(p / (1 - p))
+    logit = np.log(p / (1 - p))
+    if model.pass_shift is not None:
+        logit = logit + model.pass_shift[pass_state(x)]
+    return logit
+
+
+def pass_chance(model, x: np.ndarray) -> np.ndarray:
+    """The league's chance of a dropback rather than a run (pass_logit)."""
+    return 1.0 / (1.0 + np.exp(-pass_logit(model, x)))
 
 
 # Where a team's pass habit is measured and played (teams.team_pass): early downs outside
@@ -111,9 +166,13 @@ N_BUCKETS = 2 * 3 * 4 * N_ZONES
 # Late in a half real plays go differently from the same downs, distances and field
 # positions earlier on: a leading offence's runs gain less and seldom go out of bounds, a
 # trailing one completes fewer passes and throws more interceptions. Plays there are drawn
-# from real plays in the same situation, by the offence's margin.
+# from real plays in the same situation, by the offence's margin. An offence down one score
+# (1-8) with 5:00 to 2:01 left gains more than any other late: 6.8 yards a dropback in
+# 2021-23 and in 2024-26, against 5.2-5.4 for one tied then and 5.3-5.9 for one down 9-16,
+# and it completes 57% (phase 2 step 13).
 LATE = ("first half, last 2:00, not ahead", "first half, last 2:00, ahead", "fourth quarter, last 5:00, ahead",
-        "fourth quarter, last 5:00, down 0-16", "fourth quarter, last 5:00, down 17+")
+        "fourth quarter, last 5:00, down 0-16", "fourth quarter, last 5:00, down 17+",
+        "fourth quarter, 5:00-2:01, down 1-8")
 N_PLAY_BUCKETS = N_BUCKETS * (1 + len(LATE))
 
 
@@ -122,7 +181,24 @@ def late_situation(qtr, half_sec, game_sec, diff) -> np.ndarray:
     qtr, half_sec, game_sec, diff = (np.asarray(v) for v in (qtr, half_sec, game_sec, diff))
     h1 = (qtr == 2) & (half_sec <= 120)
     q4 = (qtr == 4) & (game_sec <= 300)
-    return np.select([h1 & (diff <= 0), h1, q4 & (diff > 0), q4 & (diff >= -16), q4], [1, 2, 3, 4, 5], 0)
+    one_score = q4 & (game_sec > 120) & (diff < 0) & (diff >= -8)
+    return np.select([h1 & (diff <= 0), h1, q4 & (diff > 0), one_score, q4 & (diff >= -16), q4], [1, 2, 3, 6, 4, 5], 0)
+
+
+# The real plays of each late situation come from offences better (ahead) or worse (behind)
+# than those at other times: being ahead late goes with the line and with how the day has
+# gone. An offence's own quality already says as much, so a leading offence that drew from
+# them and then had its quality act on top would count its edge twice (phase 2 step 13), and
+# a trailing one its deficit. So before a late play is drawn each situation's quality is
+# taken off the offence's: how much better or worse than at other times the engine's
+# offences are there, on average over their plays, for dropbacks (row 0) and runs (row 1,
+# the quality runs use), by late situation (0: other times, then LATE). Measured in phase 2
+# step 13 on 2021-26 games replayed at their lines with league-average teams (3 x 4 replays;
+# +/- 0.005). In the last five minutes, for example, the engine's offences down 0-16 are
+# 0.06 to 0.09 below their dropbacks at other times: tied ones about level with them, down
+# 1-3 0.03 below, down 4-8 0.08 below, down 9-16 0.14 below.
+LATE_QUALITY = np.array([[0.0, -0.069, 0.114, 0.109, -0.087, -0.215, -0.063],
+                         [0.0, -0.023, 0.023, 0.034, -0.006, -0.063, -0.012]])
 
 
 def play_bucket_distance(a: int, b: int) -> float:
@@ -597,22 +673,50 @@ def tempo_distance(a: int, b: int) -> float:
 # half) and 7 (fourth quarter) of the timeout buckets.
 LAST_SECONDS = 30
 N_PARTIAL = (N_WINDOWS + 2) * 2
+# And by whether the side calling it trails, is tied or leads (phase 2 step 13): in the last
+# two minutes of a game a side behind calls its timeout as soon as the play ends, one ahead
+# lets the play clock run first (2021-26, offences from 2:00 to 0:31: 4.4 seconds on average
+# when behind, 12 tied, 40 ahead); before then a defence behind calls at once (5 seconds on
+# average in the fourth quarter before 5:00, 28 when ahead). An offence with a field goal in
+# hand (field_goal_in_hand) is a state of its own: it lets the clock run down before its
+# timeout and kicks after it (2021-26, with 20 to 40 seconds left when the play ended: 17
+# seconds on average, leaving 13; with 40 to 80, 30 seconds; one behind and out of range 2
+# and 3.5). Counted with the others, those offences had put the means at 6.8 behind and 23
+# tied.
+N_PARTIAL_SCORED = 4 * N_PARTIAL
 
 
-def partial_bucket(qtr, half_sec, game_sec, by_off) -> np.ndarray:
+def partial_bucket(qtr, half_sec, game_sec, by_off, caller_diff=None, kick=None) -> np.ndarray:
     """Buckets for the seconds a running clock runs before a timeout: the tempo window
-    (judged when the play ended), the last 30 seconds of a half apart, and who calls it
-    (1 the offence)."""
+    (judged when the play ended), the last 30 seconds of a half apart, who calls it (1 the
+    offence) and, given `caller_diff` (the caller's score less the other side's), whether the
+    caller trails, is tied or leads, or (`kick`, for an offence) has a field goal in hand
+    (N_PARTIAL_SCORED buckets). Without it, the N_PARTIAL buckets of models fitted before
+    phase 2 step 13."""
     window = tempo_window(qtr, half_sec, game_sec)
     window = np.where((window == 1) & (np.asarray(half_sec) <= LAST_SECONDS), N_WINDOWS,
                       np.where((window == 4) & (np.asarray(game_sec) <= LAST_SECONDS), N_WINDOWS + 1, window))
-    return window * 2 + np.asarray(by_off, dtype=np.int64)
+    by_off = np.asarray(by_off, dtype=np.int64)
+    bucket = window * 2 + by_off
+    if caller_diff is None:
+        return bucket
+    state = np.sign(np.asarray(caller_diff, dtype=float)).astype(np.int64) + 1
+    if kick is not None:
+        state = np.where(np.asarray(kick, dtype=bool) & (by_off == 1), 3, state)
+    return state * N_PARTIAL + bucket
 
 
 def partial_distance(a: int, b: int) -> float:
+    """Between buckets of partial_bucket. A scored bucket short of rows borrows from the same
+    window and caller with the next score state up (tied from ahead, behind from tied), and
+    before that from the next window; a field goal in hand from itself at other times first."""
+    (sa, a), (sb, b) = divmod(a, N_PARTIAL), divmod(b, N_PARTIAL)
     (wa, ca), (wb, cb) = divmod(a, 2), divmod(b, 2)
     base = lambda w: {N_WINDOWS: 1, N_WINDOWS + 1: 4}.get(w, w)
-    return 100 * (ca != cb) + 5 * (wa != wb) + tempo_distance(base(wa) * N_SCORE, base(wb) * N_SCORE)
+    near = 100 * (ca != cb) + 5 * (wa != wb) + tempo_distance(base(wa) * N_SCORE, base(wb) * N_SCORE)
+    if (sa == 3) != (sb == 3):
+        return near + 50
+    return near + 3 * abs(sa - sb) + 0.5 * (sb < sa)
 
 
 QUARTER_END = 60                 # seconds: near the end of the first and third quarters
@@ -862,6 +966,12 @@ class GameModel:
     # and of a shift both offences share (game_sd). See TEAM_SD.
     team_sd: float = 0.0
     game_sd: float = 0.0
+    # Taken off each offence's quality before a late play is drawn, by kind of play and late
+    # situation (LATE_QUALITY); None: nothing (models fitted before phase 2 step 13).
+    late_quality: np.ndarray | None = None
+    # Added to the pass-or-run model's log-odds in each state of pass_state (fit_pass_shift);
+    # None: nothing (models fitted before phase 2 step 13).
+    pass_shift: np.ndarray | None = None
     # Spread of each offence's pass habit from game to game (its game plan). See PLAN_SD.
     plan_sd: float = 0.0
     # Spread of each offence's tempo from game to game: its no-huddle habit (hurry_game_sd;
@@ -1223,6 +1333,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     # Pass or run, from recent seasons (the league's balance shifts year to year).
     calls = e[rp & e["season"].isin(recent_seasons)]
     pass_model = fit_boosted(pass_frame_of(calls), (calls["event"] != "run").to_numpy(int), seed)
+    # Late in a game, its shifts in the states it misses (PASS_STATES), over all seasons.
+    pass_shift = fit_pass_shift(pass_model, pass_frame_of(e[rp]), (e.loc[rp, "event"] != "run").to_numpy(int))
     log_fn(f"pass-or-run model from {len(calls)} plays")
 
     # Field-goal accuracy by distance.
@@ -1463,13 +1575,18 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     restart = build_pool(np.r_[hurry_next[rs], 2 + hurry_next[flagged]], 4,
                          {"seconds": np.r_[runoff[rs].to_numpy(float), flag_runoff[flagged].to_numpy(float)]},
                          nearest=lambda a, b: 10 * (a % 2 != b % 2) + abs(a // 2 - b // 2))
-    # Before a timeout that stops a running clock, by when and who: in the first three
-    # quarters timeouts come late in the play clock, in the last minutes of a half at once.
+    # Before a timeout that stops a running clock, by when, who and the caller's score: in the
+    # first three quarters timeouts come late in the play clock, in the last minutes of a
+    # half at once, and late in a game at once only from a side behind and out of field goal
+    # range.
     to_next = (e["next_event"] == "timeout") & rp & e["elapsed"].notna() & (after_state != STOPPED) & ~two_minute
     nxt_by_off = _next(log, "by_off")
     who = nxt_by_off[to_next].fillna(0).astype(int).to_numpy()
-    pb = partial_bucket(e.loc[to_next, "qtr"], sec_after[to_next], game_after[to_next], who)
-    partial = build_pool(pb, N_PARTIAL, {"seconds": runoff[to_next].to_numpy(float)}, min_size=20,
+    caller_diff = np.where(who == 1, 1, -1) * e.loc[to_next, "diff"].to_numpy()
+    kick = field_goal_in_hand(e.loc[to_next, "qtr"], game_after[to_next], e.loc[to_next, "diff"],
+                              e.loc[to_next, "next_yl"])
+    pb = partial_bucket(e.loc[to_next, "qtr"], sec_after[to_next], game_after[to_next], who, caller_diff, kick)
+    partial = build_pool(pb, N_PARTIAL_SCORED, {"seconds": runoff[to_next].to_numpy(float)}, min_size=20,
                          nearest=partial_distance)
     # Near the end of the first and third quarters: snap again, or let the quarter run out?
     # By the seconds left when a play that kept the clock moving ended, in 5-second bins.
@@ -1504,11 +1621,12 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
 
     summary = {"games": int(log["game"].nunique()), "plays": int(rp.sum()), "seasons": [int(s) for s in seasons],
                "pass_rate": float((calls["event"] != "run").mean()), "penalty_rate": penalty_rate}
-    return GameModel(pass_model=pass_model, fg_w=fg_w, plays=plays, hail=hail, penalties=penalties,
-                     penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
+    return GameModel(pass_model=pass_model, pass_shift=pass_shift, fg_w=fg_w, plays=plays, hail=hail,
+                     penalties=penalties, penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
                      quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
+                     late_quality=LATE_QUALITY.copy(),
                      hurry_game_sd=HURRY_GAME_SD, behind_game_slope=BEHIND_GAME_SLOPE, behind_game_sd=BEHIND_GAME_SD,
                      pace_game_sd=PACE_GAME_SD, pace_shared_sd=PACE_SHARED_SD, tempo_game_corr=TEMPO_GAME_CORR,
                      swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,

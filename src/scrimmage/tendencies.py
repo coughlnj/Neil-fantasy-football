@@ -105,7 +105,7 @@ def habit_rows(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     scrim = rp & e["down"].between(1, 4).to_numpy() & e["yl"].between(1, 99).to_numpy()
     p = e[scrim]
     over = np.full(len(e), np.nan)
-    over[scrim] = (p["event"] != "run").to_numpy(float) - M.boosted_prob(model.pass_model, M.pass_frame_of(p))
+    over[scrim] = (p["event"] != "run").to_numpy(float) - M.pass_chance(model, M.pass_frame_of(p))
     down, yl, qtr, half_sec = (e[c].to_numpy() for c in ("down", "yl", "qtr", "half_sec"))
     add(HABITS[0], scrim, over)
     add(HABITS[1], scrim & (down <= 2) & close & normal, over)

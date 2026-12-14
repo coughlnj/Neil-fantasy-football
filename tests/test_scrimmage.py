@@ -189,6 +189,12 @@ def test_late_play_buckets():
     assert late(2, 100, 1900, 0) == 1 and late(2, 100, 1900, 3) == 2 and late(2, 130, 1930, -3) == 0
     assert late(4, 250, 250, 7) == 3 and late(4, 250, 250, 0) == 4 and late(4, 250, 250, -16) == 4
     assert late(4, 250, 250, -17) == 5 and late(4, 400, 400, 0) == 0 and late(3, 100, 1000, -20) == 0
+    # Down one score from 5:00 to 2:01: a pool of its own (phase 2 step 13).
+    assert late(4, 250, 250, -1) == 6 and late(4, 250, 250, -8) == 6 and late(4, 250, 250, -9) == 4
+    assert late(4, 100, 100, -5) == 4 and M.N_PLAY_BUCKETS == M.N_BUCKETS * 7
+    # The quality taken off late plays: one offset per situation, none at other times.
+    assert M.LATE_QUALITY.shape == (2, 1 + len(M.LATE)) and (M.LATE_QUALITY[:, 0] == 0).all()
+    assert (M.LATE_QUALITY[:, 3] > 0).all() and (M.LATE_QUALITY[:, 5] < M.LATE_QUALITY[:, 4]).all()
     # A thin late bucket draws from the same bucket at other times before a neighbouring late
     # bucket, and never from another late situation.
     bucket = int(M.bucket_index([1], [1], [10], [45])[0])
@@ -492,6 +498,85 @@ def test_late_game_calls(fitted):
     assert M.choice_prob(model.fourth, early, len(M.FOURTH))[0, M.PUNT] > 0.8
 
 
+def test_late_pass_shift(fitted):
+    """Ahead in the last two minutes, or with a field goal in hand, the pass-or-run trees get
+    a shift in log-odds fitted to the real dropback share of the state (phase 2 step 13);
+    other snaps keep the trees' chance."""
+    import dataclasses
+    events, model = fitted
+    x = M.pass_frame(4, [100, 100, 100, 600, 100], [100, 100, 100, 600, 100], [7, -2, -2, -2, -5], 2, 2, 1, 10,
+                     [50, 20, 50, 20, 20], 0)
+    assert list(M.pass_state(x)) == [1, 2, 0, 0, 0]
+    assert model.pass_shift.shape == (len(M.PASS_STATES) + 1,) and model.pass_shift[0] == 0
+    assert np.allclose(M.pass_chance(model, x[2:]), M.boosted_prob(model.pass_model, x[2:]))
+    # The fit gives back the real share of each state's snaps.
+    snaps = events[events["event"].isin(["pass", "sack", "scramble", "run"]) & events["down"].between(1, 4)
+                   & events["yl"].between(1, 99)]
+    xs = M.pass_frame_of(snaps)
+    real = (snaps["event"] != "run").to_numpy()
+    for s in (1, 2):
+        m = M.pass_state(xs) == s
+        assert m.sum() >= 100 and abs(M.pass_chance(model, xs[m]).mean() - real[m].mean()) < 0.005
+    # Shifts drawn into the snaps are found again.
+    rows = np.repeat(x[:2], 4000, axis=0)
+    base = M.pass_logit(dataclasses.replace(model, pass_shift=None), rows)
+    truth = np.where(M.pass_state(rows) == 1, -0.7, -0.4)
+    y = (np.random.default_rng(0).random(len(rows)) < 1 / (1 + np.exp(-(base + truth)))).astype(int)
+    found = M.fit_pass_shift(model.pass_model, rows, y)
+    assert abs(found[1] + 0.7) < 0.15 and abs(found[2] + 0.4) < 0.15
+
+
+def test_timeouts_by_score(fitted):
+    """How long a running clock runs before a timeout goes by the caller's score (phase 2 step
+    13): late in a game a side behind stops it at once and one ahead lets it run; an offence
+    with a field goal in hand is a state of its own, and only an offence has one."""
+    _, model = fitted
+
+    def pb(by_off, diff, kick=False, sec=90):
+        return int(M.partial_bucket([4], [sec], [sec], [by_off], [diff], [kick])[0])
+
+    behind, tied, ahead, kick = pb(1, -5), pb(1, 0), pb(1, 4), pb(1, -2, True)
+    assert len({behind, tied, ahead, kick}) == 4 and max(behind, tied, ahead, kick) < M.N_PARTIAL_SCORED
+    assert pb(0, 2, True) == pb(0, 2)
+    assert int(M.partial_bucket([4], [90], [90], [1])[0]) == behind % M.N_PARTIAL      # models fitted before
+    # A field goal in hand short of rows borrows from itself earlier in the game first.
+    earlier = pb(1, -2, True, 250)
+    assert M.partial_distance(kick, earlier) < min(M.partial_distance(kick, b) for b in (behind, tied, ahead))
+    assert len(model.partial.start) == M.N_PARTIAL_SCORED
+
+    def seconds(b):
+        return model.partial.columns["seconds"][model.partial.start[b]:model.partial.start[b] + model.partial.size[b]]
+
+    assert seconds(behind).mean() + 10 < seconds(tied).mean() <= seconds(ahead).mean()
+
+
+@needs_data
+def test_close_games_late(fitted):
+    """Late in a close game (phase 2 step 13): an offence with a field goal in hand does not
+    let a running clock run in the last 30 seconds (a timeout if it has one; without, in the
+    last 20, a spike, unless it kicks or kneels at once); a side tied may kneel in the fourth
+    quarter, one down 1-3 only in field goal range, one down more never."""
+    _, model = fitted
+    _, log = simulate(model, 1500, np.random.default_rng(13), quality=(0.0, 0.0), log_games=1500)
+    log = log.sort_values(["game", "seq"]).reset_index(drop=True)
+    diff = log["off_score"] - log["def_score"]
+    prev = log.groupby("game")[["event", "home_off", "qtr", "clock", "yards", "complete"]].shift()
+    ended = prev["clock"] - M.play_duration(prev["event"], prev["yards"].fillna(0), prev["complete"].fillna(0))
+    after_play = (prev["event"].isin(["pass", "run", "sack", "scramble"]) & (prev["home_off"] == log["home_off"])
+                  & (prev["qtr"] == log["qtr"]))
+    in_hand = M.field_goal_in_hand(log["qtr"], log["game_sec"], diff, log["yl"]) & (log["qtr"] == 4)
+    snap = log["event"].isin(["pass", "run", "sack", "scramble", "kneel", "spike", "field_goal"])
+    running = snap & after_play & in_hand & (ended < M.HALF_END - 4) & (log["clock_before"] != STOPPED)
+    assert not (running & (log["off_to"] > 0)).any()
+    no_timeout = running & (log["off_to"] == 0) & (ended < M.KICK_SPIKE - 4) & (log["down"] <= 3)
+    assert log.loc[no_timeout, "event"].isin(["spike", "field_goal", "kneel"]).all()
+    stopped = (log["event"] == "timeout") & after_play & in_hand & (ended < M.HALF_END - 4)
+    assert stopped.sum() >= 10
+    kneels = (log["event"] == "kneel") & (log["qtr"] == 4)
+    assert (kneels & (diff == 0)).sum() >= 5
+    assert not (kneels & (diff < -3)).any() and (log.loc[kneels & (diff < 0), "yl"] <= M.KICK_RANGE).all()
+
+
 def test_increasing_fit():
     assert np.allclose(M.increasing([0.1, 0.3, 0.2, 0.5], [1, 1, 1, 1]), [0.1, 0.25, 0.25, 0.5])
     assert np.allclose(M.increasing([0.4, 0.2, 0.9], [3, 1, 1]), [0.35, 0.35, 0.9])
@@ -680,7 +765,10 @@ def test_team_habits_are_read_back_net_of_the_line(fitted):
     from scrimmage import teams as T
     _, model = fitted
     rng = np.random.default_rng(12)
-    teams, n = np.array(["A", "B", "C", "D"]), 1200
+    # 2,400 games: at 1,200, with each game's tempo drawn (phase 2 step 12), the habits read
+    # back strayed past the bars below on 4 of 13 seeds (8 of 13 after step 13), mostly the
+    # no-huddle ones (to 0.20 in log-odds); at 2,400 on none, with either step's engine.
+    teams, n = np.array(["A", "B", "C", "D"]), 2400
     home = rng.integers(0, 4, n)
     away = (home + rng.integers(1, 4, n)) % 4
     # A's games are expected to score more, so A's plans lean more on the pass for that alone.
@@ -702,38 +790,38 @@ def test_team_habits_are_read_back_net_of_the_line(fitted):
                      defence=np.where(at_home, teams[away][g], teams[home][g]), season=2025)
     got = T.team_pass(log, model, games)
     # Differences between teams: how a shift common to all splits between offences and
-    # defences is the priors' call.
+    # defences is the priors' call. Over 13 seeds the gaps reached 0.05, pass_against's 0.03.
     assert abs(got.loc["A", "lean"] - got.loc["B", "lean"] - 0.5) < 0.06, got
     assert abs(got.loc["C", "lean"] - got.loc["D", "lean"]) < 0.06, got
-    # Third downs are fewer: over ten seeds the gaps reached 0.12.
+    # Third downs are fewer: over 13 seeds the gaps reached 0.11.
     assert abs(got.loc["C", "lean_third"] - got.loc["D", "lean_third"] - 0.7) < 0.15, got
     assert abs(got.loc["A", "lean_third"] - got.loc["B", "lean_third"]) < 0.15, got
     assert abs(got.loc["C", "pass_against"] - got.loc["D", "pass_against"] - 0.45) < 0.06, got
     assert abs(got.loc["A", "pass_against"] - got.loc["B", "pass_against"]) < 0.06, got
     # Measured without the lines, A's habit takes in what they gave it (its offence was
-    # expected to score 2.7 points a game more than B's; over ten seeds the gap was 0.14 to 0.17).
+    # expected to score 2.7 points a game more than B's; over 13 seeds the gap was 0.14 to 0.17).
     gross = T.team_pass(log, model)
     assert (gross.loc["A", "lean"] - gross.loc["B", "lean"]) - (got.loc["A", "lean"] - got.loc["B", "lean"]) > 0.05
     ends = T.team_endings(log, model, games)
     assert abs(ends.loc["A", "sack"] - ends.loc["B", "sack"] - 0.5) < 0.12, ends
     assert abs(ends.loc["C", "sack"] - ends.loc["D", "sack"]) < 0.12, ends
-    # Third and fourth downs with 7 or more to go are fewer still: over ten seeds the gaps
-    # reached 0.21.
+    # Third and fourth downs with 7 or more to go are fewer still: over 13 seeds the gaps
+    # reached 0.15.
     assert abs(ends.loc["C", "deep_long"] - ends.loc["D", "deep_long"] - 0.7) < 0.3, ends
     assert abs(ends.loc["A", "deep_long"] - ends.loc["B", "deep_long"]) < 0.3, ends
     # Measured without the lines, A's sack habit takes in what they gave it, fewer sacks
-    # (over ten seeds -0.06 to -0.08).
+    # (over 13 seeds -0.06 to -0.08).
     gross = T.team_endings(log, model)
     assert (gross.loc["A", "sack"] - gross.loc["B", "sack"]) - (ends.loc["A", "sack"] - ends.loc["B", "sack"]) < -0.04
-    # Tempo habits, net of the line and home field (over ten seeds the gaps reached 0.07 in
-    # log-odds and 0.12 seconds).
+    # Tempo habits, net of the line and home field (over 13 seeds the gaps reached 0.10 in
+    # log-odds and 0.16 seconds).
     tempo = T.team_tempo(log, model, games)
     assert abs(tempo.loc["A", "hurry"] - tempo.loc["B", "hurry"] - 1.4) < 0.12, tempo
     assert abs(tempo.loc["C", "hurry"] - tempo.loc["D", "hurry"]) < 0.12, tempo
     assert abs(tempo.loc["C", "pace"] - tempo.loc["D", "pace"] - 2.0) < 0.25, tempo
     assert abs(tempo.loc["A", "pace"] - tempo.loc["B", "pace"]) < 0.25, tempo
-    # Measured without the lines, A's no-huddle habit takes in what they gave it (over ten
-    # seeds 0.07 to 0.12); and on C's home games alone, its pace takes in home field.
+    # Measured without the lines, A's no-huddle habit takes in what they gave it (over 13
+    # seeds 0.08 to 0.11); and on C's home games alone, its pace takes in home field.
     gross = T.team_tempo(log, model)
     assert (gross.loc["A", "hurry"] - gross.loc["B", "hurry"]) - (tempo.loc["A", "hurry"] - tempo.loc["B", "hurry"]) \
         > 0.04

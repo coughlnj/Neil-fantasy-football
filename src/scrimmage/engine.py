@@ -461,6 +461,18 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         call_off = choice == M.TIMEOUT
         hurry = choice == M.HURRY
         spiking = choice == M.SPIKE
+        # An offence with a field goal in hand does not let a running clock run out on it
+        # (2021-26, after plays that left the clock running: with a timeout left, 90% called
+        # one with under 10 seconds left and the rest saw the defence call one or the time
+        # run out; without, all spiked with 5 to 20 seconds left). In the last 30 seconds it
+        # calls a timeout, or without one spikes in the last 20, unless the defence calls one
+        # first; and it snaps before time runs out (below). The models alone stopped the clock
+        # for only about half of these offences in the engine (phase 2 step 13).
+        in_hand = M.field_goal_in_hand(qtr[g], gs, diff, yl[g])
+        stop = in_hand & moving & ~call_def & (hs <= M.HALF_END)
+        call_off |= stop & can_off
+        spiking = (spiking | (stop & ~can_off & (hs <= M.KICK_SPIKE) & (down[g] <= 3))) & ~call_off
+        hurry &= ~call_off & ~spiking
 
         def wait(m):
             """Seconds the offence lets run before the snap, for the games in mask `m`: drawn
@@ -495,6 +507,10 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         # not ahead; by the situation), the offence snaps again only as often as real offences
         # do, and otherwise lets the time run out. When it does snap, it is before time runs out.
         before = clock[g]
+        # One kneeling to set up a kick lets the play clock run, but not out (2021-26: the
+        # kick came with 3 to 13 seconds left; phase 2 step 13).
+        set_kick = knelt & in_hand & (before > 6.0)
+        runoff[set_kick] = np.minimum(runoff[set_kick], before[set_kick] - rng.uniform(2.0, 5.0, int(set_kick.sum())))
         near_q = (state != STOPPED) & np.isin(qtr[g], [1, 3]) & (before < len(model.quarter_end)) & ~knelt
         near_h = (state != STOPPED) & ((qtr[g] == 2) | ((qtr[g] == 4) & (diff <= 0))) & (before < M.HALF_END) \
             & ~knelt & ~call_def & ~call_off & ~spiking & (model.half_end is not None)
@@ -505,7 +521,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             half = near_h[near]
             rate = np.zeros(len(left))
             if half.any():
-                rate[half] = M.boosted_prob(model.half_end, xc[near_h])
+                rate[half] = np.where(in_hand[near_h], 1.0, M.boosted_prob(model.half_end, xc[near_h]))
             if (~half).any():
                 rate[~half] = model.quarter_end[sec[~half]]
             snap = rng.random(len(left)) < rate
@@ -536,7 +552,12 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             # How long the clock runs before the timeout, from real timeouts at that stage of
             # the game by the same side.
             k = called & (state != STOPPED)
-            pb = M.partial_bucket(qtr[g][k], hs[k], gs[k], call_off[k])
+            # By the caller's score too, and whether an offence has a field goal in hand
+            # (models fitted before phase 2 step 13: neither).
+            scored = len(model.partial.start) == M.N_PARTIAL_SCORED
+            caller_diff = np.where(call_off[k], diff[k], -diff[k]) if scored else None
+            kick = M.field_goal_in_hand(qtr[g][k], gs[k], diff[k], yl[g][k]) if scored else None
+            pb = M.partial_bucket(qtr[g][k], hs[k], gs[k], call_off[k], caller_diff, kick)
             rows = model.partial.draw(pb, rng.random(int(k.sum())))
             runoff[k] = model.partial.columns["seconds"][rows]
         runoff[called & (state == STOPPED)] = 0.0
@@ -587,11 +608,16 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         useful = np.where(diff > 8, 0, tos[de, g])
         burn = 1.5 * left + 39.0 * np.maximum(left - useful, 0)
         formation = todo & (qtr[g] >= 4) & (diff > 0) & ((hs <= burn) | ((down[g] == 4) & (hs <= 2)))
-        kneel = todo & ~formation & ((diff >= 0) | (qtr[g] == 2)) & (hs <= 300) & (qtr[g] != 4)
+        # Late in the fourth quarter a side tied kneels too (to play for overtime, or to set up
+        # a kick), and one down 1-3 in field goal range (to run the clock down before the
+        # kick), as often as real ones do (phase 2 step 13); before fourth down only, and a
+        # kneel there does not commit it to kneeling again.
+        set_up = (qtr[g] == 4) & (down[g] <= 3) & (diff <= 0) & ((diff == 0) | ((diff >= -3) & (yl[g] <= M.KICK_RANGE)))
+        kneel = todo & ~formation & (hs <= 300) & ((((diff >= 0) | (qtr[g] == 2)) & (qtr[g] != 4)) | set_up)
         if kneel.any():
             p = np.zeros(len(g))
             p[kneel] = M.boosted_prob(model.kneel, xo[kneel])
-            kneel &= (rng.random(len(g)) < p) | kneeling[g]
+            kneel &= (rng.random(len(g)) < p) | (kneeling[g] & ~set_up)
         kneel |= formation
         todo &= ~kneel
         spike = todo & spiking & (state != STOPPED)
@@ -699,8 +725,16 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         logit = M.pass_logit(model, x) + leans[M.pass_situation(qtr[k], late_window(qtr[k], hs, gs), down[k], yl[k]), t, k]
         is_run = (rng.random(len(k)) >= 1.0 / (1.0 + np.exp(-logit))).astype(np.int64)
         hail = (is_run == 0) & (hs <= 8) & (yl[k] >= 40) & np.isin(qtr[k], [2, 4, 5])
-        bucket = M.bucket_index(is_run, down[k], togo[k], yl[k]) + M.N_BUCKETS * M.late_situation(qtr[k], hs, gs, diff)
+        late = M.late_situation(qtr[k], hs, gs, diff)
+        # Models fitted before phase 2 step 13 have no pool for a side down one score with
+        # 5:00 to 2:01 left: it draws from the fourth quarter's last five minutes, down 0-16.
+        late = np.where(late >= len(model.plays.start) // M.N_BUCKETS, 4, late)
+        bucket = M.bucket_index(is_run, down[k], togo[k], yl[k]) + M.N_BUCKETS * late
         q = np.where(is_run == 1, run_q[t, k], quality[t, k])
+        if model.late_quality is not None:
+            # Late plays come from real offences already better (ahead) or worse (behind)
+            # than at other times: that much of the offence's own quality is taken off.
+            q = np.clip(q - model.late_quality[is_run, late], -0.95, 0.95)
         compare = (q != 0).any()
         if tilted:
             # The look first, from the mix among the real plays drawn from, tilted by the
