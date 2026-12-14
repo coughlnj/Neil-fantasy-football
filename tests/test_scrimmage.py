@@ -590,20 +590,23 @@ def test_game_plans_follow_the_line():
     """In each game an offence's pass habits move with the points its line expects of it, in
     every situation by its slope, and outside the late windows with the pass_against of the
     defence it faces; the engine gets no pass_against of its own. Its ending habits move
-    with its line too, differently on third and fourth down with 7 or more to go."""
+    with its line too, differently on third and fourth down with 7 or more to go, and its
+    tempo with its line and home field."""
     from scrimmage import teams as T
     habits = {"lean": np.array([[0.2, 0.0], [-0.1, 0.0]]), "lean_third": np.array([[0.0, 0.0], [0.3, 0.0]]),
               "pass_against": np.array([[0.1, 0.0], [-0.2, 0.0]]), "pace": np.array([[1.0, 0.0], [0.0, 0.0]]),
               "sack": np.array([[0.0, 0.0], [0.2, 0.0]])}
     home, away = np.array([T.LINE_CENTRE + 6, T.LINE_CENTRE]), np.array([T.LINE_CENTRE - 2, T.LINE_CENTRE])
     plans = T.game_plans(habits, home, away)
-    assert "pass_against" not in plans and np.array_equal(plans["pace"], habits["pace"])
+    side = np.array([[0.5], [-0.5]])            # home field: half to the home team, row 0
+    assert "pass_against" not in plans and np.allclose(plans["pace"], habits["pace"] + T.PACE_HOME * side)
     line = T.PLAN_LINE * np.array([[6.0, 0.0], [-2.0, 0.0]])
     for j, name in enumerate(M.PASS_SITUATIONS):
         against = habits["pass_against"][::-1] if j < 3 else 0.0
         assert np.allclose(plans[name], habits.get(name, 0.0) + T.PASS_SLOPE[j] * line + against), name
-    # League teams with a line at the centre play the league's plan.
-    assert all(np.allclose(v[:, 1], 0.0) for v in plans.values())
+    # League teams with a line at the centre play the league's plan, and tempo but for home field.
+    tempo = ("hurry", "hurry_behind", "pace", "hurry_pace")
+    assert all(np.allclose(v[:, 1], 0.0) for k, v in plans.items() if k not in tempo)
     # Without the line's part only the defences' habits are added; without habits, only it.
     flat = T.game_plans(habits, home, away, plan_line=0.0)
     assert np.allclose(flat["lean"], habits["lean"] + habits["pass_against"][::-1])
@@ -618,13 +621,21 @@ def test_game_plans_follow_the_line():
     assert np.allclose(flat["sack"], plans["sack"])
     still = T.game_plans(habits, home, away, ending_line=0.0)
     assert np.array_equal(still["sack"], habits["sack"]) and "deep" not in still and "deep_long" not in still
+    # Tempo: going without a huddle follows the line, by a slope within 8 points or ahead and
+    # another down 9 or more, and home field; the paces home field alone.
+    for name, slope in zip(("hurry", "hurry_behind"), T.HURRY_LINE):
+        assert np.allclose(plans[name], slope * points + T.HURRY_HOME * side), name
+    assert np.allclose(plans["hurry_pace"], T.PACE_HOME * side * np.ones((2, 2)))
+    steady = T.game_plans(habits, home, away, tempo_line=0.0)
+    assert np.array_equal(steady["pace"], habits["pace"]) and "hurry" not in steady and "hurry_pace" not in steady
+    assert np.allclose(steady["sack"], plans["sack"])
 
 
 @needs_data
 def test_team_habits_are_read_back_net_of_the_line(fitted):
     """Games simulated at their betting lines, each offence's plan following its line and the
-    defence it faces and its endings its line, give back the offences' pass and ending habits
-    net of the line and the defences' pass_against."""
+    defence it faces, its endings its line and its tempo its line and home field, give back
+    the offences' pass, ending and tempo habits net of them and the defences' pass_against."""
     from scrimmage import teams as T
     _, model = fitted
     rng = np.random.default_rng(12)
@@ -638,15 +649,16 @@ def test_team_habits_are_read_back_net_of_the_line(fitted):
     lean, third = np.array([0.3, -0.2, 0.0, 0.0]), np.array([0.0, 0.0, 0.4, -0.3])
     against = np.array([0.0, 0.0, 0.25, -0.2])
     sack, deep_long = np.array([0.3, -0.2, 0.0, 0.0]), np.array([0.0, 0.0, 0.4, -0.3])
+    hurry, pace = np.array([0.8, -0.6, 0.0, 0.0]), np.array([0.0, 0.0, 1.0, -1.0])
     habits = {name: np.vstack([v[home], v[away]]) for name, v in
               (("lean", lean), ("lean_third", third), ("pass_against", against), ("sack", sack),
-               ("deep_long", deep_long))}
+               ("deep_long", deep_long), ("hurry", hurry), ("pace", pace))}
     plans = T.game_plans(habits, *T.implied_points(games))
     _, log = simulate(model, n, rng, quality=(0.0, 0.0), log_games=n, **T.engine_style(plans))
     g = log["game"].to_numpy(int)
     at_home = log["home_off"].to_numpy() == 1
     log = log.assign(game=games["game"].to_numpy()[g], offence=np.where(at_home, teams[home][g], teams[away][g]),
-                     defence=np.where(at_home, teams[away][g], teams[home][g]))
+                     defence=np.where(at_home, teams[away][g], teams[home][g]), season=2025)
     got = T.team_pass(log, model, games)
     # Differences between teams: how a shift common to all splits between offences and
     # defences is the priors' call.
@@ -672,6 +684,21 @@ def test_team_habits_are_read_back_net_of_the_line(fitted):
     # (over ten seeds -0.06 to -0.08).
     gross = T.team_endings(log, model)
     assert (gross.loc["A", "sack"] - gross.loc["B", "sack"]) - (ends.loc["A", "sack"] - ends.loc["B", "sack"]) < -0.04
+    # Tempo habits, net of the line and home field (over ten seeds the gaps reached 0.07 in
+    # log-odds and 0.12 seconds).
+    tempo = T.team_tempo(log, model, games)
+    assert abs(tempo.loc["A", "hurry"] - tempo.loc["B", "hurry"] - 1.4) < 0.12, tempo
+    assert abs(tempo.loc["C", "hurry"] - tempo.loc["D", "hurry"]) < 0.12, tempo
+    assert abs(tempo.loc["C", "pace"] - tempo.loc["D", "pace"] - 2.0) < 0.25, tempo
+    assert abs(tempo.loc["A", "pace"] - tempo.loc["B", "pace"]) < 0.25, tempo
+    # Measured without the lines, A's no-huddle habit takes in what they gave it (over ten
+    # seeds 0.07 to 0.12); and on C's home games alone, its pace takes in home field.
+    gross = T.team_tempo(log, model)
+    assert (gross.loc["A", "hurry"] - gross.loc["B", "hurry"]) - (tempo.loc["A", "hurry"] - tempo.loc["B", "hurry"]) \
+        > 0.04
+    at_c = log["game"].map(games.set_index("game")["home_team"]) == "C"
+    home_c = T.team_tempo(log[at_c], model, games).loc["C", "pace"] - T.team_tempo(log[at_c], model).loc["C", "pace"]
+    assert abs(home_c + T.PACE_HOME / 2) < 0.02, home_c
 
 
 @needs_data

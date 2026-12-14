@@ -16,6 +16,7 @@ A team's style (`team_style`), one column per habit:
                 or more
   hurry_behind  the same when down 9 or more
   hurry_pace    seconds it lets run before a snap without a huddle, over the league
+                (the four tempo habits beyond what each game's line and home field give it)
   go            how much more often (log-odds) it goes for it on fourth down than the league
                 in the same situation, outside the late windows of each half
   go_late       the same in the late windows and overtime
@@ -35,8 +36,8 @@ A team's style (`team_style`), one column per habit:
                 (models.LONG_ENDING_HABITS)
 go, go_late and two_point belong to the head coach with that team: they are measured on all
 of the pair's games (`team_calls`). In each game the offence's pass habits move with what its
-line expects of it, and with the pass_against of the defence it faces, and so does how its
-dropbacks end with its line (`game_plans`).
+line expects of it, and with the pass_against of the defence it faces, and so do how its
+dropbacks end with its line, and its tempo with its line and home field (`game_plans`).
 And its strength:
   quality       how much better (or worse) an offence's plays turn out, set so the simulated
                 scoring matches what the betting line expects
@@ -188,6 +189,15 @@ def team_pass(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame | None 
 # plus a small part of its own.
 HURRY_SD, BEHIND_SLOPE, BEHIND_SD = 1.15, 0.74, 0.5
 PACE_SD, HURRY_PACE_SD = 1.0, 2.4
+# Each game's tempo follows its line and home field, beyond each offence's habits for the
+# season (2021-26). Per point its line expects of it over LINE_CENTRE, an offence goes to the
+# line without a huddle more often: by 0.037 in log-odds unless down 9 or more (+/- 0.009),
+# by 0.076 when down 9 or more (+/- 0.011). At home it does so by 0.18 more than away (+/-
+# 0.04), and snaps 0.39 seconds sooner, huddled or not (+/- 0.05). Its paces barely follow
+# the line (-0.008 seconds a point, +/- 0.010), and the opponent's line moves neither much
+# (+0.006 +/- 0.007 in log-odds, +0.014 +/- 0.008 seconds). Measured forward (weeks 4-18,
+# the line against the team's earlier ones), the no-huddle part is as large.
+HURRY_LINE, HURRY_HOME, PACE_HOME = (0.037, 0.076), 0.18, -0.39
 
 
 def _logit_shift(logit: np.ndarray, y: np.ndarray, team: np.ndarray, prior_sd: float) -> pd.Series:
@@ -244,11 +254,14 @@ def _shrunk_mean(resid: pd.Series, team: np.ndarray, prior_sd: float) -> pd.Seri
     return stats["mean"] * stats["size"] / (stats["size"] + within / prior_sd ** 2)
 
 
-def team_tempo(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
+def team_tempo(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame | None = None,
+               tempo_line: float = 1.0) -> pd.DataFrame:
     """Each team's tempo habits from real games (log must have `offence` and `season`):
     hurry, hurry_behind, pace and hurry_pace (see the module docstring). The no-huddle habits
     are fitted over the engine's model of the offence's choice, the paces over the league
-    that season in the same score group."""
+    that season in the same score group. Given the games' betting lines (`games`), the habits
+    are net of what each game's line and home field give its offence (`game_plans`, at
+    `tempo_line`); without them they keep it."""
     e = log.reset_index(drop=True)
     e = e.assign(diff=e["off_score"] - e["def_score"])
     snaps = M.before_snaps(e)
@@ -258,6 +271,11 @@ def team_tempo(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     p = np.clip(M.choice_prob(model.choice, x[free])[:, M.HURRY], 1e-6, 1 - 1e-6)
     logit, hurried = np.log(p / (1 - p)), (y[free] == M.HURRY).astype(float)
     team, behind = snaps["offence"].to_numpy()[free], snaps["diff"].to_numpy()[free] <= -9
+    given = games is not None and tempo_line
+    if given:
+        points = tempo_line * (np.nan_to_num(own_implied(snaps[free], games), nan=LINE_CENTRE) - LINE_CENTRE)
+        home = tempo_line * (snaps["home_off"].to_numpy()[free] - 0.5)
+        logit = logit + np.where(behind, HURRY_LINE[1], HURRY_LINE[0]) * points + HURRY_HOME * home
     hurry = _logit_shift(logit[~behind], hurried[~behind], team[~behind], HURRY_SD)
     base = BEHIND_SLOPE * hurry.reindex(team[behind]).fillna(0.0).to_numpy()
     own = _logit_shift(logit[behind] + base, hurried[behind], team[behind], BEHIND_SD)
@@ -274,6 +292,8 @@ def team_tempo(log: pd.DataFrame, model: M.GameModel) -> pd.DataFrame:
     f = pd.DataFrame({"season": e["season"], "team": e["offence"], "hurry": nxt["no_huddle"].fillna(0).astype(int),
                       "group": M.score_group(e["diff"]), "runoff": runoff.clip(0, 45)})[ok]
     f["resid"] = f["runoff"] - f.groupby(["season", "hurry", "group"])["runoff"].transform("mean")
+    if given:
+        f["resid"] -= tempo_line * PACE_HOME * (e.loc[f.index, "home_off"] - 0.5)
     huddled, fast = f[f["hurry"] == 0], f[f["hurry"] == 1]
     pace = _shrunk_mean(huddled["resid"], huddled["team"].to_numpy(), PACE_SD)
     hurry_pace = _shrunk_mean(fast["resid"], fast["team"].to_numpy(), HURRY_PACE_SD)
@@ -491,11 +511,11 @@ def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | No
     (default: `log`), for the coaches in `coaches` (see `team_calls`). Without coaches in the
     log those are the league's. Its run edge and run stop (`team_runs`) from `log` too, given
     the games' betting lines (`games`) and the `qmap` that will play them; else the league's.
-    Pass and ending habits are net of what each game's line gives (`team_pass`,
-    `team_endings`) given `games`; without them they keep it, and are replayed with
-    plan_line=0 and ending_line=0."""
+    Pass, ending and tempo habits are net of what each game's line (and for tempo, home
+    field) gives (`team_pass`, `team_endings`, `team_tempo`) given `games`; without them
+    they keep it, and are replayed with plan_line=0, ending_line=0 and tempo_line=0."""
     looks = team_looks(log, model, history, coaches)
-    style = team_tempo(log, model).join(team_pass(log, model, games), how="outer").join(looks, how="outer") \
+    style = team_tempo(log, model, games).join(team_pass(log, model, games), how="outer").join(looks, how="outer") \
         .join(team_endings(log, model, games), how="outer")
     history = log if history is None else history
     if "coach" in history:
@@ -598,14 +618,17 @@ def _game_habits(style: pd.DataFrame | None, home: pd.Series, away: pd.Series) -
 
 
 def game_plans(habits: dict, implied_home, implied_away, plan_line: float = PLAN_LINE,
-               ending_line: float = 1.0) -> dict:
+               ending_line: float = 1.0, tempo_line: float = 1.0) -> dict:
     """Each game's habits (by name, each of shape (2, games), as `_game_habits` gives them)
     with each offence's plan for it: its pass habits in models.PASS_SITUATIONS plus what its
     line gives it (plan_line times PASS_SLOPE for each point it is expected to score over
     LINE_CENTRE), and outside the late windows the pass_against of the defence it faces,
     which the engine knows no other way (it is left out); and its ending habits plus what
     its line gives them (ending_line times ENDING_LINE for each point: row 0 to
-    models.ENDING_HABITS, and what row 1 adds to it to LONG_ENDING_HABITS)."""
+    models.ENDING_HABITS, and what row 1 adds to it to LONG_ENDING_HABITS); and its tempo
+    habits plus what its line and home field give them (tempo_line times HURRY_LINE for each
+    point to hurry and hurry_behind, and HURRY_HOME and PACE_HOME, half of each to the home
+    team, row 0, and taken off the away team)."""
     out = {k: v for k, v in habits.items() if k != "pass_against"}
     implied = np.vstack([np.asarray(implied_home, float), np.asarray(implied_away, float)])
     against = habits.get("pass_against")
@@ -620,6 +643,13 @@ def game_plans(habits: dict, implied_home, implied_away, plan_line: float = PLAN
             out[k] = out.get(k, 0.0) + ENDING_LINE[0, j] * points
         for k, j in M.LONG_ENDING_HABITS.items():
             out[k] = out.get(k, 0.0) + (ENDING_LINE[1, j] - ENDING_LINE[0, j]) * points
+    if tempo_line:
+        points = tempo_line * (implied - LINE_CENTRE)
+        home = tempo_line * np.array([[0.5], [-0.5]]) * np.ones_like(implied)
+        for k, slope in zip(("hurry", "hurry_behind"), HURRY_LINE):
+            out[k] = out.get(k, 0.0) + slope * points + HURRY_HOME * home
+        for k in ("pace", "hurry_pace"):
+            out[k] = out.get(k, 0.0) + PACE_HOME * home
     return out
 
 
@@ -641,18 +671,18 @@ def own_implied(log: pd.DataFrame, games: pd.DataFrame) -> np.ndarray:
 
 def replay(model: M.GameModel, games: pd.DataFrame, style: pd.DataFrame | None = None, reps: int = 2, seed: int = 0,
            qmap: QualityMap | None = None, run_quality: float = M.RUN_QUALITY, log_games: bool = True,
-           plan_line: float = PLAN_LINE, ending_line: float = 1.0):
+           plan_line: float = PLAN_LINE, ending_line: float = 1.0, tempo_line: float = 1.0):
     """Simulate real games again, each `reps` times, with their betting lines and the
     teams' styles (one row per team, columns from STYLE; a team or habit left out is the
     league's), each offence's plan and endings following its line at `plan_line` and
-    `ending_line` (`game_plans`). Returns (stats, log); log games are named
-    '<game id>#<rep>'."""
+    `ending_line`, and its tempo its line and home field at `tempo_line` (`game_plans`).
+    Returns (stats, log); log games are named '<game id>#<rep>'."""
     games = games.dropna(subset=["spread_line", "total_line"]).reset_index(drop=True)
     qmap = qmap or QualityMap(model, seed=seed, run_quality=run_quality)
     ih, ia = (np.repeat(v, reps) for v in implied_points(games))
     home = pd.Series(games["home_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
     away = pd.Series(games["away_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
-    habits = game_plans(_game_habits(style, home, away), ih, ia, plan_line, ending_line)
+    habits = game_plans(_game_habits(style, home, away), ih, ia, plan_line, ending_line, tempo_line)
     quality = qmap(ih, ia, habits)
     n = len(home)
     stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, run_quality=run_quality,
