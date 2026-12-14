@@ -13,6 +13,7 @@ the play clock run before the next snap.
 """
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
 
@@ -751,6 +752,47 @@ TEAM_SD, GAME_SD = 0.19, 0.28
 # barely move together (correlation 0.15 +/- 0.09 beyond chance). Sized in phase 2 steps 2
 # and 8.
 PLAN_SD = 0.19
+# Each offence's tempo on the day. Beyond its habits for the half-season, its line and home
+# field (teams.team_tempo, teams.game_plans), a real offence's no-huddle use outside the late
+# windows moves from game to game by about 0.74 in log-odds beyond chance (2021-26); down 9 or
+# more by about 0.70 of that plus 0.47 of its own (correlation 0.72), as its habits do. Its
+# seconds before huddled snaps move by 0.85: 0.77 its own and 0.36 that both offences in the
+# game share. Its own two parts go against each other (correlation -0.30: a team that goes
+# to the line without a huddle more that day also huddles faster). The two offences' no-huddle
+# swings barely go together (0.03 of 0.55), and the seconds before no-huddle snaps, which
+# few snaps show, are left to the plays drawn. Measured the same way, the engine's replays
+# read less than the sizes they play, so the sizes below are larger than these: with them the
+# replays show as much as real games (phase 2 step 12).
+HURRY_GAME_SD, BEHIND_GAME_SLOPE, BEHIND_GAME_SD = 0.81, 0.88, 0.55
+PACE_GAME_SD, PACE_SHARED_SD, TEMPO_GAME_CORR = 0.78, 0.40, -0.33
+
+
+@functools.lru_cache(maxsize=16)
+def _centre_grid(sd: float) -> tuple[np.ndarray, np.ndarray]:
+    grid = np.linspace(-12.0, 12.0, 481)
+    z, w = np.polynomial.hermite_e.hermegauss(48)
+    w = w / w.sum()
+    target = 1.0 / (1.0 + np.exp(-grid))
+    c = np.zeros_like(grid)
+    for _ in range(40):
+        q = 1.0 / (1.0 + np.exp(-(grid[:, None] - c[:, None] + sd * z)))
+        step = ((q * w).sum(axis=1) - target) / np.maximum((q * (1 - q) * w).sum(axis=1), 1e-300)
+        c = c + step
+        if np.abs(step).max() < 1e-10:
+            break
+    return grid, c
+
+
+def logit_centre(logit, sd: float) -> np.ndarray:
+    """The shift c that keeps a chance on average when its log-odds `logit` move by a normal
+    draw with sd `sd`: E[sigmoid(logit - c + sd z)] = sigmoid(logit)."""
+    logit = np.asarray(logit, float)
+    if sd <= 0:
+        return np.zeros_like(logit)
+    grid, c = _centre_grid(float(sd))
+    return np.interp(logit, grid, c)
+
+
 # Keeping the better of two plays makes an offence better at everything a play can do. Real
 # strong offences are better mostly at how far their plays go: on 2021-26, per point of the
 # line, their completion rate rises 0.57 points and their giveaways fall by 0.042 per 100
@@ -822,6 +864,16 @@ class GameModel:
     game_sd: float = 0.0
     # Spread of each offence's pass habit from game to game (its game plan). See PLAN_SD.
     plan_sd: float = 0.0
+    # Spread of each offence's tempo from game to game: its no-huddle habit (hurry_game_sd;
+    # down 9 or more, behind_game_slope of that plus behind_game_sd of its own) and its pace
+    # before huddled snaps (pace_game_sd its own, correlated tempo_game_corr with its no-huddle
+    # draw, and pace_shared_sd that both offences share). See HURRY_GAME_SD.
+    hurry_game_sd: float = 0.0
+    behind_game_slope: float = 0.0
+    behind_game_sd: float = 0.0
+    pace_game_sd: float = 0.0
+    pace_shared_sd: float = 0.0
+    tempo_game_corr: float = 0.0
     # The league's shifts to the mix of looks in a draw's window, by kind of play (0
     # dropbacks, 1 runs) and LOOK_SITUATIONS, one per feature of LOOK_FEATURES; and whether
     # the plays had play-action and personnel tags at all (a tag none had is left out of the
@@ -1457,6 +1509,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
                      quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
+                     hurry_game_sd=HURRY_GAME_SD, behind_game_slope=BEHIND_GAME_SLOPE, behind_game_sd=BEHIND_GAME_SD,
+                     pace_game_sd=PACE_GAME_SD, pace_shared_sd=PACE_SHARED_SD, tempo_game_corr=TEMPO_GAME_CORR,
                      swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,
                      punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known,
                      ending_beta=ending_beta)

@@ -127,6 +127,9 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     hurry: added to each offence's log-odds of going to the line without a huddle before
       first to third down, outside the last two minutes of the first half and the last five
       of the game; hurry_behind: the same when down 9 or more. Each per team or shape (2, n).
+      Each game moves pace and both no-huddle habits by its own draws (model.hurry_game_sd,
+      model.pace_game_sd and the rest; models.HURRY_GAME_SD), the no-huddle ones centred to
+      keep the habits' chances over games.
     go: added to each offence's log-odds of going for it on fourth down (against punting or
       kicking a field goal), outside the late windows of each half; go_late: the same in
       them and in overtime. two_point: added to the log-odds of going for two after a
@@ -179,6 +182,23 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     # Named apart from `hurry`, each step's choice to go to the line without a huddle.
     habit_close, habit_behind = _per_game(style["hurry"], n), _per_game(style["hurry_behind"], n)
     hurry_habit = bool(np.any(habit_close != 0) or np.any(habit_behind != 0))
+    # Each offence's tempo on the day (models.HURRY_GAME_SD): its no-huddle habit moves by a
+    # draw of its own (down 9 or more, part of that and a part of its own), centred where it
+    # is played so that its share over games stays its habit's; and its pace before huddled
+    # snaps by a draw that goes with that one (model.tempo_game_corr) and one both offences share.
+    hurry_day = None
+    if model.hurry_game_sd > 0 or model.behind_game_sd > 0:
+        z = rng.standard_normal((2, 2, n))
+        hurry_day = model.hurry_game_sd * z[0]
+        behind_day = model.behind_game_slope * hurry_day + model.behind_game_sd * z[1]
+        behind_sd = float(np.hypot(model.behind_game_slope * model.hurry_game_sd, model.behind_game_sd))
+        hurry_habit = True
+    if model.pace_game_sd > 0 or model.pace_shared_sd > 0:
+        own = rng.standard_normal((2, n))
+        if hurry_day is not None and model.hurry_game_sd > 0 and model.tempo_game_corr:
+            rho = model.tempo_game_corr
+            own = rho * z[0] + np.sqrt(1.0 - rho * rho) * own
+        pace = pace + model.pace_game_sd * own + model.pace_shared_sd * rng.standard_normal(n)
     # Fourth-down and two-point habits (log-odds shifts), each offence's.
     go_normal, go_late, two_habit = (_per_game(style[k], n) for k in ("go", "go_late", "two_point"))
     go_habit, two_on = bool(np.any(go_normal != 0) or np.any(go_late != 0)), bool(np.any(two_habit != 0))
@@ -425,7 +445,14 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             # Each offence's habit of going to the line without a huddle, outside the late
             # windows, before first to third down (no one hurries out to punt).
             free = ~late_window(qtr[g], hs, gs) & (qtr[g] <= 4) & (down[g] <= 3)
-            habit = np.where(diff <= -9, habit_behind[off, g], habit_close[off, g])
+            behind = diff <= -9
+            habit = np.where(behind, habit_behind[off, g], habit_close[off, g])
+            if hurry_day is not None:
+                # The day's draw, less what keeps the chance over games where the habit has it.
+                p = np.clip(prob[:, M.HURRY], 1e-9, 1 - 1e-9)
+                base = np.log(p / (1 - p)) + habit
+                habit = habit + np.where(behind, behind_day[off, g] - M.logit_centre(base, behind_sd),
+                                         hurry_day[off, g] - M.logit_centre(base, model.hurry_game_sd))
             prob[:, M.HURRY] *= np.where(free, np.exp(habit), 1.0)
         prob[:, M.TIMEOUT] *= can_off & ~call_def
         prob[:, M.SPIKE] *= moving & (down[g] <= 3) & (hs <= 150) & ~call_def

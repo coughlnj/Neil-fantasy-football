@@ -416,15 +416,56 @@ def test_what_the_line_does_not_know(fitted):
     import dataclasses
     _, model = fitted
     assert (model.team_sd, model.game_sd) == (M.TEAM_SD, M.GAME_SD)
-    points = lambda team_sd, game_sd: simulate(dataclasses.replace(model, team_sd=team_sd, game_sd=game_sd), 1500,
+    points = lambda team_sd, game_sd: simulate(dataclasses.replace(model, team_sd=team_sd, game_sd=game_sd), 4000,
                                                np.random.default_rng(4), quality=(0.0, 0.0))[0]["points"]
     # Draws of 0.9: since phase 2 step 9 a unit of quality is worth about 6.7 points (20.2 when
-    # this was written), and 0.9 moves scoring about as much as 0.3 did then.
+    # this was written), and 0.9 moves scoring about as much as 0.3 did then. 4,000 games: the
+    # gap in points' spread reads about 1.05 and over 1,500 games moved by 0.2 from seed to seed
+    # (0.7 to 1.5 over ten), 0.08 over 4,000 (phase 2 step 12).
     none, shared, own = points(0.0, 0.0), points(0.0, 0.9), points(0.9, 0.0)
     corr = lambda p: np.corrcoef(p[0], p[1])[0, 1]
     # Conditions both teams share move their points together; a team's own form spreads its own.
     assert corr(shared) > corr(none) + 0.1
     assert own.std() > none.std() + 0.8
+
+
+def test_logit_centre_keeps_the_chance():
+    z, w = np.polynomial.hermite_e.hermegauss(80)
+    w = w / w.sum()
+    for sd in (0.5, M.HURRY_GAME_SD, 1.5):
+        for logit in (-6.0, -2.2, 0.0, 1.5, 5.0):
+            c = float(M.logit_centre(logit, sd))
+            mean = (w / (1 + np.exp(-(logit - c + sd * z)))).sum()
+            assert abs(mean - 1 / (1 + np.exp(-logit))) < 2e-4
+    assert (M.logit_centre(-2.0, 0.81) > 0) and (M.logit_centre(2.0, 0.81) < 0)
+    assert np.all(M.logit_centre(np.array([-1.0, 2.0]), 0.0) == 0.0)
+
+
+@needs_data
+def test_each_game_has_its_own_tempo(fitted):
+    """Each game moves each offence's no-huddle use and pace by draws of its own: games differ
+    more while the no-huddle share over games stays where the habits put it, and a draw both
+    offences share moves their paces together."""
+    import dataclasses
+    _, model = fitted
+    sizes = (model.hurry_game_sd, model.pace_game_sd, model.pace_shared_sd)
+    assert sizes == (M.HURRY_GAME_SD, M.PACE_GAME_SD, M.PACE_SHARED_SD)
+    calm = dataclasses.replace(model, hurry_game_sd=0.0, behind_game_sd=0.0, pace_game_sd=0.0, pace_shared_sd=0.0)
+    wild = dataclasses.replace(model, hurry_game_sd=1.5, behind_game_sd=0.0, pace_game_sd=0.0, pace_shared_sd=3.0)
+
+    def team_games(m):
+        _, log = simulate(m, 600, np.random.default_rng(6), quality=(0.0, 0.0), log_games=600)
+        nxt = log.groupby("game", sort=False).shift(-1)
+        plays = log["event"].isin(["pass", "run", "sack", "scramble"]) & (log["late"] == 0) & (log["qtr"] <= 4)
+        hurry = log[plays & (log["down"] <= 3)].groupby(["game", "home_off"])["no_huddle"].mean()
+        huddled = (plays & (nxt["clock_before"] == RUNNING) & (nxt["home_off"] == log["home_off"])
+                   & (nxt["no_huddle"] == 0))
+        return hurry, log[huddled].groupby(["game", "home_off"])["elapsed"].mean().unstack()
+
+    (hurry0, pace0), (hurry1, pace1) = team_games(calm), team_games(wild)
+    assert abs(hurry1.mean() - hurry0.mean()) < 0.015
+    assert hurry1.std() > 1.4 * hurry0.std()
+    assert pace1.corr().iloc[0, 1] > pace0.corr().iloc[0, 1] + 0.3
 
 
 @needs_data
