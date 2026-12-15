@@ -86,9 +86,13 @@ def pass_frame_of(log: pd.DataFrame) -> np.ndarray:
 # plays it (fit's pass_offset), which the trees leave out: favourites lead more often than
 # underdogs, so shifts fitted without it count the line twice (before 5:00 they come to
 # +0.06 and -0.06).
+#
+# And an offence that needs the clock stopped in a half's last minute with no timeout left
+# (URGENT) seldom runs: on 6% of its snaps, the engine's 10% (2021-26; phase 2 step 16).
 PASS_STATES = ("ahead, last 2:00", "field goal in hand", "down 9+, fourth quarter before 5:00",
                "ahead, fourth quarter before 5:00", "down 9+, 5:00 to 2:01", "ahead, 5:00 to 2:01",
-               "behind, last 2:00")
+               "behind, last 2:00", "needs the clock stopped, no timeout")
+URGENT_PASS_STATE = PASS_STATES.index("needs the clock stopped, no timeout") + 1
 KICK_RANGE = 35                  # yards from the goal line: a field goal try of 52 yards or less
 KICK_SPIKE = 20                  # seconds: with a field goal in hand and no timeout, spike in the last 20
 
@@ -101,14 +105,51 @@ def field_goal_in_hand(qtr, game_sec, diff, yl) -> np.ndarray:
     return late & (diff >= -3) & (diff <= 0) & (yl <= KICK_RANGE)
 
 
-def pass_state(x: np.ndarray) -> np.ndarray:
-    """0: other snaps; else 1 + the index in PASS_STATES, from pass_frame columns."""
-    qtr, game_sec, diff, yl = x[:, 0], x[:, 2], x[:, 3], x[:, 8]
+# Near the end of a half an offence that needs the clock stopped plays for it. Its dropbacks
+# stop the clock far more often than the plays of the same situations over the last two
+# minutes as a whole, which the engine draws from (2021-26, the first half at any score, the
+# fourth quarter and overtime tied or behind by 1 to 8 without a field goal in hand, Hail
+# Marys left out; phase 2 step 16): with no timeout left, 87% of those in the last 15
+# seconds (the engine's 61%), 68% of those with 16 to 30 left (56%) and 60% with 31 to 60
+# left (54%); with a timeout or more, 66% of those in the last 15 seconds (56%), and later
+# on about as the engine's. They throw deep more often and behind the line less, are sacked
+# less, and whatever the ending seldom stay in bounds: of the short throws in the last 15
+# seconds without a timeout, 89% stopped the clock (the engine's 63%). Each state has shifts
+# of its own, to the mix of endings (GameModel.urgent_ending) and, within the ending, to how
+# the play leaves the clock (CLOCK_CLASSES, GameModel.urgent_clock); without a timeout, to
+# the pass-or-run model too (PASS_STATES).
+URGENT = ("no timeout, last 15 seconds", "no timeout, 16 to 30 seconds", "no timeout, 31 to 60 seconds",
+          "a timeout or more, last 15 seconds")
+URGENT_SD = 3.0                  # sd of the prior around 0 on each state's shifts
+
+
+def urgent_state(qtr, half_sec, game_sec, diff, own_to, yl) -> np.ndarray:
+    """0, or 1 + the index in URGENT for an offence that needs the clock stopped near the end
+    of a half: any in the first half; in the fourth quarter and overtime, one tied or behind
+    by 1 to 8 without a field goal in hand. `diff`: the offence's margin. Seconds count whole,
+    as the play-by-play's clock shows them (15.4 left is 15)."""
+    qtr, diff, own_to = (np.asarray(v) for v in (qtr, diff, own_to))
+    half_sec = np.floor(np.asarray(half_sec, dtype=float) + 1e-6)
+    wants = (qtr == 2) | ((qtr >= 4) & (diff <= 0) & (diff >= -8) & ~field_goal_in_hand(qtr, game_sec, diff, yl))
+    none = own_to == 0
+    state = np.select([none & (half_sec <= 15), none & (half_sec <= 30), none & (half_sec <= 60), half_sec <= 15],
+                      [1, 2, 3, 4], 0)
+    return np.where(wants, state, 0)
+
+
+def pass_state(x: np.ndarray, n_shifts: int | None = None) -> np.ndarray:
+    """0: other snaps; else 1 + the index in PASS_STATES, from pass_frame columns. With
+    `n_shifts` (the length of a model's pass_shift), a model fitted before the last state
+    was added gets it under the states it had."""
+    qtr, half_sec, game_sec, diff, own_to, yl = x[:, 0], x[:, 1], x[:, 2], x[:, 3], x[:, 4], x[:, 8]
     last = (qtr == 4) & (game_sec <= 120)
     early, middle = (qtr == 4) & (game_sec > 300), (qtr == 4) & (game_sec > 120) & (game_sec <= 300)
+    rushed = np.isin(urgent_state(qtr, half_sec, game_sec, diff, own_to, yl), [1, 2, 3])
+    if n_shifts is not None and n_shifts <= URGENT_PASS_STATE:
+        rushed = np.zeros(len(x), dtype=bool)
     return np.select([last & (diff > 0), field_goal_in_hand(qtr, game_sec, diff, yl), early & (diff <= -9),
-                      early & (diff > 0), middle & (diff <= -9), middle & (diff > 0), last & (diff < 0)],
-                     [1, 2, 3, 4, 5, 6, 7], 0)
+                      early & (diff > 0), middle & (diff <= -9), middle & (diff > 0), rushed, last & (diff < 0)],
+                     [1, 2, 3, 4, 5, 6, URGENT_PASS_STATE, 7], 0)
 
 
 def fit_pass_shift(pass_model, x: np.ndarray, y: np.ndarray, min_rows: int = 100,
@@ -143,9 +184,10 @@ def pass_logit(model, x: np.ndarray) -> np.ndarray:
     p = np.clip(boosted_prob(model.pass_model, x), 1e-6, 1 - 1e-6)
     logit = np.log(p / (1 - p))
     if model.pass_shift is not None:
-        # Models fitted before phase 2 step 14 have shifts for the first two states only.
+        # Models fitted before phase 2 step 14 have shifts for the first two states only, and
+        # those fitted before phase 2 step 16 none for the last.
         shift = model.pass_shift
-        state = pass_state(x)
+        state = pass_state(x, len(shift))
         logit = logit + np.where(state < len(shift), shift[np.minimum(state, len(shift) - 1)], 0.0)
     return logit
 
@@ -337,7 +379,7 @@ class Pool:
         lo, hi = self._ending_bounds(order, first, k, None if look is None else np.asarray(look, dtype=np.int64))
         return hi - lo if look is not None else (hi - lo).reshape(len(first), N_LOOKS, N_ENDINGS)
 
-    def draw_looks(self, bucket, u, at, exact=None, tilt=None, more=(), ending_tilt=None) -> list[np.ndarray]:
+    def draw_looks(self, bucket, u, at, exact=None, tilt=None, more=(), ending_tilt=None, cells=False):
         """Like draw_near, with each look's rows weighted by exp(tilt) (shape (draws,
         N_LOOKS)): the look comes from the mix in the window, tilted, and the row from that
         look's rows there. In a pool built with endings, how the play ends comes between the
@@ -345,7 +387,7 @@ class Pool:
         (shape (draws, N_ENDINGS); None: as they come), and the row from that look and
         ending. `u` picks all of them. Each of `more` (uniforms) draws another row of the
         same look (and ending) from the same window. Returns the rows for `u`, then for each
-        of `more`."""
+        of `more`; with `cells`, also where each draw's look and ending lie (for cell_rows)."""
         u = np.asarray(u, dtype=float)
         order, first, k = self.draw_window(bucket, at, exact)
         lo, hi = self._look_bounds(order, first, k)
@@ -363,7 +405,15 @@ class Pool:
         for v in (frac, *more):
             idx = start + np.minimum((np.asarray(v) * got).astype(np.int64), got - 1)
             out.append(self._rows(order, key[idx] % n))
-        return out
+        return (out, (order, start, got, key)) if cells else out
+
+    def cell_rows(self, cells, which, u) -> np.ndarray:
+        """Rows of the same look and ending as draws `which` of a draw_looks call (its
+        `cells`), picked by `u`: draws again from where those were drawn."""
+        order, start, got, key = cells
+        which = np.asarray(which, dtype=np.int64)
+        idx = start[which] + np.minimum((np.asarray(u) * got[which]).astype(np.int64), got[which] - 1)
+        return self._rows(order[which], key[idx] % len(self.columns["look"]))
 
 
 def _pick(count: np.ndarray, tilt, u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -513,6 +563,48 @@ def dropback_ending(event, air_yards) -> np.ndarray:
     event, air = np.asarray(event), np.asarray(air_yards, dtype=float)
     return np.select([event == "sack", event == "scramble", (event == "pass") & (air <= 0),
                       (event == "pass") & (air >= 20)], [3, 4, 1, 2], 0)
+
+
+# How a dropback leaves the clock late in a half (URGENT): stopped (an incomplete pass, out of
+# bounds, a turnover, a touchdown, or short on fourth down), running after a first down, or
+# running short of one. Within its look and ending, a play of each kind is kept with a weight
+# of exp(its state's shift); one that is not is drawn again from there, up to CLOCK_TRIES times.
+CLOCK_CLASSES = ("stopped", "running after a first down", "running short of one")
+CLOCK_FEATURES = np.eye(len(CLOCK_CLASSES))[:, 1:]      # shifts in log-odds over a stopped clock
+CLOCK_TRIES = 8
+
+
+def clock_stops(columns) -> np.ndarray:
+    """Which plays (pool columns) stop the clock late in a half wherever they are run:
+    incomplete passes, plays out of bounds, turnovers and touchdowns."""
+    c = {name: np.asarray(columns[name]) for name in ("event", "complete", "interception", "fumble_lost", "oob", "td")}
+    return (((c["event"] == "pass") & (c["complete"] == 0)) | (c["interception"] == 1) | (c["fumble_lost"] == 1)
+            | (c["oob"] == 1) | (c["td"] == 1))
+
+
+def clock_class(stops, gain, down, togo) -> np.ndarray:
+    """Index in CLOCK_CLASSES of plays that gain `gain` on `down` with `togo` to go, of which
+    `stops` stop the clock wherever they are run (clock_stops)."""
+    gain, down, togo = (np.asarray(v) for v in (gain, down, togo))
+    stopped = np.asarray(stops, dtype=bool) | ((down == 4) & (gain < togo))
+    return np.where(stopped, 0, np.where(gain >= togo, 1, 2))
+
+
+def clock_counts(pool, bucket, at, exact, look, ending, stops, down, togo) -> np.ndarray:
+    """How many of the plays of each draw's look and ending in its window (draw_looks) would
+    leave the clock each way (CLOCK_CLASSES) on `down` with `togo` to go: shape (draws,
+    len(CLOCK_CLASSES)). `stops`: clock_stops of the pool's rows."""
+    order, first, k = pool.draw_window(bucket, at, exact)
+    look, ending = np.asarray(look, dtype=np.int64), np.asarray(ending, dtype=np.int64)
+    lo, hi = pool._ending_bounds(order, first, k, look)
+    i = np.arange(len(look))
+    lo, size = lo[i, ending], (hi - lo)[i, ending]
+    draw = np.repeat(i, size)
+    pos = np.repeat(lo - (np.cumsum(size) - size), size) + np.arange(int(size.sum()))
+    rows = pool._rows(order[draw], pool.ending_key[pos] % len(pool.columns["look"]))
+    cls = clock_class(stops[rows], pool.columns["gain"][rows], np.asarray(down)[draw], np.asarray(togo)[draw])
+    n = len(CLOCK_CLASSES)
+    return np.bincount(draw * n + cls, minlength=len(look) * n).reshape(len(look), n)
 
 
 # Looks also turn on the moment. Going to the line without a huddle, real offences line up
@@ -1120,6 +1212,12 @@ class GameModel:
     # The league's shifts to the mix of endings among the plays of a dropback's look in its
     # window, by LOOK_SITUATIONS, one per feature of ENDING_FEATURES.
     ending_beta: np.ndarray = field(default_factory=lambda: np.zeros((len(LOOK_SITUATIONS), N_ENDINGS - 1)))
+    # An offence that needs the clock stopped near the end of a half, by urgent_state (row 0:
+    # none): shifts to the mix of endings, one per feature of ENDING_FEATURES; and within its
+    # look and ending, to how its dropback leaves the clock, one per feature of CLOCK_FEATURES.
+    # None: none (models fitted before phase 2 step 16).
+    urgent_ending: np.ndarray | None = None
+    urgent_clock: np.ndarray | None = None
     # Keeping the better of two plays (an offence's quality): a second play that ends
     # differently from the first (play_end) replaces it only this share of the time: when
     # one of the two was turned over (swap_turnover), else when one was an incomplete pass
@@ -1299,10 +1397,15 @@ def ending_mix(model, snaps: pd.DataFrame, chunk: int = 20000) -> np.ndarray:
 
 def ending_shift(model, snaps: pd.DataFrame) -> np.ndarray:
     """The league's shift to each ending's log-odds (shape (snaps, N_ENDINGS)) for each
-    dropback of an event log, by LOOK_SITUATIONS."""
-    situation = look_situation(snaps["no_huddle"].fillna(0), snaps["qtr"], snaps["half_sec"], snaps["game_sec"],
-                               (snaps["off_score"] - snaps["def_score"]).to_numpy())
-    return model.ending_beta[situation] @ ENDING_FEATURES.T
+    dropback of an event log, by LOOK_SITUATIONS, and for one that needs the clock stopped
+    by its URGENT state."""
+    diff = (snaps["off_score"] - snaps["def_score"]).to_numpy()
+    situation = look_situation(snaps["no_huddle"].fillna(0), snaps["qtr"], snaps["half_sec"], snaps["game_sec"], diff)
+    shift = model.ending_beta[situation]
+    if getattr(model, "urgent_ending", None) is not None:
+        shift = shift + model.urgent_ending[urgent_state(snaps["qtr"], snaps["half_sec"], snaps["game_sec"], diff,
+                                                         snaps["off_to"], snaps["yl"])]
+    return shift @ ENDING_FEATURES.T
 
 
 def ending_chances(model, snaps: pd.DataFrame) -> np.ndarray:
@@ -1564,6 +1667,29 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     level, = fit_look_shifts(mix, ended, [(np.zeros(int(m.sum()), np.int64), 1, 3.0)],
                              offset=ending_beta[situation[m]] @ ENDING_FEATURES.T, features=ENDING_FEATURES)
     ending_beta = ending_beta + level
+    # An offence that needs the clock stopped (URGENT): its endings over those shifts, and
+    # within its ending how it leaves the clock, over the mix among the plays of its look and
+    # ending in the window. Hail Marys, drawn from a pool of their own, are left out.
+    drop = live[m]
+    urgent = urgent_state(drop["qtr"], drop["half_sec"], drop["game_sec"], drop["diff"], drop["off_to"], drop["yl"])
+    hail_like = ((drop["half_sec"] <= 8) & (drop["yl"] >= 40) & drop["qtr"].isin([2, 4, 5])).to_numpy()
+    sel = (urgent > 0) & ~hail_like
+    urgent_ending = np.zeros((len(URGENT) + 1, N_ENDINGS - 1))
+    urgent_clock = np.zeros((len(URGENT) + 1, len(CLOCK_CLASSES) - 1))
+    if sel.any():
+        group = [(urgent[sel] - 1, len(URGENT), URGENT_SD)]
+        urgent_ending[1:], = fit_look_shifts(mix[sel], ended[sel], group, features=ENDING_FEATURES,
+                                             offset=ending_beta[situation[m][sel]] @ ENDING_FEATURES.T)
+        down_u, togo_u = drop["down"].to_numpy(int)[sel], drop["togo"].to_numpy()[sel]
+        counts = clock_counts(plays, bucket[m][sel], drop["yl"].to_numpy()[sel], togo_u, look[m][sel], ending[m][sel],
+                              clock_stops(plays.columns), down_u, togo_u)
+        own_cols = {c: columns[c][m][sel] for c in ("event", "complete", "interception", "fumble_lost", "oob", "td")}
+        own = clock_class(clock_stops(own_cols), gain[m][sel], down_u, togo_u)
+        urgent_clock[1:], = fit_look_shifts(counts, np.eye(len(CLOCK_CLASSES), dtype=bool)[own], group,
+                                            features=CLOCK_FEATURES)
+    log_fn(f"needing the clock stopped: {int(sel.sum())} dropbacks; shifts to a running clock "
+           + ", ".join(f"{s}: {a:+.2f} after a first down, {b:+.2f} short"
+                       for s, (a, b) in zip(URGENT, urgent_clock[1:])))
 
     hail_rows = e[(e["event"].isin(["pass", "sack", "scramble"])) & (e["half_sec"] <= 8) & (e["yl"] >= 40)
                   & e["qtr"].isin([2, 4, 5])]
@@ -1815,4 +1941,4 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      pace_game_sd=PACE_GAME_SD, pace_shared_sd=PACE_SHARED_SD, tempo_game_corr=TEMPO_GAME_CORR,
                      swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,
                      punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known,
-                     ending_beta=ending_beta)
+                     ending_beta=ending_beta, urgent_ending=urgent_ending, urgent_clock=urgent_clock)

@@ -328,6 +328,66 @@ def test_dropback_endings():
     assert M.dropback_ending(event, air).tolist() == [1, 1, 0, 2, 3, 4, 0]
 
 
+def test_offences_that_need_the_clock_stopped():
+    # Any offence in the first half's last minute; in the fourth quarter and overtime, one
+    # tied or behind by 1 to 8 without a field goal in hand. Without a timeout, by the whole
+    # seconds left (15.4 is 15); with one or more, in the last 15 only (phase 2 step 16).
+    qtr = [2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4, 5, 3]
+    left = [10, 15.4, 16, 45, 61, 10, 20, 10, 10, 10, 10, 10, 10, 10]
+    diff = [7, 0, -3, 0, 0, 0, 0, -5, 3, -9, -2, -2, 0, -5]
+    own_to = [0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0]
+    yl = [50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 20, 50, 50, 50]
+    assert M.urgent_state(qtr, left, left, diff, own_to, yl).tolist() == [1, 1, 2, 3, 0, 4, 0, 1, 0, 0, 0, 1, 1, 0]
+    # Without a timeout in the last minute, the pass-or-run model has a state of its own;
+    # for a model fitted before it (shifts for fewer states), the snap keeps its old state.
+    x = M.pass_frame([4, 2, 4, 4, 4], [10, 10, 10, 10, 61], [10, 1810, 10, 10, 61], [-5, 7, -5, -2, -5],
+                     [0, 0, 1, 0, 0], 2, 1, 10, [50, 50, 50, 20, 50], 0)
+    rushed = M.URGENT_PASS_STATE
+    assert M.pass_state(x).tolist() == [rushed, rushed, 7, 2, 7]
+    assert M.pass_state(x, rushed).tolist() == [7, 0, 7, 2, 7]
+
+
+def test_how_plays_leave_the_clock():
+    # Late in a half a play stops the clock when incomplete, out of bounds, turned over or a
+    # touchdown, or short on fourth down; else it runs, after a first down or short of one.
+    zeros = np.zeros(10, int)
+    cols = {"event": np.array(["pass"] * 5 + ["sack", "scramble", "run", "pass", "pass"]),
+            "complete": np.array([0, 1, 1, 0, 1, 0, 0, 0, 1, 1]), "interception": np.where(np.arange(10) == 3, 1, 0),
+            "fumble_lost": np.where(np.arange(10) == 4, 1, 0), "oob": np.array([0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+            "td": np.where(np.arange(10) == 8, 1, zeros)}
+    stops = M.clock_stops(cols)
+    assert stops.tolist() == [True, False, True, True, True, False, True, False, True, False]
+    gain, down = np.array([0, 12, 4, 0, 6, -7, 9, 3, 30, 5]), np.where(np.arange(10) == 9, 4, 2)
+    togo = np.where(np.arange(10) == 9, 6, 10)
+    assert M.clock_class(stops, gain, down, togo).tolist() == [0, 1, 0, 0, 0, 2, 0, 2, 0, 0]
+    assert M.clock_class([False], [6], [4], [6]).tolist() == [1]          # fourth and 6, made
+
+
+def test_plays_are_drawn_again_within_their_look_and_ending():
+    # How the plays of a draw's look and ending in its window would leave the clock, and
+    # draws again from just those plays (for the engine's redraws when the clock must stop).
+    yl = np.repeat(np.arange(1, 101), 4)
+    zeros = np.zeros(400, int)
+    cols = {"yl": yl, "gain": np.tile([0, 3, 12, 25], 100), "event": np.full(400, "pass"),
+            "complete": np.tile([0, 1, 1, 1], 100), "interception": zeros, "fumble_lost": zeros, "oob": zeros,
+            "td": zeros}
+    # At each spot an incomplete pass, two short completions in bounds and a deep one.
+    pool = M.build_pool(np.zeros(400, int), 1, cols, min_size=10, near=yl, near_min=40, near_share=0.1,
+                        look=zeros, ending=np.tile([0, 0, 0, 2], 100))
+    stops = M.clock_stops(pool.columns)
+    counts = M.clock_counts(pool, [0, 0, 0], [50, 50, 50], None, [0, 0, 0], [0, 2, 0], stops, [2, 2, 4], [10, 10, 10])
+    assert counts.tolist() == [[10, 10, 10], [0, 10, 0], [20, 10, 0]]
+    n = 6000
+    u = (np.arange(n) + 0.5) / n
+    (rows,), cells = pool.draw_looks(np.zeros(n, int), u, np.full(n, 50), cells=True)
+    again = pool.cell_rows(cells, np.arange(n), np.random.default_rng(0).random(n))
+    end = pool.columns["ending"]
+    assert (end[again] == end[rows]).all() and set(pool.columns["yl"][again]) <= set(range(45, 56))
+    short = np.flatnonzero(end[rows] == 0)
+    gains = pool.columns["gain"][pool.cell_rows(cells, short, np.random.default_rng(1).random(len(short)))]
+    assert set(gains) == {0, 3, 12} and all(abs((gains == g).mean() - 1 / 3) < 0.03 for g in (0, 3, 12))
+
+
 def test_personnel_groups():
     from scrimmage.realdata import personnel_group
     assert personnel_group("1 RB, 1 TE, 3 WR") == "11" and personnel_group("6 OL, 2 RB, 1 TE, 1 WR") == "21"
@@ -583,7 +643,61 @@ def test_late_pass_shift(fitted):
     y = (np.random.default_rng(0).random(len(rows)) < 1 / (1 + np.exp(-(base + offset + truth)))).astype(int)
     found = M.fit_pass_shift(model.pass_model, rows, y, offset=offset)
     assert np.all(np.abs(found[[1, 2, 3, 7]] - truth[[0, 4000, 8000, 12000]]) < 0.15), found
-    assert found[4] == found[5] == found[6] == 0                   # no rows: no shift
+    assert found[4] == found[5] == found[6] == found[M.URGENT_PASS_STATE] == 0      # no rows: no shift
+
+
+@needs_data
+def test_offences_that_need_the_clock_stopped_play_for_it(fitted):
+    """Near the end of a half an offence that needs the clock stopped (models.URGENT) has
+    shifts of its own to how its dropbacks end, and within the look and ending to how they
+    leave the clock (phase 2 step 16). The fit gives back each state's real mix of both
+    among the plays it fits on, and simulated offences without a timeout in the last 15
+    seconds stop the clock far more often than with the shifts left out."""
+    import dataclasses
+    events, model = fitted
+    n_states = len(M.URGENT) + 1
+    assert model.urgent_clock.shape == (n_states, len(M.CLOCK_CLASSES) - 1) and not model.urgent_clock[0].any()
+    assert model.urgent_ending.shape == (n_states, M.N_ENDINGS - 1) and not model.urgent_ending[0].any()
+    assert model.urgent_clock[1].max() < -0.5 and model.pass_shift[M.URGENT_PASS_STATE] > 0
+    e = events[events["event"].isin(["pass", "sack", "scramble"]) & events["down"].between(1, 4)
+               & events["yl"].between(1, 99)]
+    diff = (e["off_score"] - e["def_score"]).to_numpy()
+    urgent = M.urgent_state(e["qtr"], e["half_sec"], e["game_sec"], diff, e["off_to"], e["yl"])
+    hail = ((e["half_sec"] <= 8) & (e["yl"] >= 40) & e["qtr"].isin([2, 4, 5])).to_numpy()
+    pa, pers = M.look_tags(e)
+    keep = (urgent > 0) & ~hail & np.isfinite(pa) & np.isfinite(pers)
+    e, urgent, diff, pa, pers = e[keep], urgent[keep], diff[keep], pa[keep], pers[keep]
+    down, togo, yl = e["down"].to_numpy(int), e["togo"].to_numpy(), e["yl"].to_numpy()
+    late = M.late_situation(e["qtr"], e["half_sec"], e["game_sec"], diff)
+    bucket = M.bucket_index(np.zeros(len(e), int), down, togo, yl) + M.N_BUCKETS * late
+    look = M.look_class(e["shotgun"].fillna(0).to_numpy(int), pa, pers)
+    ending = M.dropback_ending(e["event"], e["air_yards"])
+    gain = np.where(e["touchdown"] == 1, np.maximum(e["yards"], yl), e["yards"])
+    own = M.clock_class(M.clock_stops(e.rename(columns={"touchdown": "td"})), gain, down, togo)
+    clock = M.clock_counts(model.plays, bucket, yl, togo, look, ending, M.clock_stops(model.plays.columns), down, togo)
+    beta = np.column_stack([np.zeros(n_states), model.urgent_clock])[urgent]
+    mix = model.plays.ending_counts(bucket, yl, togo, look=look)
+    for counts, shift, got in ((clock, beta, own), (mix, M.ending_shift(model, e), ending)):
+        fitted_on = counts[np.arange(len(got)), got] > 0       # the fit leaves out plays of a kind not in the window
+        w = counts * np.exp(shift)
+        p = w / np.maximum(w.sum(axis=1, keepdims=True), 1e-300)
+        for s in range(1, n_states):
+            m = fitted_on & (urgent == s)
+            real = np.bincount(got[m], minlength=counts.shape[1]) / m.sum()
+            assert m.sum() >= 50 and np.abs(p[m].mean(axis=0) - real).max() < 0.01, (s, p[m].mean(axis=0), real)
+    # Simulated, against a model without the shifts (as fitted before step 16).
+    old = dataclasses.replace(model, urgent_clock=None, urgent_ending=None, pass_shift=model.pass_shift[:-1])
+    stopped = []
+    for m in (model, old):
+        _, log = simulate(m, 3000, np.random.default_rng(3), log_games=3000)
+        d = log[log["event"].isin(["pass", "sack", "scramble"])]
+        state = M.urgent_state(d["qtr"], d["half_sec"], d["game_sec"], d["off_score"] - d["def_score"], d["off_to"],
+                               d["yl"])
+        d = d[(state == 1) & ~((d["half_sec"] <= 8) & (d["yl"] >= 40)).to_numpy()]
+        cls = M.clock_class(M.clock_stops(d.rename(columns={"touchdown": "td"})), d["yards"], d["down"], d["togo"])
+        assert len(d) >= 500
+        stopped.append((cls == 0).mean())
+    assert stopped[0] > 0.75 and stopped[0] > stopped[1] + 0.12, stopped
 
 
 @needs_data
@@ -809,7 +923,10 @@ def test_half_ends(fitted):
     snaps = ["pass", "run", "sack", "scramble", "punt"]
     for chance, expect_some in ((0.0, False), (1.0, True)):
         m = dataclasses.replace(model, half_end=Always(chance))
-        _, log = simulate(m, 400, np.random.default_rng(5), quality=(0.0, 0.0), log_games=400)
+        # A game whose clock runs out on a tied offence's play (below) comes about once in
+        # 400 games: with no chance of snapping again, 4,000 of them.
+        n = 400 if expect_some else 4000
+        _, log = simulate(m, n, np.random.default_rng(5), quality=(0.0, 0.0), log_games=n)
         log = log.sort_values(["game", "seq"])
         ended = log["clock"] - M.play_duration(log["event"], log["yards"], log["complete"])
         prev = log.groupby(["game", "qtr"])[["event", "home_off"]].shift()

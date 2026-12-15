@@ -222,6 +222,14 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     ended = model.plays.ending_key is not None
     post = season_type == "POST"
     col = model.plays.columns
+    # An offence that needs the clock stopped near the end of a half (models.URGENT) shifts how
+    # its dropbacks end, and within the look and ending drawn keeps a play that would leave the
+    # clock running only with its state's weight, else draws again (phase 2 step 16).
+    urgent_on = ended and getattr(model, "urgent_clock", None) is not None
+    if urgent_on:
+        pool_stops = M.clock_stops(col)
+        clock_beta = np.column_stack([np.zeros(len(model.urgent_clock)), model.urgent_clock])
+        clock_keep = np.exp(clock_beta - clock_beta.max(axis=1, keepdims=True))
     ends = M.play_end(col)
     success_swap = model.swap_success < 1
     partial_swap = model.swap_complete < 1 or model.swap_turnover < 1 or success_swap
@@ -774,19 +782,33 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             # quality.
             situation = M.look_situation(hurry, qtr[k], hs, gs, diff)
             shift = model.look_beta[is_run, situation] + look_habit[t, k, is_run]
+            urgent = M.urgent_state(qtr[k], hs, gs, diff, tos[t, k], yl[k]) if urgent_on else None
+            clock_sel = None
             if ended:
                 habit = ending_habit[t, k, M.long_dropback(down[k], togo[k]).astype(np.int64)]
+                if urgent is not None:
+                    habit = habit + model.urgent_ending[urgent]
                 ending_tilt = (model.ending_beta[situation] + habit) @ M.ENDING_FEATURES.T
             else:
                 ending_tilt = None
             rows = model.plays.draw_looks(bucket, rng.random(len(k)), yl[k], togo[k], shift @ M.LOOK_FEATURES.T,
-                                          more=(rng.random(len(k)),) if compare else (), ending_tilt=ending_tilt)
+                                          more=(rng.random(len(k)),) if compare else (), ending_tilt=ending_tilt,
+                                          cells=urgent_on)
+            if urgent_on:
+                rows, cells = rows
+                clock_sel = (urgent > 0) & (is_run == 0) & ~hail
+                if clock_sel.any():
+                    for r in rows:
+                        keep_clock(r, cells, clock_sel, urgent, k)
+                else:
+                    clock_sel = None
             row, other = rows[0], rows[-1]
         else:
             draw = (lambda u: model.plays.draw_near(bucket, u, yl[k], togo[k])) if model.plays.key is not None \
                 else (lambda u: model.plays.draw(bucket, u))
             row = draw(rng.random(len(k)))
             other = draw(rng.random(len(k))) if compare else row
+            clock_sel = None
         if compare:
             value = lambda r: M.play_value(col["gain"][r], col["td"][r], (col["interception"][r] + col["fumble_lost"][r]) > 0)
             swap = (rng.random(len(k)) < np.abs(q)) & (np.sign(q) * (value(other) - value(row)) > 0)
@@ -804,6 +826,10 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
                                                togo[k], yl[k])
                     share = np.where(both, share * model.swap_success, share)
                 swap &= rng.random(len(k)) < share
+            if clock_sel is not None:
+                # An offence that needs the clock stopped weighs it above the yards: of two
+                # plays that leave it differently, it keeps the first (as drawn, tilted).
+                swap &= ~clock_sel | (clock_of(row, k) == clock_of(other, k))
             row = np.where(swap, other, row)
 
         hail_rows = model.hail.draw(np.zeros(int(hail.sum()), int), rng.random(int(hail.sum())))
@@ -917,6 +943,23 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         stop = incomplete | scored | safety | lost | changed | crossed
         cstate[k] = np.where(stop, STOPPED, np.where(oob == 1, np.where(late, STOPPED, RESTART), RUNNING))
         after_flag[k] = False
+
+    def clock_of(rows, k):
+        """How plays `rows` of the pool would leave the clock (models.CLOCK_CLASSES) on the
+        downs and distances of games `k`."""
+        return M.clock_class(pool_stops[rows], col["gain"][rows], down[k], togo[k])
+
+    def keep_clock(rows, cells, sel, urgent, k):
+        """Of the draws `sel`, draw again within the same look and ending each play that would
+        leave the clock running, unless kept with its URGENT state's weight for its class
+        (models.CLOCK_CLASSES); up to models.CLOCK_TRIES times. `rows` is changed in place."""
+        pending = np.flatnonzero(sel)
+        for _ in range(M.CLOCK_TRIES):
+            cls = clock_of(rows[pending], k[pending])
+            pending = pending[rng.random(len(pending)) >= clock_keep[urgent[pending], cls]]
+            if len(pending) == 0:
+                break
+            rows[pending] = model.plays.cell_rows(cells, pending, rng.random(len(pending)))
 
     def add_box(k, t, event, gain, complete, intercepted, fumbled, scored):
         def add(name, mask, value=1.0):

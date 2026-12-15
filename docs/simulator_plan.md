@@ -116,24 +116,25 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Close games late: the clock with a field goal in hand, timeouts by the score, late plays at each offence's own level (phase 2 step 13) | 0.61 ± 0.03 | 0.58 | 0.60 |
 | Score effects through the fourth quarter: pass and no-huddle use by the score, a huddle after each break (phase 2 step 14) | 0.60 ± 0.04 | 0.57 | 0.60 |
 | Late waits by the seconds left, trailers who snap again, the QualityMap's habits as teams are replayed (phase 2 step 15) | 0.61 ± 0.03 | 0.57 | 0.60 |
+| Offences that need the clock stopped in a half's last minute throw deeper and get out of bounds (phase 2 step 16) | 0.61 ± 0.03 | 0.57 | 0.60 |
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 930 real team-games:
 
-| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 | After phase 2 step 1 | After phase 2 step 2 | After phase 2 step 3 | After phase 2 step 4 | After phase 2 step 5 | After phase 2 step 6 | After phase 2 step 7 | After phase 2 step 8 | After phase 2 step 9 | After phase 2 step 10 | After phase 2 step 11 | After phase 2 step 12 | After phase 2 step 13 | After phase 2 step 14 | After phase 2 step 15 |
-|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|
-| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 | 0.56 | 0.51 | 0.52 | 0.53 | 0.53 | 0.54 | 0.53 | 0.52 | 0.53 | 0.52 | 0.53 | 0.53 | 0.52 | 0.52 | 0.51 |
-| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 | 22.3 | 22.4 | 22.5 | 22.4 | 22.3 | 22.3 | 22.4 | 22.4 | 22.3 | 22.3 | 22.5 | 22.3 | 22.5 | 22.2 | 22.3 |
-| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 | 61.4 | 61.4 | 61.4 | 61.5 | 61.6 | 61.6 | 61.4 | 61.5 | 61.4 | 61.5 | 61.4 | 61.5 | 61.5 | 61.4 | 61.4 |
-| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 | 36.7 | 36.6 | 36.7 | 36.8 | 36.8 | 36.9 | 36.7 | 36.8 | 36.7 | 36.8 | 36.7 | 36.8 | 36.8 | 36.7 | 36.7 |
-| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% | 63.9% | 63.8% | 63.8% | 63.5% | 63.2% | 63.2% | 64.1% | 64.0% | 63.9% | 63.9% | 64.0% | 63.9% | 64.1% | 63.9% | 64.0% |
-| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 | 6.97 | 6.95 | 6.95 | 6.94 | 6.91 | 6.89 | 6.97 | 6.96 | 6.99 | 6.98 | 6.99 | 6.98 | 6.99 | 6.95 | 7.00 |
-| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 | 0.78 | 0.78 | 0.77 | 0.79 | 0.80 | 0.79 | 0.75 | 0.75 | 0.75 | 0.76 | 0.75 | 0.74 | 0.76 | 0.76 | 0.74 |
-| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 | 2.46 | 2.44 | 2.45 | 2.51 | 2.40 | 2.42 | 2.40 | 2.35 | 2.37 | 2.37 | 2.38 | 2.39 | 2.36 | 2.37 | 2.37 |
-| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 | 3.83 | 3.80 | 3.79 | 3.83 | 3.86 | 3.89 | 3.78 | 3.77 | 3.83 | 3.81 | 3.82 | 3.85 | 3.83 | 3.84 | 3.81 |
-| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 | 118 | 118 | 118 | 117 | 117 | 118 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 118 | 117 |
-| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 | 13.7 | 13.9 | 13.6 | 13.9 | 13.7 | 14.0 | 14.0 | 13.9 | 13.8 | 13.6 | 13.5 | 13.7 | 13.7 | 13.6 | 13.7 |
-| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 | 13.9 | 14.2 | 14.1 | 14.2 | 14.2 | 14.2 | 13.6 | 14.0 | 14.0 | 13.8 | 14.1 | 14.0 | 13.9 | 13.9 | 13.9 |
+| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 | After phase 2 step 1 | After phase 2 step 2 | After phase 2 step 3 | After phase 2 step 4 | After phase 2 step 5 | After phase 2 step 6 | After phase 2 step 7 | After phase 2 step 8 | After phase 2 step 9 | After phase 2 step 10 | After phase 2 step 11 | After phase 2 step 12 | After phase 2 step 13 | After phase 2 step 14 | After phase 2 step 15 | After phase 2 step 16 |
+|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|
+| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 | 0.56 | 0.51 | 0.52 | 0.53 | 0.53 | 0.54 | 0.53 | 0.52 | 0.53 | 0.52 | 0.53 | 0.53 | 0.52 | 0.52 | 0.51 | 0.51 |
+| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 | 22.3 | 22.4 | 22.5 | 22.4 | 22.3 | 22.3 | 22.4 | 22.4 | 22.3 | 22.3 | 22.5 | 22.3 | 22.5 | 22.2 | 22.3 | 22.4 |
+| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 | 61.4 | 61.4 | 61.4 | 61.5 | 61.6 | 61.6 | 61.4 | 61.5 | 61.4 | 61.5 | 61.4 | 61.5 | 61.5 | 61.4 | 61.4 | 61.4 |
+| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 | 36.7 | 36.6 | 36.7 | 36.8 | 36.8 | 36.9 | 36.7 | 36.8 | 36.7 | 36.8 | 36.7 | 36.8 | 36.8 | 36.7 | 36.7 | 36.7 |
+| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% | 63.9% | 63.8% | 63.8% | 63.5% | 63.2% | 63.2% | 64.1% | 64.0% | 63.9% | 63.9% | 64.0% | 63.9% | 64.1% | 63.9% | 64.0% | 64.0% |
+| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 | 6.97 | 6.95 | 6.95 | 6.94 | 6.91 | 6.89 | 6.97 | 6.96 | 6.99 | 6.98 | 6.99 | 6.98 | 6.99 | 6.95 | 7.00 | 6.98 |
+| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 | 0.78 | 0.78 | 0.77 | 0.79 | 0.80 | 0.79 | 0.75 | 0.75 | 0.75 | 0.76 | 0.75 | 0.74 | 0.76 | 0.76 | 0.74 | 0.77 |
+| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 | 2.46 | 2.44 | 2.45 | 2.51 | 2.40 | 2.42 | 2.40 | 2.35 | 2.37 | 2.37 | 2.38 | 2.39 | 2.36 | 2.37 | 2.37 | 2.38 |
+| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 | 3.83 | 3.80 | 3.79 | 3.83 | 3.86 | 3.89 | 3.78 | 3.77 | 3.83 | 3.81 | 3.82 | 3.85 | 3.83 | 3.84 | 3.81 | 3.83 |
+| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 | 118 | 118 | 118 | 117 | 117 | 118 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 118 | 117 | 117 |
+| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 | 13.7 | 13.9 | 13.6 | 13.9 | 13.7 | 14.0 | 14.0 | 13.9 | 13.8 | 13.6 | 13.5 | 13.7 | 13.7 | 13.6 | 13.7 | 13.7 |
+| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 | 13.9 | 14.2 | 14.1 | 14.2 | 14.2 | 14.2 | 13.6 | 14.0 | 14.0 | 13.8 | 14.1 | 14.0 | 13.9 | 13.9 | 13.9 | 13.7 |
 
 The real column changed with step 6. It has 28 more team-games (the 2026 season has
 gone on; the earlier columns were measured against 902). Its points are now the final
@@ -194,7 +195,12 @@ of each run 0.518; step 14's 0.519). Points came back a little: the four runs re
 (`teams`, four seeds; step 14 22.2, the lines 22.3, real 22.6). Step 14's drop was mostly
 chance: the four runs replay each game with the same draws whatever the map's seed. The
 QualityMap's league now draws its habits about as teams are replayed (step 15 below); the rest
-moved within noise.
+moved within noise. Step 16's ranged from 0.50 to 0.52 (over eight subsamples of each run
+0.520; step 15's 0.518). Its four runs' points read 22.3 to 22.5 a team (22.4 on average; step
+15 22.1 to 22.5, 22.3), and over all 2021–26 games 22.3 (`teams`, four seeds; step 15 22.4,
+the lines 22.3, real 22.6): the map's own noise. Interceptions read 0.75 to 0.79 (0.77 on
+average; step 15 0.74, real 0.72), about 0.01 of it from offences that need the clock stopped
+late, which now throw deep as often as real ones (step 16 below); the rest moved within noise.
 
 The new engine's box scores are now a little closer to real than the old engine's,
 and it also produces a full play-by-play the old engine cannot: the game clock and
@@ -248,6 +254,9 @@ Nor did step 15, whose late waits are drawn nearest the seconds left: timed in t
 times each, step 14's code took 7.2–8.8 seconds and step 15's 7.2–9.7 (on average 7.8 and
 8.2, and 7.4 and 7.3 in the last round; a profile puts the new draws at under 1% of the
 engine's time), and fitting 36–40 and 38–42.
+Nor did step 16, whose offences that need the clock stopped late may draw a play again:
+timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16's 5.8–8.1
+(on average 6.8 and 6.9), and fitting 35–41 and 38–43 (the new shifts add about 3 seconds).
 
 ## What the engine does now
 
@@ -290,7 +299,8 @@ engine's time), and fitting 36–40 and 38–42.
   each of seven fourth-quarter states the trees miss: an offence ahead in the last two
   minutes of the game and one with a field goal in hand, step 13; and by the score before
   5:00, from 5:00 to 2:01 and in the last two minutes, step 14, fitted over what each game's
-  line adds); fourth down (punt,
+  line adds; and one for an offence that needs the clock stopped in a half's last minute with
+  no timeout left, which seldom runs, step 16); fourth down (punt,
   field goal or go: one boosted model on the same inputs as the clock decisions, so
   late in a game the choice turns on the score and the clock together. It is fitted on
   fourth downs without a flag before the snap, and the engine turns 6.6% of the plays
@@ -334,8 +344,16 @@ engine's time), and fitting 36–40 and 38–42.
   ahead or not; at the end of the game, ahead, down 0–16 or down 17 or more, with offences
   down one score (1–8) from 5:00 to 2:01 apart (phase 2 step 13). A late
   situation with fewer than 60 real plays draws from the same situation at other
-  times. Punts, kickoffs (under the
-  current kickoff rules) and penalties are drawn from their own real pools.
+  times. In the last minute of each half an offence that needs the clock stopped (before the
+  half at any score; in the fourth quarter and overtime tied or down 1–8 without a field goal
+  in hand) tilts its dropbacks' endings further, as real ones do in its state: with no timeout
+  left in the last 15 seconds toward throws 20 yards or more and away from throws at or behind
+  the line, sacks and scrambles. And a dropback of the look and ending drawn that would leave
+  the clock running is kept only as often as real ones in its state leave it running, and
+  otherwise drawn again from the same look and ending: with no timeout in the last 15 seconds
+  about a third as often after a first down and a fifth as often short of one (phase 2 step
+  16). Punts, kickoffs (under the current kickoff rules) and penalties are drawn from their
+  own real pools.
 - **Team strength.** A team's edge is set from the spread and total. It draws a
   second play of the same look and ending and keeps the better one (or the worse one) in
   proportion to that edge. A second play that ends differently replaces the first only part
@@ -350,7 +368,8 @@ engine's time), and fitting 36–40 and 38–42.
   Late in each half the real plays drawn already carry the edge of the offences they came
   from (being ahead late goes with the line and with the day's form), so each late
   situation's part of it is first taken off the offence's edge (`models.LATE_QUALITY`;
-  phase 2 step 13).
+  phase 2 step 13). In the last minute of each half an offence that needs the clock stopped
+  keeps the better of two plays only when both leave the clock alike (phase 2 step 16).
   The edge a line calls for comes from simulated games (the QualityMap): 40,000 games
   with random edges and habits, so that the map knows how much of a line a team's habits
   already deliver (a fast team runs more plays, so it needs less edge to score its
@@ -477,7 +496,9 @@ gap 5.
    121.9 plays, 21.3 drives and 7.6 punts, and 61.4 plays a team in the box scores; over all
    2021–26 games 122.3 (step 13 122.6, real 122.3). After phase 2 step 15 (five seeds): 121.8
    plays, 21.4 drives and 7.7 punts, and 61.4 plays a team in the box scores; over all 2021–26
-   games 122.4 (step 14 122.3, real 122.3).
+   games 122.4 (step 14 122.3, real 122.3). After phase 2 step 16 (five seeds): 122.0 plays,
+   21.4 drives and 7.6 punts, and 61.4 plays a team in the box scores; over all 2021–26 games
+   122.5 (step 15 122.4, real 122.3).
 2. **The end of each half.** Steps 4 and 4b fixed how offences choose between
    huddling, hurrying, spiking and a timeout, how often they pass, what they do on
    fourth down, how late plays turn out, and when they let a half run out. What is
@@ -549,6 +570,20 @@ gap 5.
      defences' timeouts 1.20 between 5:00 and 2:00 and 0.79 in the last two minutes (1.21 and
      0.81), offences' 0.53 in the last two minutes (0.54), and the last snap of a game with
      17.9 seconds left (18.0) and of the first half with 7.5 (7.6).
+   - **After phase 2 step 16** (five seeds), with offences that need the clock stopped in a
+     half's last minute playing for it, games go to overtime about as often (the check's
+     2025–26 games 5.6%, step 15 5.8%, real 5.8%; over all 2021–26 games 5.3%, 5.1% and 6.2%)
+     and still don't tighten: within 8 points 51% of the time with 5:00 left and 50% with 2:00
+     left (step 15 50% and 49%; over all 2021–26 games 50% and 48%, real 48% and 51%).
+     First-half drives from the offence's own 40 or worse run out less: they score on 28.5%
+     and run out on 14.5% (28.5% and 17%), over all 2021–26 games on 30% and 15% (28% and 17%;
+     real 33% and 14%). The first half's last snap comes a little later, with 7.2 seconds left
+     (7.5, real 8.3; over all 2021–26 games 7.1, 7.7 and 9.5), and spikes are fewer, 0.27 a
+     game (0.29, real 0.32; over all 2021–26 games 0.255, 0.29 and 0.27), as fewer plays leave
+     the clock running. Offences call 0.57 timeouts in the last two minutes of the game (0.53,
+     real 0.57). The rest moved within noise: defences' timeouts 1.19 between 5:00 and 2:00
+     and 0.77 in the last two minutes (1.20 and 0.79), and the last snap of a game with 17.7
+     seconds left (17.9).
 3. **How the two teams in a game share the ball.** Step 7 closed what was gap 3, the
    spread of scores. Replaying every 2021–26 game with its line shows what is left, as
    correlations between the two teams in a game, real against the engine after phase 2
@@ -566,8 +601,10 @@ gap 5.
    with overtime less than in real games (step 13 below). After step 14 (four seeds) the plays
    read −0.53 to −0.55 and first downs −0.17 to −0.23: S spreads a little less (7.70), with a
    few fewer games going to overtime (step 14 below). After step 15 (four seeds) the plays read
-   −0.51 to −0.55 and first downs −0.18 to −0.23, with S as at step 14 (7.68). In the
-   engine a team ran fewer plays the higher its opponent's line, which real
+   −0.51 to −0.55 and first downs −0.18 to −0.23, with S as at step 14 (7.68). After step 16
+   (four seeds) the plays read −0.53 to −0.54 and first downs −0.18 to −0.22: S spreads a
+   little more (7.78), the late windows' part with it (step 16 below). In the engine a team
+   ran fewer plays the higher its opponent's line, which real
    teams barely do (−0.11 a point after phase 2 step 7, real −0.01). With each game's plan
    following its line (phase 2 step 8) it was −0.04, and a team with a high line ran more
    plays (+0.26 a point; real +0.35, step 7 +0.19), yet the two teams' plays still moved
@@ -592,15 +629,15 @@ gap 5.
    no-huddle use and paces, and it was −0.12 until step 11, whose no-huddle use follows
    each game's line and home field: −0.07 to −0.10 (four seeds); after step 12, whose no-huddle
    use also swings from game to game, −0.05 to −0.08, after step 13 −0.02 to −0.07, after step
-   14 −0.05 to −0.06 and after step 15 −0.04 to −0.07. The share of plays that are dropbacks
-   was −0.31 against −0.43.
+   14 −0.05 to −0.06, after step 15 −0.04 to −0.07 and after step 16 −0.03 to −0.08. The share
+   of plays that are dropbacks was −0.31 against −0.43.
    Step 2 gave each team its pass rates by situation and a game plan that moves from game to
    game, and it was −0.34 to −0.37 until step 8, whose plans follow each game's line: −0.32
    and −0.31 (two seeds), as in real games; after step 10 −0.34 and −0.33, after step 11
    −0.31 to −0.34, after steps 12 and 13 −0.30 to −0.33. After step 14, whose offences pass
    by the score through the fourth quarter as real ones do, −0.355 to −0.366: in each part of
    the game the two teams' shares correlate about as in real games, but over the whole game
-   more (step 14 below); after step 15 −0.34 to −0.37.
+   more (step 14 below); after step 15 −0.34 to −0.37, after step 16 −0.33 to −0.36.
 4. **Penalties:** 13.2 a game against 12.2 in 2025–26. Real flags have become more
    frequent: 11.5 a game in 2021–23, 12.9 in 2024, 12.7 in 2025 and 13.9 so far in
    2026. The engine draws them at the rate of 2021–26 as a whole (12.2 a game, as those
@@ -629,7 +666,11 @@ gap 5.
    teams are replayed with them, which took a bend out of its curve: on 2025–26 lines of 18 to
    22 points had scored 0.33 under and of 26 to 28 0.36 over (step 15 below). Without the bend
    the reach shows the more at the bottom: on 2025–26 the teams at 18 or fewer score 0.5 over
-   their lines (0.4 before), and underdogs by 7 or more 0.5 over (0.15). A strength that shows
+   their lines (0.4 before), and underdogs by 7 or more 0.5 over (0.15). After phase 2 step 16
+   (four seeds) those at 16 points or fewer scored 1.0 over (± 0.2; step 15 +1.2) and those
+   above 31 0.4 under (± 0.6; step 15 +0.6), and in between each band of two or three points
+   of line is within 0.37 of it but 28 to 31 (0.66 over, ± 0.26; step 15 +0.35), all of them
+   together 0.03 under (step 15 0.14 over): the map's level, as above. A strength that shows
    in more of how plays turn out would make a unit worth more; failing that, the engine could
    draw a third play for edges beyond the clip.
 
@@ -3307,18 +3348,204 @@ over which real teams differ by about as much (step 2 below). Before phase 2:
       opponent's 40 more often (40% against 33%). With the map's bend gone, the lowest lines
       show the engine's reach more (gap 5): over all 2021–26 games, teams at 16 points or
       fewer score 1.2 over their lines.
-16. **The last drive.** Next. Trailing offences' last drives run out more often than real
-    ones' (down 4–8, 34% against 20%; down 1–3, 28% against 20%), and games go to overtime
-    less often (5.1% against 6.2%), with fewer tying scores in the last 30 seconds (2.3 per
-    100 games against 3.4). Without a timeout left, the engine's plays in the last 30 seconds
-    stop the clock less often than real ones (54% against 66%): they end in bounds short of a
-    first down more often (completions 15% against 8%, runs 8.6% against 3.8%) and fall
-    incomplete less (32% against 39%), and with 10 to 20 seconds left they spike less (52%
-    against 84%). Measure what real offences without a timeout do there (where they throw, how
-    often they get out of bounds, when they spike) and play what lasts. And leaders up 4–8 at
-    5:00 now score more than real ones from then on (2.46 points against 2.24). Check the
-    margin's path, overtime, the bands of lines (gap 5) and the box scores.
+16. **The last drive.** Done. In the last minute of each half an offence with no timeout left
+    that needs the clock stopped (before the half at any score; in the fourth quarter and
+    overtime tied or down 1–8, without a field goal in hand) played as at any other time: in
+    the last 15 seconds it ran on 13% of its snaps (real 8%), threw deep on 10% of its
+    dropbacks (real 20%) and at or behind the line on 15% (5%), and 61% of its dropbacks
+    stopped the clock (real 87%). Real offences there throw deeper and get out of bounds, the
+    same in each pair of seasons. The engine now tilts such an offence's endings toward real
+    ones' in its state, keeps a dropback that would leave the clock running only as often as
+    real ones there leave it running (drawing another of the same look and ending otherwise),
+    keeps the better of two plays only between plays that leave the clock alike, and gives the
+    state a pass-or-run shift of its own. Its dropbacks in the last 15 seconds now stop the
+    clock 84.5% of the time and in the 15 before 66% (real 87% and 68%), and its trailers'
+    last drives run out less often (down 4–8, 28% of them; step 15 34%, real 20%; down 1–3,
+    25%; 28%, real 20%). Games go to overtime a little more often (5.3%; 5.1%, real 6.2%),
+    with a few more tying scores in the last 30 seconds (2.45 per 100 games; 2.3, real 3.4).
+    Down 1–3, what is left of the last drive is mostly the kick: the engine tries a field goal
+    on 29% of its last drives (real 40%).
+    - **Where it comes from** (real 2021–26 games against the engine's step 15 `teams`
+      replays, four seeds):
+      - **The clock.** In the last minute of a half, an offence with no timeout left that
+        wants another snap can stop the clock only with its play. Over 2021–26 such offences
+        (Hail Marys left out) stopped it with 87% of their dropbacks in the last 15 seconds,
+        68% with 16 to 30 left and 60% with 31 to 60 (the engine's 61%, 56% and 54%), and ran
+        on 8%, 5% and 4% of their snaps (13.5%, 9.4% and 8.0%). Before the half and at the end
+        of the game alike: in the last 15 seconds 90%, 87% and 92% of the dropbacks of
+        offences ahead, behind and tied before the half stopped the clock, and 85% of those
+        down 1–8 in the fourth quarter (the engine's 60%, 61%, 60% and 62%). It holds in each
+        pair of seasons: 90%, 86% and 87% of dropbacks in the last 15 seconds in 2021–22,
+        2023–24 and 2025–26, and 74%, 68% and 62% with 16 to 30 left; with 31 to 60 left 61%,
+        64% and 53%, where the engine is close. With a timeout left the last 15 seconds part
+        less (66% against 56%), and earlier hardly at all.
+      - **Where they throw.** In the last 15 seconds without a timeout real dropbacks went 20
+        yards or more downfield on 20% (the engine's 10%) and at or behind the line on 5%
+        (15%); they were sacked on 3% (6%) and scrambled on 2% (5%), and their throws went
+        12.0 yards in the air (8.1). Deep throws grew from season to season (16%, 22% and 24%)
+        and those behind the line fell (8%, 5% and 2.5%). With 16 to 30 seconds left they
+        threw deep on 17% (13%) and behind the line on 8% (14%); with 31 to 60 as the engine
+        did.
+      - **Out of bounds.** Within each ending real plays stopped the clock more: in the last
+        15 seconds without a timeout 89% of throws 1–19 yards downfield (the engine's 63%),
+        89% of those at or behind the line (56%) and 73% of scrambles (47%); of the short
+        throws 90%, 88% and 88% in each pair of seasons. The engine drew each from all of its
+        situation's real plays of that look and ending, most of them from times when the clock
+        didn't matter. Fourth-quarter offences tied or down 1–16 without a timeout in the last
+        30 seconds completed 8% of their plays in bounds short of a first down (the engine's
+        15%), ran in bounds on 4% (8.6%) and threw incomplete on 39% (32%).
+      - **Spikes.** After a play that left the clock running with 10 to 20 seconds left, such
+        an offence spiked as often as real ones after a first down (the engine 81%, real 83%),
+        but after a play short of one it snapped again on a third (32% and 39% on second and
+        third down; real 11% and 16%) and spiked on 39% and 32% (55% and 49%). Fewer plays
+        short of a first down leave fewer of these, so the spikes are left as they are.
+    - **The change.**
+      - `models.urgent_state` marks an offence that needs the clock stopped: before the half
+        at any score, and in the fourth quarter and overtime tied or down 1–8 without a field
+        goal in hand; with no timeout left in the last 15 seconds, with 16 to 30 or with 31 to
+        60, or with one or more in the last 15 (`URGENT`). Its seconds count whole, as the
+        play-by-play's clock shows them.
+      - Its dropbacks' endings take a shift of their own in each state
+        (`GameModel.urgent_ending`), fitted over the late situation's own shifts on the 2,577
+        real dropbacks in those states over 2021–26: with no timeout in the last 15 seconds
+        +0.65 in log-odds for throws of 20 yards or more, −1.20 for those at or behind the
+        line, −0.89 for sacks and −0.95 for scrambles, against throws of 1–19 yards.
+      - Within the look and ending drawn, a dropback that would leave the clock running after
+        a first down, or short of one (`models.CLOCK_CLASSES`), is kept with a weight of its
+        own against one that stops it, and otherwise drawn again from the same look and
+        ending, up to eight times (`GameModel.urgent_clock`, `models.CLOCK_TRIES`). The
+        weights are fitted as the looks' shifts are, on the real dropbacks in each state
+        against the plays they could have been drawn from: with no timeout in the last 15
+        seconds −1.17 and −1.69 in log-odds (kept about a third and a fifth as often), with 16
+        to 30 left −0.22 and −0.60, with 31 to 60 −0.01 and −0.39, and with a timeout or more
+        in the last 15 seconds −0.12 and −0.41.
+      - In those states the offence keeps the better of two plays only when both leave the
+        clock alike; otherwise it keeps the first, as drawn.
+      - Without a timeout, the pass-or-run model has a shift of its own for those states
+        (`models.URGENT_PASS_STATE`, +0.72 in log-odds): such offences ran on 6% of their
+        snaps, where the engine ran on 10%.
+      - Models pickled before this step play as before.
+    - **Results** (`teams`, four seeds each):
 
+      | Over all 2021–26 games | Real | Step 15 | Step 16 |
+      |------------------------|-----:|--------:|--------:|
+      | Needing the clock stopped, no timeout, last 15 seconds: dropbacks that stopped it | 87.4% | 60.7% | 84.5% |
+      | – with 16–30 seconds left | 68.2% | 56.4% | 66.0% |
+      | – with 31–60 seconds left | 59.6% | 54.2% | 58.7% |
+      | – runs, last 15 seconds | 8.2% | 13.5% | 7.6% |
+      | – runs, 16–30 seconds left | 5.0% | 9.4% | 5.6% |
+      | – dropbacks thrown 20 yards or more, last 15 seconds | 20.4% | 10.4% | 20.8% |
+      | – thrown at or behind the line | 5.1% | 15.0% | 5.2% |
+      | – air yards a throw | 12.0 | 8.1 | 12.0 |
+      | – throws of 1–19 yards that stopped the clock | 88.9% | 63.0% | 85.4% |
+      | With a timeout or more, last 15 seconds: dropbacks that stopped it | 66.0% | 56.0% | 63.0% |
+      | Fourth quarter, tied or down 1–16, no timeout, last 30 seconds: plays that stopped the clock | 65.9% | 53.6% | 62.7% |
+      | – completions in bounds short of a first down | 8.0% | 15.0% | 10.8% |
+      | – runs in bounds | 3.8% | 8.6% | 6.7% |
+      | – incomplete | 39.2% | 32.1% | 38.9% |
+      | – intercepted | 6.3% | 3.6% | 5.2% |
+      | Down 1–8, no timeout, the clock running with 10–20 seconds left: spiked | 84% | 52% | 64% |
+      | Last drives that ran out: down 1–3 | 20.4% | 27.8% | 24.6% |
+      | – down 4–8 | 20.4% | 34.0% | 28.4% |
+      | – tied | 36.4% | 36.8% | 34.9% |
+      | Down 1–3, last drives: a field goal tried | 40.3% | 26.2% | 28.7% |
+      | Games that go to overtime | 6.2% | 5.1% | 5.3% |
+      | Tying scores in the last 30 seconds, per 100 games | 3.4 | 2.3 | 2.45 |
+      | Final margin of 1–3 points | 24.7% | 21.5% | 21.6% |
+      | Led by 1–3 at 5:00: the trailer's points from then on | 3.57 | 3.41 | 3.31 |
+      | Led by 4–8 at 5:00: the trailer's points from then on | 3.62 | 3.39 | 3.33 |
+      | – the leader's | 2.24 | 2.46 | 2.45 |
+      | – tied before the last play of regulation | 9.7% | 6.5% | 7.3% |
+      | Within 8 points at 5:00 | 48.1% | 48.7% | 49.5% |
+      | – at 2:00 | 50.7% | 48.5% | 48.4% |
+      | – before the last play of regulation | 53.6% | 51.9% | 51.7% |
+      | Margin given back from 5:00 to 2:00, a point of the margin at 5:00 | 0.041 ± 0.009 | 0.030 | 0.023 |
+
+      Offences that need the clock stopped now play their last minute as real ones do, and
+      their last drives run out less often, but still more often than real ones', and the
+      trailers score no more from 5:00 on (each within noise of step 15). Down 1–3 the rest of
+      the gap is mostly the kick: of the engine's last drives that run out, 15% end in
+      field-goal range (real 2%), 7% with 3 seconds or more left at their last snap (real
+      none), and it tries a field goal on 29% of its last drives (real 40%). Down 4–8, more of
+      those that run out still end on a completion in bounds (38%; real 28%). With 10 to 20
+      seconds left and the clock running, offences without a timeout spike more often, 64%
+      (real 84%), as fewer of their plays end short of a first down in bounds; after one that
+      does they still snap again on a third. What is left of the last 15 seconds is before the
+      half: offences ahead or tied there stop the clock with 84% and 81% of their dropbacks
+      (real 90% and 92%), where those behind and those down 1–8 in the fourth quarter match
+      (86% and 84%; real 87% and 85%).
+    - Elsewhere (`check` and the box scores in the tables at the top; the known gaps):
+      - `check` AUCs (five seeds): games 0.58 to 0.645 (step 15 0.58 to 0.63; with the same
+        seeds −0.003 on average, ± 0.016), drives 0.568 to 0.579 (0.567 to 0.577), plays 0.594
+        to 0.606 (0.594 to 0.605). Its 2025–26 games score 45.0 points (step 15 45.0; the
+        lines 44.8, real 46.0) and go to overtime 5.6% of the time (5.8%, real 5.8%), and the
+        spreads of game totals and winning margins read 13.9 and 13.7 (13.8 and 13.65, real
+        14.0 and 13.9).
+      - Box scores (four map seeds): AUC 0.50 to 0.52 (over eight subsamples of each run
+        0.520; step 15's 0.518). Points read 22.29 to 22.55 a team (step 15 22.07 to 22.48;
+        the lines implied 22.4), with the offences' mean quality −0.12 to −0.14 (−0.11 to
+        −0.13), and over all 2021–26 games 22.27 (`teams`, four seeds; step 15 22.44, the
+        lines 22.30, real 22.57), within the map's own noise. Interceptions read 0.77 (0.75 to
+        0.79; step 15 0.74, real 0.72): about 0.01 of that is the late deep throws, which are
+        picked off as often as real ones (above). The rest moved within noise.
+      - Habits (four seeds): the pass rates over expected in the last five minutes of the game
+        are reproduced 0.40 (step 15 0.47; its seeds read 0.29 to 0.53, step 15's 0.39 to
+        0.52) and in the last two minutes of the first half 0.58 (0.63), and third downs
+        converted over expected 0.99 (0.92). The rest moved within noise.
+      - Team by team, on 2025–26 replayed as `check` does (one seed): the teams stray 38 on
+        average against a chance level of 30 (step 15 39 against 34).
+      - Gaps 1 and 2 (five seeds): 122.0 rush and pass plays in regulation (step 15 121.8,
+        real 120.4), 21.4 drives (21.4) and 7.6 punts (7.7); over all 2021–26 games 122.5
+        (122.4, real 122.3). First-half drives from the offence's own 40 or worse with 0:45 to
+        2:00 left run out less often: over all 2021–26 games 15% (17%, real 14%), scoring on
+        30% (28%, real 33%). The first half's last snap comes a little later (over all 2021–26
+        games with 7.1 seconds left; 7.7, real 9.5), and spikes are fewer (0.255 a game; 0.29,
+        real 0.27). The rest of the end of each half moved within noise (the known gaps
+        above).
+      - Gap 3 (four seeds): the two teams' plays correlate −0.525 to −0.54
+        (`tendencies.pair_stats`; step 15 −0.51 to −0.55, real −0.47 ± 0.02), their dropback
+        shares −0.33 to −0.36 (−0.34 to −0.37, real −0.31 ± 0.02), first downs −0.18 to −0.22
+        (−0.18 to −0.23; real −0.15 ± 0.03), yards per play +0.07 to +0.08 (+0.05 to +0.09;
+        real +0.06 ± 0.03) and no-huddle use −0.03 to −0.08 (−0.04 to −0.07; real −0.03 ±
+        0.03). The game's plays spread a little more (variance 59.8 to 63.5, 61.8 on average;
+        step 15 61.1, real 69.6 ± 3.3), the late windows' part 20.1 to 21.7 (20.75 on average;
+        step 15 20.05, real 22.7): their offences that need the clock stopped get more plays
+        off.
+      - The engine is about as fast: timed in turn four times each, step 15's code took 5.7 to
+        8.4 seconds for 2,000 games and step 16's 5.8 to 8.1 (on average 6.8 and 6.9), and
+        fitting 35 to 41 seconds and 38 to 43: the new shifts add about 3 seconds to the fit.
+      - Tests: `models.urgent_state` marks the four states, and leaves out leaders in the
+        fourth quarter, offences down 9 or more and those with a field goal in hand, and its
+        seconds count whole; how each play leaves the clock; a dropback drawn again stays in
+        its look, ending and window, and is drawn evenly among them; on a model fitted on the
+        2025 season the new shifts give back each state's real mix of endings and of how
+        dropbacks leave the clock to within 0.01, and in 3,000 simulated games 83% of the
+        dropbacks by offences with no timeout in the last 15 seconds stop the clock, where the
+        same model without them gives 55%. In `test_half_ends`, games where a tied offence's
+        last play runs out the clock come about once in 400, so it plays 4,000.
+    - **What's left.** Trailing offences' last drives still run out more often than real ones'
+      (down 4–8, 28% against 20%; down 1–3, 25% against 20%), and games go to overtime less
+      often (5.3% against 6.2%), with fewer tying scores in the last 30 seconds (2.45 per 100
+      games against 3.4). Down 1–3, the engine tries a field goal on 29% of its last drives
+      (real 40%), and 15% of those that run out end in field-goal range (real 2%). With 10 to
+      20 seconds left and the clock running, offences without a timeout spike 64% of the time
+      (real 84%), snapping a play instead after one short of a first down. The trailers from
+      5:00 on still score less than real ones (down 4–8, 3.33 points against 3.62), the
+      leaders up 4–8 more (2.45 against 2.24), and the games don't tighten (within 8 points
+      49.5% and 48.4% of the time at 5:00 and 2:00; real 48% and 51%). The first half's last
+      snap comes with 7.1 seconds left (real 9.5).
+17. **The tying kick.** Next. Trailing offences' last drives still run out more often than
+    real ones' (down 4–8, 28% against 20%; down 1–3, 25% against 20%), and games go to
+    overtime less often (5.3% against 6.2%), with fewer tying scores in the last 30 seconds
+    (2.45 per 100 games against 3.4). Down 1–3, the engine tries a field goal on 29% of its
+    last drives (real 40%), and 15% of those that run out end in field-goal range (real 2%),
+    7% with 3 seconds or more left at their last snap (real none). With 10 to 20 seconds left
+    and the clock running, offences without a timeout spike 64% of the time (real 84%),
+    snapping a play instead after one short of a first down. Measure how real offences one
+    score down end their last drives (when they spike, when they settle for the kick and with
+    how many seconds left) and play what lasts. And leaders up 4–8 at 5:00 still score more
+    than real ones from then on (2.45 points against 2.24). Check the margin's path, overtime,
+    the bands of lines (gap 5) and the box scores.
 ### Phase 3: players
 
 - Who is on the field in each situation (participation data). Target and carry
