@@ -19,7 +19,7 @@ COLUMNS = [
     "field_goal_result", "kick_distance", "extra_point_result", "two_point_conv_result", "two_point_attempt",
     "qb_spike", "qb_kneel", "qb_scramble", "sack", "no_huddle", "shotgun", "timeout_team", "posteam_score",
     "defteam_score", "spread_line", "total_line", "air_yards", "pass_attempt", "rush_attempt", "return_touchdown",
-    "touchback", "desc", "aborted_play", "timeout", "home_coach", "away_coach",
+    "touchback", "desc", "aborted_play", "timeout", "home_coach", "away_coach", "receiver_player_id",
 ]
 NOT_EVENTS = ["GAME_START", "END_QUARTER", "END_GAME", "COMMENT"]
 
@@ -125,6 +125,7 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
         "two_pt_good": (p["two_point_conv_result"] == "success").astype(int),
         "no_huddle": p["no_huddle"].fillna(0), "shotgun": p["shotgun"].fillna(0), "air_yards": p["air_yards"],
         "touchback": p["touchback"].fillna(0),
+        "target": ((event == "pass") & p["receiver_player_id"].notna().to_numpy()).astype(int),
         "pre_snap": ((event == "penalty") & p["desc"].str.match(PRE_SNAP).fillna(False).to_numpy()).astype(int),
     })
     log["seq"] = log.groupby("game").cumcount()

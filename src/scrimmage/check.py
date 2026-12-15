@@ -3,6 +3,7 @@ the simulated games look.
 
     python -m scrimmage check --test-seasons 2025 2026
     python -m scrimmage teams                    # team habits and how the two teams in a game move together
+    python -m scrimmage players                  # players by role: DraftKings points and how they move together
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import pandas as pd
 from . import benchmark as B
 from . import gaps as G
 from . import models as M
+from . import roles as Ro
 from . import teams as T
 from . import tendencies as H
 from .realdata import load_events
@@ -76,6 +78,27 @@ def run_teams(pbp_dir: str = "data/raw/pbp", seasons=None, reps: int = 2, seed: 
             "pairs": H.pair_table(H.pair_stats(real), H.pair_stats(sim), seed=seed)}
 
 
+def run_players(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse", seasons=None, reps: int = 2,
+                seed: int = 0, log=print) -> dict:
+    """Replay every game of `seasons` with its players (roles.py), each half-season with the
+    teams' habits measured on the other half, and compare players by role."""
+    seasons = list(seasons or range(2021, 2027))
+    t = time.time()
+    events, games = load_events(pbp_dir, seasons)
+    events = events[events["season_type"] == "REG"].reset_index(drop=True)
+    games = games[(games["season_type"] == "REG")].dropna(subset=["spread_line", "total_line"])
+    model = M.fit(T.with_line_offsets(events, games), recent_seasons=seasons[-2:])
+    log(f"fitted on {len(seasons)} seasons in {time.time() - t:.0f}s")
+    pp = Ro.read_player_plays(pbp_dir, seasons)
+    exp = Ro.assign_roles(Ro.expected_usage(Ro.who_played(nflverse_dir, seasons), Ro.usage_counts(pp)))
+    exp = exp[exp["game"].isin(games["game"])]
+    real = Ro.real_roles(exp, Ro.real_lines(pp), Ro.real_defences(events[events["game"].isin(games["game"])]))
+    sim = Ro.replay_players(model, H.name_teams(events, games), games, exp, seasons, reps=reps, seed=seed,
+                            log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
+    return {"model": model, "real": real, "sim": sim, "roles": Ro.role_table(real, sim),
+            "lines": Ro.line_table(real, sim), "pairs": Ro.pair_table(real, sim, seed=seed)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m scrimmage")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -90,9 +113,24 @@ def main(argv=None):
     teams.add_argument("--seasons", type=int, nargs="*", default=list(range(2021, 2027)))
     teams.add_argument("--reps", type=int, default=2)
     teams.add_argument("--seed", type=int, default=0)
+    players = sub.add_parser("players", help="players by role, real against simulated")
+    players.add_argument("--pbp-dir", default="data/raw/pbp")
+    players.add_argument("--nflverse-dir", default="data/raw/nflverse")
+    players.add_argument("--seasons", type=int, nargs="*", default=list(range(2021, 2027)))
+    players.add_argument("--reps", type=int, default=2)
+    players.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
     pd.set_option("display.width", 200)
     pd.set_option("display.max_rows", 200)
+    if args.command == "players":
+        out = run_players(args.pbp_dir, args.nflverse_dir, args.seasons, reps=args.reps, seed=args.seed)
+        print("\n== DraftKings points by role")
+        print(out["roles"].round(2).to_string())
+        print("\n== the lines behind them, a game")
+        print(out["lines"].round(3).to_string())
+        print("\n== how roles' points move together (correlation; sd: the real figure's, games resampled)")
+        print(out["pairs"].round(3).to_string())
+        return
     if args.command == "teams":
         out = run_teams(args.pbp_dir, args.seasons, reps=args.reps, seed=args.seed)
         print("\n== team habits: each half-season replayed with the habits of the other half")

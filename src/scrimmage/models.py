@@ -1608,6 +1608,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "next_first": ((live["next_down"] == 1) & continues).to_numpy(np.int8),
         "yl0": live["yl"].to_numpy(np.int16),
     }
+    if "target" in live:            # a pass thrown to a receiver (not thrown away), for players.Box
+        columns["target"] = live["target"].fillna(0).to_numpy(np.int8)
     # Each play's look, with the tags its season lacks drawn from plays alike that have them.
     pa_real, pers_real = look_tags(live)
     looks_known = (bool(np.isfinite(pa_real[kind == 0]).any()), bool(np.isfinite(pers_real).any()))
@@ -1704,6 +1706,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "no_huddle": hail_rows["no_huddle"].to_numpy(np.int8), "shotgun": hail_rows["shotgun"].to_numpy(np.int8),
         "next_first": np.zeros(len(hail_rows), np.int8), "yl0": hail_rows["yl"].to_numpy(np.int16),
         "play_action": look_tags(hail_rows)[0], "personnel": look_tags(hail_rows)[1],
+        **({"target": hail_rows["target"].fillna(0).to_numpy(np.int8)} if "target" in hail_rows else {}),
     }, min_size=10)
 
     # Flags that wipe out the snap: yards (+ helps the offence), automatic first down, and

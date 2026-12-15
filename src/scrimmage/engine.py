@@ -103,7 +103,7 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
              pass_lean=0.0, lean_red_zone=0.0, lean_third=0.0, lean_half_end=0.0, lean_game_end=0.0, pace=0.0,
              hurry=0.0, hurry_behind=0.0, hurry_pace=0.0, go=0.0, go_late=0.0, two_point=0.0, run_edge=0.0,
              run_stop=0.0, looks: dict | None = None, endings: dict | None = None, season_type: str = "REG",
-             log_games: int = 0, on_play=None, max_steps: int = 700, threads: int | None = 1):
+             log_games: int = 0, on_play=None, on_try=None, max_steps: int = 700, threads: int | None = 1):
     """Simulate one matchup n times.
 
     quality: each offence's edge, -1 to 1 (a second real play of the same look and ending is
@@ -145,8 +145,14 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       what it adds to them on third and fourth down with 7 or more to go. A habit left out
       is the league's.
     log_games: keep the event log of this many games (see log.py).
-    on_play: optional callback(games, offence, rows, gain, scored, is_run, yl, half) for the
-      dropbacks and runs of each step, to attach players (rows index model.plays).
+    on_play: optional callback(games, offence, play) for the dropbacks and runs of each step,
+      to attach players (players.Box). play holds arrays: event (codes of CODE), complete,
+      interception, fumble_lost, target (a pass thrown to a receiver; NaN where the pool
+      does not say), scored, air_yards, yards (what a player is credited with: the real
+      play's own yards, penalties after it left out; to the goal line on a touchdown; where
+      it stopped when a touchdown from farther out falls short), gain (where the next snap
+      is), and the snap's yl, down, togo, qtr, half_sec and diff (the offence's lead).
+    on_try: optional callback(games, offence) for the two-point tries that succeed.
 
     threads: threads each decision model may use (None: as many as it likes). The models
       are asked about small batches at every step, where extra threads barely help on an
@@ -163,11 +169,12 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
         from threadpoolctl import threadpool_limits
 
         with threadpool_limits(limits=threads, user_api="openmp"):
-            return _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, max_steps)
-    return _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, max_steps)
+            return _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, on_try,
+                             max_steps)
+    return _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, on_try, max_steps)
 
 
-def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, max_steps):
+def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, on_try, max_steps):
     quality = _per_game(quality, n)
     if model.team_sd > 0 or model.game_sd > 0:
         # What the line doesn't know: each offence's form on the day, and conditions both share.
@@ -417,6 +424,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             p = 1.0 / (1.0 + (1 - p) / p * np.exp(-two_habit[team, g]))
         two = rng.random(len(g)) < p
         good = rng.random(len(g)) < np.where(two, model.two_point_rate, model.xp_rate)
+        if on_try is not None and (two & good).any():
+            on_try(g[two & good], team[two & good])
         for flag, name in ((two, "two_point"), (~two, "extra_point")):
             k = g[flag]
             record(k, name, xp_good=(good[flag] & ~two[flag]).astype(int), two_pt_good=(good[flag] & two[flag]).astype(int),
@@ -856,6 +865,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         # where such plays stopped (models.gain_survival).
         start = column("yl0")
         far = np.flatnonzero((td == 1) & ~lost & (yl[k] > start))
+        stopped = np.zeros(len(k), dtype=bool)
         if len(far) and len(model.tail):
             kind = is_run[far]
             reach = model.tail[kind, start[far]] * rng.random(len(far))
@@ -866,6 +876,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             short = stop < yl[k][far]
             gain[far[short]] = stop[short]
             td[far[short]] = 0
+            stopped[far[short]] = True
         spot = yl[k] - gain
         scored = ((td == 1) | (spot <= 0)) & ~lost
         gain = np.where(scored, yl[k], gain)
@@ -883,7 +894,12 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
                personnel=column("personnel").astype(float), clock_before=state)
         add_box(k, t, event, gain, complete, intercepted, fumbled, scored)
         if on_play is not None:
-            on_play(k, t, row, gain, scored, is_run, yl[k].copy(), np.where(qtr[k] <= 2, 1, np.where(qtr[k] <= 4, 2, 3)))
+            own = np.where(stopped, gain, np.clip(column("yards"), yl[k] - 100, yl[k] - 1))
+            on_play(k, t, {"event": event, "complete": complete, "interception": intercepted, "fumble_lost": fumbled,
+                           "target": column("target"), "scored": scored, "air_yards": column("air_yards"),
+                           "yards": np.where(scored, yl[k], own), "gain": gain, "yl": yl[k].copy(),
+                           "down": down[k].copy(), "togo": togo[k].copy(), "qtr": qtr[k].copy(), "half_sec": hs,
+                           "diff": diff})
 
         dur = base_duration[event] + np.where((event == PASS) & (complete == 0), M.DURATION_BASE["incomplete"] - M.DURATION_BASE["pass"], 0.0)
         dur = dur + M.DURATION_PER_YARD * np.clip(np.abs(gain) - 10, 0, None) + M.DURATION_RETURN * lost

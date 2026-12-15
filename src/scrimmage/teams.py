@@ -705,12 +705,14 @@ def own_implied(log: pd.DataFrame, games: pd.DataFrame) -> np.ndarray:
 
 def replay(model: M.GameModel, games: pd.DataFrame, style: pd.DataFrame | None = None, reps: int = 2, seed: int = 0,
            qmap: QualityMap | None = None, run_quality: float = M.RUN_QUALITY, log_games: bool = True,
-           plan_line: float = PLAN_LINE, ending_line: float = 1.0, tempo_line: float = 1.0):
+           plan_line: float = PLAN_LINE, ending_line: float = 1.0, tempo_line: float = 1.0, on_play=None,
+           on_try=None):
     """Simulate real games again, each `reps` times, with their betting lines and the
     teams' styles (one row per team, columns from STYLE; a team or habit left out is the
     league's), each offence's plan and endings following its line at `plan_line` and
     `ending_line`, and its tempo its line and home field at `tempo_line` (`game_plans`).
-    Returns (stats, log); log games are named '<game id>#<rep>'."""
+    Games with a line are played in order, each `reps` times in a row; on_play and on_try go
+    to the engine (players.Box). Returns (stats, log); log games are named '<game id>#<rep>'."""
     games = games.dropna(subset=["spread_line", "total_line"]).reset_index(drop=True)
     qmap = qmap or QualityMap(model, seed=seed, run_quality=run_quality)
     ih, ia = (np.repeat(v, reps) for v in implied_points(games))
@@ -720,7 +722,7 @@ def replay(model: M.GameModel, games: pd.DataFrame, style: pd.DataFrame | None =
     quality = qmap(ih, ia, habits)
     n = len(home)
     stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, run_quality=run_quality,
-                          log_games=n if log_games else 0, **engine_style(habits))
+                          log_games=n if log_games else 0, on_play=on_play, on_try=on_try, **engine_style(habits))
     names = np.char.add(np.char.add(games["game"].repeat(reps).to_numpy().astype(str), "#"),
                         np.tile(np.arange(reps), len(games)).astype(str))
     if len(log):
