@@ -252,6 +252,12 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     free_kick = np.zeros(n, dtype=bool)         # the next kickoff follows a safety
     after_flag = np.zeros(n, dtype=bool)        # the clock restarts after a flag (not a play out of bounds)
     kneeling = np.zeros(n, dtype=bool)          # the offence has started kneeling this possession
+    # As of each game's last snap: the offence (-1 after a kickoff), the quarter, and whether the
+    # two-minute warning had come. A snap after a change in any of them is a fresh one, before
+    # which the offence huddles (models.fit, phase 2 step 14).
+    last_off = np.full(n, -1)
+    last_qtr = np.zeros(n, dtype=np.int64)
+    last_warned = np.zeros(n, dtype=bool)
     active = np.ones(n, dtype=bool)
 
     def half_sec(g):
@@ -360,6 +366,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         record(g, "kickoff", touchdown=ret.astype(int), touchback=(secs == 0).astype(int), clock_before=STOPPED,
                penalty=ko["penalty"][row])
         free_kick[g] = False
+        last_off[g] = -1
         crossed = run_clock(g, secs)
         cstate[g] = STOPPED
         if ret.any():
@@ -422,6 +429,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         state = cstate[g].copy()
         moving = state != STOPPED
         hs, gs = half_sec(g), game_sec(g)
+        start = (last_off[g] != off) | (last_qtr[g] != qtr[g])      # a possession's or a quarter's first snap
+        fresh = start | (warned[g] & ~last_warned[g])
 
         # When the play ends, the defence may call a timeout. Otherwise the offence huddles,
         # hurries to the line, spikes the ball or calls a timeout itself. Both decide on the
@@ -441,6 +450,10 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         xc = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g],
                               can_kneel_out, knelt_last)
         prob = M.choice_prob(model.choice, xc)
+        # The league's shift by state to going to the line without a huddle (models.HURRY_STATES),
+        # and to a timeout before a possession's or a quarter's first snap (models.fit).
+        prob[:, M.HURRY] *= np.exp(M.hurry_shift_of(model, xc))
+        prob[:, M.TIMEOUT] *= np.where(start, np.exp(model.start_timeout), 1.0)
         if hurry_habit:
             # Each offence's habit of going to the line without a huddle, outside the late
             # windows, before first to third down (no one hurries out to punt).
@@ -583,6 +596,9 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             stats["timeouts"][caller, k] += 1
         stopped_now = called | warn
         state = np.where(stopped_now, STOPPED, state)
+        # After a break, the offence huddles: a timeout, the warning, a quarter's end or a new
+        # possession (models.fit).
+        hurry &= ~(stopped_now | fresh)
         keep = ~expire
         g, off, de, diff, state = g[keep], off[keep], de[keep], diff[keep], state[keep]
         hurry, spiking = hurry[keep], spiking[keep]
@@ -641,6 +657,9 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         todo &= ~fg & ~punt
         flag = todo & (rng.random(len(g)) < model.penalty_rate)
         todo &= ~flag
+        # A flag before the snap leaves the next snap as fresh as this one was.
+        snapped = g[~flag]
+        last_off[snapped], last_qtr[snapped], last_warned[snapped] = off[~flag], qtr[snapped], warned[snapped]
 
         if kneel.any():
             k = g[kneel]

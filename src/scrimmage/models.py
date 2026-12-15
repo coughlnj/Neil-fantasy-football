@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from .log import RESTART, RUNNING, SCRIMMAGE, STOPPED
+from .log import RESTART, RUNNING, SCRIMMAGE, STOPPED, late_window
 
 
 # ---------------------------------------------------------------- small model helpers
@@ -75,7 +75,20 @@ def pass_frame_of(log: pd.DataFrame) -> np.ndarray:
 # model 53%; it kneels too, and lets the clock run before its last timeout). Flags for the
 # two states move the trees only partway (to 20% and 50%), so each state has a shift in
 # log-odds of its own, fitted over all seasons (fit_pass_shift).
-PASS_STATES = ("ahead, last 2:00", "field goal in hand")
+#
+# They miss the score through the rest of the fourth quarter too (phase 2 step 14; 2021-26,
+# all downs, in log-odds beyond the trees and what each game's line adds in the engine, with
+# 2021-23 and 2024-26 apart). Before 5:00 an offence down 9 or more passes more (+0.13; +0.11
+# and +0.16) and one ahead less (-0.11; -0.11 and -0.11); from 5:00 to 2:01 one down 9+
+# passes more still (+0.34; +0.56 and +0.13) and one ahead less (-0.17; -0.22 and -0.12); in
+# the last 2:00 one behind without a field goal in hand passes more (+0.33; +0.43 and +0.23).
+# Each of these is a state too. The shifts are fitted over the line's part as the engine
+# plays it (fit's pass_offset), which the trees leave out: favourites lead more often than
+# underdogs, so shifts fitted without it count the line twice (before 5:00 they come to
+# +0.06 and -0.06).
+PASS_STATES = ("ahead, last 2:00", "field goal in hand", "down 9+, fourth quarter before 5:00",
+               "ahead, fourth quarter before 5:00", "down 9+, 5:00 to 2:01", "ahead, 5:00 to 2:01",
+               "behind, last 2:00")
 KICK_RANGE = 35                  # yards from the goal line: a field goal try of 52 yards or less
 KICK_SPIKE = 20                  # seconds: with a field goal in hand and no timeout, spike in the last 20
 
@@ -91,19 +104,29 @@ def field_goal_in_hand(qtr, game_sec, diff, yl) -> np.ndarray:
 def pass_state(x: np.ndarray) -> np.ndarray:
     """0: other snaps; else 1 + the index in PASS_STATES, from pass_frame columns."""
     qtr, game_sec, diff, yl = x[:, 0], x[:, 2], x[:, 3], x[:, 8]
-    ahead = (qtr == 4) & (game_sec <= 120) & (diff > 0)
-    return np.select([ahead, field_goal_in_hand(qtr, game_sec, diff, yl)], [1, 2], 0)
+    last = (qtr == 4) & (game_sec <= 120)
+    early, middle = (qtr == 4) & (game_sec > 300), (qtr == 4) & (game_sec > 120) & (game_sec <= 300)
+    return np.select([last & (diff > 0), field_goal_in_hand(qtr, game_sec, diff, yl), early & (diff <= -9),
+                      early & (diff > 0), middle & (diff <= -9), middle & (diff > 0), last & (diff < 0)],
+                     [1, 2, 3, 4, 5, 6, 7], 0)
 
 
-def fit_pass_shift(pass_model, x: np.ndarray, y: np.ndarray, min_rows: int = 100) -> np.ndarray:
-    """For each state of pass_state, the shift in log-odds that gives the trees' chances the
-    real dropback share of the state's rows (0 for other snaps, and for a state with fewer
-    than `min_rows`)."""
-    state = pass_state(x)
+def fit_pass_shift(pass_model, x: np.ndarray, y: np.ndarray, min_rows: int = 100,
+                   offset: np.ndarray | None = None) -> np.ndarray:
+    """For each state of pass_state, the shift in log-odds that gives the trees' chances
+    (plus `offset`, each row's own, if given) the real dropback share of the state's rows (0
+    for other snaps, and for a state with fewer than `min_rows`)."""
     p = np.clip(boosted_prob(pass_model, x), 1e-6, 1 - 1e-6)
-    base = np.log(p / (1 - p))
-    shift = np.zeros(len(PASS_STATES) + 1)
-    for s in range(1, len(shift)):
+    base = np.log(p / (1 - p)) + (0.0 if offset is None else np.asarray(offset, float))
+    return state_shifts(base, pass_state(x), y, len(PASS_STATES), min_rows)
+
+
+def state_shifts(base: np.ndarray, state: np.ndarray, y: np.ndarray, n_states: int, min_rows: int) -> np.ndarray:
+    """For each state 1 to `n_states`, the shift (from -4 to 4) to the log-odds `base` that
+    gives the state's rows their share of `y`; 0 for state 0 and for a state with fewer than
+    `min_rows`."""
+    shift = np.zeros(n_states + 1)
+    for s in range(1, n_states + 1):
         m = state == s
         if m.sum() < min_rows:
             continue
@@ -120,7 +143,10 @@ def pass_logit(model, x: np.ndarray) -> np.ndarray:
     p = np.clip(boosted_prob(model.pass_model, x), 1e-6, 1 - 1e-6)
     logit = np.log(p / (1 - p))
     if model.pass_shift is not None:
-        logit = logit + model.pass_shift[pass_state(x)]
+        # Models fitted before phase 2 step 14 have shifts for the first two states only.
+        shift = model.pass_shift
+        state = pass_state(x)
+        logit = logit + np.where(state < len(shift), shift[np.minimum(state, len(shift) - 1)], 0.0)
     return logit
 
 
@@ -663,6 +689,16 @@ def tempo_bucket(qtr, half_sec, game_sec, diff) -> np.ndarray:
     return tempo_window(qtr, half_sec, game_sec) * N_SCORE + score_group(diff)
 
 
+def wait_cut_short(qtr, half_sec, clock, longest: float = 45.0) -> np.ndarray:
+    """Plays after which the wait before the next snap may run into a stop of the clock, by
+    the seconds left in the half (`half_sec`) and in the quarter (`clock`) when the play
+    ended: those that end within `longest` seconds before the two-minute warning (second and
+    fourth quarters) or the end of the first or third quarter."""
+    qtr, half_sec, clock = (np.asarray(v) for v in (qtr, half_sec, clock))
+    return ((np.isin(qtr, [2, 4]) & (half_sec > 120) & (half_sec <= 120 + longest))
+            | (np.isin(qtr, [1, 3]) & (clock <= longest)))
+
+
 def tempo_distance(a: int, b: int) -> float:
     wa, sa, wb, sb = a // N_SCORE, a % N_SCORE, b // N_SCORE, b % N_SCORE
     near_window = {(3, 4): 1, (4, 3): 1, (2, 3): 1, (3, 2): 1, (5, 4): 1, (4, 5): 1, (0, 2): 1, (2, 0): 1}
@@ -808,6 +844,71 @@ def choice_prob(model, x: np.ndarray, n: int = len(CHOICES)) -> np.ndarray:
     if len(x):
         out[:, model.classes_.astype(int)] = model.predict_proba(x)
     return out
+
+
+# The choice model misses the score through the fourth quarter too (phase 2 step 14; 2021-26,
+# the snaps it is fitted on, downs 1-3, in log-odds beyond the model and what each game's line
+# and home field add in the engine, with 2021-23 and 2024-26 apart). Before 5:00 an offence
+# down 17 or more goes to the line without a huddle more (+0.25; +0.33 and +0.16), one down 9
+# to 16 a little more (+0.05; +0.04 and +0.06) and one up 9 or more less (-0.25; -0.46 and
+# -0.06). There it is mostly the line counted twice: the model has each state's real share,
+# and offences far behind are mostly underdogs, whose line takes from their no-huddle use in
+# the engine (which went to the line on 32% of those snaps down 17+, real offences 39%). From
+# 5:00 to 2:01 one down 9 or more hurries more (+0.11; +0.06 and +0.16), one tied less (-0.40;
+# -0.12 and -0.98) and one ahead much less (-0.70; -1.48 and -0.20: 1.3% of its snaps, where
+# the model gave 2.6%); in the last 2:00 one ahead never does (none of 1,249 snaps; the model
+# gave 0.8%). Each is a state, with a shift fitted over the line's part as the engine plays it
+# (fit's hurry_offset).
+HURRY_STATES = ("down 17+, fourth quarter before 5:00", "down 9-16, fourth quarter before 5:00",
+                "up 9+, fourth quarter before 5:00", "down 9+, 5:00 to 2:01", "tied, 5:00 to 2:01",
+                "ahead, 5:00 to 2:01", "ahead, last 2:00")
+
+
+def hurry_state(x: np.ndarray) -> np.ndarray:
+    """0: other decisions; else 1 + the index in HURRY_STATES, from decision_frame columns
+    (downs 1-3 only)."""
+    qtr, game_sec, diff, down = x[:, 0], x[:, 2], x[:, 3], x[:, 7]
+    early, middle = (qtr == 4) & (game_sec > 300), (qtr == 4) & (game_sec > 120) & (game_sec <= 300)
+    last = (qtr == 4) & (game_sec <= 120)
+    state = np.select([early & (diff <= -17), early & (diff <= -9), early & (diff >= 9), middle & (diff <= -9),
+                       middle & (diff == 0), middle & (diff > 0), last & (diff > 0)], [1, 2, 3, 4, 5, 6, 7], 0)
+    return np.where(down <= 3, state, 0)
+
+
+def hurry_shift_of(model, x: np.ndarray) -> np.ndarray:
+    """What the league's shift by state adds to the log-odds of going to the line without a
+    huddle, for decision frames `x` (0 for models fitted before phase 2 step 14)."""
+    shift = getattr(model, "hurry_shift", None)
+    return np.zeros(len(x)) if shift is None else shift[hurry_state(x)]
+
+
+def offence_choice_prob(choice_model, x: np.ndarray) -> np.ndarray:
+    """The choice model's chances (decision frames `x`) with no timeout for an offence that
+    has none left and no spike where the engine allows none (on a stopped clock, on fourth
+    down or before the last 2:30 of a half); each row sums to 1."""
+    prob = choice_prob(choice_model, x)
+    prob[:, TIMEOUT] *= x[:, 4] > 0
+    prob[:, SPIKE] *= (x[:, 6] != STOPPED) & (x[:, 7] <= 3) & (x[:, 1] <= 150)
+    return prob / prob.sum(axis=1, keepdims=True)
+
+
+def fit_hurry_shift(choice_model, x: np.ndarray, y: np.ndarray, min_rows: int = 100,
+                    offset: np.ndarray | None = None) -> np.ndarray:
+    """For each state of hurry_state, the shift in log-odds that gives the choice model's
+    chances of going to the line without a huddle (offence_choice_prob, plus `offset`, each
+    row's own, if given) the real share `y` (0/1) of the state's rows; 0 for other decisions
+    and for a state with fewer than `min_rows`."""
+    p = np.clip(offence_choice_prob(choice_model, x)[:, HURRY], 1e-6, 1 - 1e-6)
+    base = np.log(p / (1 - p)) + (0.0 if offset is None else np.asarray(offset, float))
+    return state_shifts(base, hurry_state(x), y, len(HURRY_STATES), min_rows)
+
+
+def fit_start_timeout(choice_model, x: np.ndarray, y: np.ndarray, min_rows: int = 100) -> float:
+    """The shift in log-odds that gives the choice model's chances of a timeout by the offence
+    (offence_choice_prob) at decision frames `x` the real share `y` (0/1); 0 with fewer than
+    `min_rows`."""
+    p = np.clip(offence_choice_prob(choice_model, x)[:, TIMEOUT], 1e-6, 1 - 1e-6)
+    return float(state_shifts(np.log(p / (1 - p)), np.ones(len(x), dtype=int), y, 1, min_rows)[1])
 
 
 def fourth_down_calls(log: pd.DataFrame) -> np.ndarray:
@@ -972,6 +1073,12 @@ class GameModel:
     # Added to the pass-or-run model's log-odds in each state of pass_state (fit_pass_shift);
     # None: nothing (models fitted before phase 2 step 13).
     pass_shift: np.ndarray | None = None
+    # Added to the log-odds of the offence going to the line without a huddle in each state
+    # of hurry_state (fit_hurry_shift); None: nothing (models fitted before phase 2 step 14).
+    hurry_shift: np.ndarray | None = None
+    # Added to the log-odds of the offence calling a timeout before a possession's first snap,
+    # or a quarter's (fit_start_timeout); 0: nothing (models fitted before phase 2 step 14).
+    start_timeout: float = 0.0
     # Spread of each offence's pass habit from game to game (its game plan). See PLAN_SD.
     plan_sd: float = 0.0
     # Spread of each offence's tempo from game to game: its no-huddle habit (hurry_game_sd;
@@ -1021,7 +1128,9 @@ def before_snaps(e: pd.DataFrame) -> pd.DataFrame:
     it); choice_state (the clock as the previous play left it); when and when_game (seconds
     left in the half and in regulation when it ended); knelt (the offence's last snap in
     the half was a kneel-down); def_to_then and off_to_then (timeouts left before any
-    called here); out_then (the offence could kneel out the half from there: `run_out`)."""
+    called here); out_then (the offence could kneel out the half from there: `run_out`);
+    start (the first snap of a possession or after a kickoff, or of a quarter); fresh (those
+    and the first after the two-minute warning, when the offence huddles: `fit`)."""
     snaps = e[e["event"].isin(SCRIMMAGE + ["punt", "field_goal"]) & e["down"].between(1, 4)].copy()
     shift = lambda col, k: e.groupby("game")[col].shift(k).reindex(snaps.index)
     called = shift("event", 1) == "timeout"
@@ -1039,7 +1148,8 @@ def before_snaps(e: pd.DataFrame) -> pd.DataFrame:
     when = np.where(usable, np.maximum(ended, snaps["half_sec"]), snaps["half_sec"])
     moving = state != STOPPED
     half_of = lambda q: np.where(q <= 2, 1, np.where(q <= 4, 2, 3))
-    prev_snap = snaps.groupby("game")[["event", "home_off", "qtr"]].shift(1)
+    kicks = (e["event"] == "kickoff").astype(int).groupby(e["game"]).cumsum().reindex(snaps.index)
+    prev_snap = snaps.assign(kicks=kicks).groupby("game")[["event", "home_off", "qtr", "half_sec", "kicks"]].shift(1)
     by_def = (called & (prev_by_off == 0)).to_numpy()
     by_off = (called & (prev_by_off == 1)).to_numpy()
     snaps["by_def"], snaps["by_off"], snaps["choice_state"], snaps["when"] = by_def, by_off, state, when
@@ -1049,6 +1159,10 @@ def before_snaps(e: pd.DataFrame) -> pd.DataFrame:
     snaps["def_to_then"] = snaps["def_to"].to_numpy() + by_def          # the counts before the timeout
     snaps["off_to_then"] = snaps["off_to"].to_numpy() + by_off
     snaps["out_then"] = run_out(when, snaps["down"], snaps["def_to_then"], moving)
+    warning = snaps["qtr"].isin([2, 4]) & (prev_snap["half_sec"] > 120) & (snaps["half_sec"] <= 120)
+    snaps["start"] = ((prev_snap["home_off"] != snaps["home_off"]) | (prev_snap["qtr"] != snaps["qtr"])
+                      | (prev_snap["kicks"] != kicks)).to_numpy()
+    snaps["fresh"] = snaps["start"].to_numpy() | warning.to_numpy()
     return snaps
 
 
@@ -1316,7 +1430,12 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     """Fit everything from an event log of real games (realdata.load_events).
 
     outcome_seasons: seasons whose plays supply play results (default: all in the log).
-    recent_seasons: seasons for kickoffs and other things the rules changed recently."""
+    recent_seasons: seasons for kickoffs and other things the rules changed recently.
+    A `pass_offset` column in the log, if there is one, is what each snap's line adds to an
+    average offence's log-odds of a dropback in the engine (teams.pass_offsets), and the pass
+    model's shifts by state are fitted over it (NaN counts as 0). A `hurry_offset` column is
+    the same for going to the line without a huddle (teams.hurry_offsets, where the engine adds
+    it: outside the late windows, downs 1-3), for the choice model's shifts by state."""
     log = log.reset_index(drop=True)
     seasons = sorted(log["season"].unique())
     recent_seasons = recent_seasons or seasons[-2:]
@@ -1334,7 +1453,9 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     calls = e[rp & e["season"].isin(recent_seasons)]
     pass_model = fit_boosted(pass_frame_of(calls), (calls["event"] != "run").to_numpy(int), seed)
     # Late in a game, its shifts in the states it misses (PASS_STATES), over all seasons.
-    pass_shift = fit_pass_shift(pass_model, pass_frame_of(e[rp]), (e.loc[rp, "event"] != "run").to_numpy(int))
+    offset = e.loc[rp, "pass_offset"].fillna(0.0).to_numpy(float) if "pass_offset" in e else None
+    pass_shift = fit_pass_shift(pass_model, pass_frame_of(e[rp]), (e.loc[rp, "event"] != "run").to_numpy(int),
+                                offset=offset)
     log_fn(f"pass-or-run model from {len(calls)} plays")
 
     # Field-goal accuracy by distance.
@@ -1521,13 +1642,35 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     log_fn(f"defence timeouts: {int(by_def[keep].sum())} in {int(keep.sum() + keep_r.sum())} chances "
            f"({int(keep_r.sum())} as a half ran out)")
     # If it does not, the offence huddles, hurries to the line (no huddle), spikes the ball or
-    # calls a timeout. A kneel-down counts as a huddle: the offence lets the clock run.
+    # calls a timeout. A kneel-down counts as a huddle: the offence lets the clock run. After
+    # a break it did not call, the offence huddles: real ones went to the line without one on
+    # 0.2% of snaps after a defensive timeout, 0.1% of a possession's first snaps, 0.08% after
+    # the two-minute warning and 0.04% after a quarter break (2021-26). The model is of the
+    # other snaps, and the engine sends offences to a huddle after those breaks (phase 2
+    # step 14: it had them hurry after 17% of defensive timeouts and 21% of warnings).
     x, y = offence_choice(snaps)
     x_r = decision_frame(r["qtr"], r_when, r_gs, r["diff"], r["off_to"], r["def_to"], RUNNING, r_down, r_togo, r_yl,
                          r_out, r_knelt)
-    choice = fit_boosted(np.vstack([x[~by_def], x_r]), np.r_[y[~by_def], np.full(len(x_r), HUDDLE)], seed)
-    log_fn("offence choices: " + ", ".join(f"{name} {int((y[~by_def] == i).sum())}" for i, name in enumerate(CHOICES))
+    chose = ~by_def & ~snaps["fresh"].to_numpy()
+    x_c, y_c = np.vstack([x[chose], x_r]), np.r_[y[chose], np.full(len(x_r), HUDDLE)]
+    choice = fit_boosted(x_c, y_c, seed)
+    log_fn("offence choices: " + ", ".join(f"{name} {int((y[chose] == i).sum())}" for i, name in enumerate(CHOICES))
            + f", and {len(x_r)} halves run out")
+    offset = np.zeros(len(x_c))
+    if "hurry_offset" in snaps:
+        offset[:int(chose.sum())] = np.nan_to_num(snaps["hurry_offset"].to_numpy(float)[chose])
+        offset *= ~late_window(x_c[:, 0], x_c[:, 1], x_c[:, 2]) & (x_c[:, 0] <= 4) & (x_c[:, 7] <= 3)
+    hurry_shift = fit_hurry_shift(choice, x_c, (y_c == HURRY).astype(int), offset=offset)
+    # Before a possession's first snap, or a quarter's, offences seldom call a timeout: on
+    # 0.14% of them outside the late windows and 0.64% inside (2021-26), a sixth of the
+    # model's chances, which are of other snaps (in the engine 0.76% and 3.8%: 0.30 timeouts
+    # a game, real offences 0.05; phase 2 step 14). After the two-minute warning the engine
+    # is about real as it is (1.0% of those snaps, real 0.85%): most of its warnings come
+    # while the offence waits to snap, with no call after them.
+    start = ~by_def & snaps["start"].to_numpy()
+    start_timeout = fit_start_timeout(choice, x[start], (y[start] == TIMEOUT).astype(int))
+    log_fn(f"timeouts before a possession's or a quarter's first snap: {int((y[start] == TIMEOUT).sum())} "
+           f"of {int(start.sum())} (shift {start_timeout:+.2f})")
 
     # Kneels and last-second field goals, at the snap, from the offence's point of view.
     out_snap = run_out(snaps["half_sec"], snaps["down"], snaps["def_to"], False)
@@ -1558,8 +1701,16 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     # The tempo context is judged after the play: the score is unchanged on these plays.
     sec_after = e["half_sec"] - dur
     game_after = e["game_sec"] - dur * (e["qtr"] <= 4)
+    # A play that ended in the 45 seconds before the two-minute warning, or before the end of
+    # the first or third quarter, may have had the wait after it cut short there: of those,
+    # only the waits that ended first are in the log. (2021-26: after 92% of such plays by an
+    # offence up 1 to 8 from 5:00 to 2:01 the wait ran into the warning, and before the rest
+    # it waited 19 seconds for a huddled snap, against 37 after plays that ended sooner; in
+    # 2025-26 those few took 0.6 seconds off the mean wait the engine drew there.) So they are
+    # left out, and the engine's own waits run into the warning (phase 2 step 14).
+    cut = wait_cut_short(e["qtr"], sec_after, e["clock"] - dur)
     # Tempo has been slowing from season to season: use the recent ones.
-    base = base & e["season"].isin(recent_seasons) & (e["next_event"] != "spike")
+    base = base & e["season"].isin(recent_seasons) & (e["next_event"] != "spike") & ~cut
     run_rows = base & (after_state == RUNNING)
     tb = tempo_bucket(e.loc[run_rows, "qtr"], sec_after[run_rows], game_after[run_rows], e.loc[run_rows, "diff"])
     tempo = build_pool(tb * 2 + hurry_next[run_rows], N_WINDOWS * N_SCORE * 2,
@@ -1626,7 +1777,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
                      quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
-                     late_quality=LATE_QUALITY.copy(),
+                     late_quality=LATE_QUALITY.copy(), hurry_shift=hurry_shift, start_timeout=start_timeout,
                      hurry_game_sd=HURRY_GAME_SD, behind_game_slope=BEHIND_GAME_SLOPE, behind_game_sd=BEHIND_GAME_SD,
                      pace_game_sd=PACE_GAME_SD, pace_shared_sd=PACE_SHARED_SD, tempo_game_corr=TEMPO_GAME_CORR,
                      swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,

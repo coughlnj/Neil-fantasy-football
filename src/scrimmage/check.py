@@ -30,7 +30,8 @@ def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, rece
     events, games = load_events(pbp_dir, sorted(set(fit_seasons) | set(test_seasons)))
     events = events[events["season_type"] == "REG"].reset_index(drop=True)
     games = games[games["season_type"] == "REG"]
-    model = M.fit(events[events["season"].isin(fit_seasons)].reset_index(drop=True), recent_seasons=recent_seasons)
+    fit_events = events[events["season"].isin(fit_seasons)].reset_index(drop=True)
+    model = M.fit(T.with_line_offsets(fit_events, games), recent_seasons=recent_seasons)
     log(f"fitted on {len(fit_seasons)} seasons in {time.time() - t:.0f}s")
     real = events[events["season"].isin(test_seasons)]
     named = T.with_teams(real, games)
@@ -64,7 +65,7 @@ def run_teams(pbp_dir: str = "data/raw/pbp", seasons=None, reps: int = 2, seed: 
     events, games = load_events(pbp_dir, seasons)
     events = events[events["season_type"] == "REG"].reset_index(drop=True)
     games = games[games["season_type"] == "REG"]
-    model = M.fit(events, recent_seasons=seasons[-2:])
+    model = M.fit(T.with_line_offsets(events, games), recent_seasons=seasons[-2:])
     log(f"fitted on {len(seasons)} seasons in {time.time() - t:.0f}s")
     real = H.name_teams(events, games)
     sim = H.replay_halves(model, real, games, seasons, reps=reps, seed=seed,

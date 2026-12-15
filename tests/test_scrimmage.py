@@ -13,6 +13,8 @@ from scrimmage.realdata import load_events
 REAL_DATA = "data/raw/pbp"
 needs_data = pytest.mark.skipif(not os.path.exists(os.path.join(REAL_DATA, "play_by_play_2025.csv.gz")),
                                 reason="needs downloaded play-by-play")
+needs_two_seasons = pytest.mark.skipif(not all(os.path.exists(os.path.join(REAL_DATA, f"play_by_play_{y}.csv.gz"))
+                                               for y in (2024, 2025)), reason="needs downloaded play-by-play")
 needs_looks = pytest.mark.skipif(not all(os.path.exists(f"data/raw/nflverse/{name}_2025.csv")
                                          for name in ("ftn_charting", "pbp_participation")),
                                  reason="needs FTN charting and participation (scripts/fetch_nflverse.py)")
@@ -78,6 +80,16 @@ def fitted():
     return events, M.fit(events, recent_seasons=[2025])
 
 
+@pytest.fixture(scope="module")
+def fitted_two():
+    """A model fitted on two seasons, for choices late in a half that one season sees too
+    seldom to fit steadily: with no timeouts left, one season's spike chance there ran from
+    0.04 to 0.24 over fit seeds, two seasons' from 0.32 to 0.44 (phase 2 step 14)."""
+    events, games = load_events(REAL_DATA, [2024, 2025])
+    events = events[events["season_type"] == "REG"].reset_index(drop=True)
+    return events, M.fit(events, recent_seasons=[2024, 2025])
+
+
 @needs_data
 def test_real_events_look_right(fitted):
     events, _ = fitted
@@ -128,16 +140,16 @@ def test_run_out():
     assert can(39, 4, 0, True) and not can(1, 4, 1, True)             # fourth down: only the clock now
 
 
-@needs_data
-def test_offence_choices(fitted):
+@needs_two_seasons
+def test_offence_choices(fitted_two):
     """After each play the offence huddles, hurries, spikes or calls a timeout, as real
     offences do in that situation."""
-    _, model = fitted
+    _, model = fitted_two
     assert set(model.choice.classes_.astype(int)) <= set(range(len(M.CHOICES)))
 
     def chances(states, diffs, own_to):
         """Average chances over (quarter, clock) states, score differences, downs and field
-        positions, on a running clock (one season's fit is noisy state by state)."""
+        positions, on a running clock (two seasons' fit is noisy state by state)."""
         def frame(q, clock, diff, down, yl):
             half_sec = clock + 900 * (q in (1, 3))
             game_sec = half_sec + 1800 * (q in (1, 2))
@@ -178,6 +190,11 @@ def test_simulated_late_halves(fitted):
     plays = log[log["event"].isin(["pass", "run", "sack", "scramble"]) & (log["late"] == 0) & (log["qtr"] <= 4)]
     diff = plays["off_score"] - plays["def_score"]
     assert plays.loc[diff <= -9, "no_huddle"].mean() > 1.5 * plays.loc[diff > 0, "no_huddle"].mean()
+    # Ahead in the last two minutes, real offences never went to the line without a huddle,
+    # nor do the engine's (phase 2 step 14).
+    ahead = log["event"].isin(["pass", "run", "sack", "scramble"]) & (log["qtr"] == 4) & (log["game_sec"] <= 120) \
+        & (log["off_score"] > log["def_score"])
+    assert ahead.sum() > 100 and log.loc[ahead, "no_huddle"].mean() < 0.005
     nxt = log.groupby("game")[["event", "by_off"]].shift(-1)
     kneels = log["event"] == "kneel"
     assert kneels.sum() > 50
@@ -498,34 +515,169 @@ def test_late_game_calls(fitted):
     assert M.choice_prob(model.fourth, early, len(M.FOURTH))[0, M.PUNT] > 0.8
 
 
+@needs_data
 def test_late_pass_shift(fitted):
-    """Ahead in the last two minutes, or with a field goal in hand, the pass-or-run trees get
-    a shift in log-odds fitted to the real dropback share of the state (phase 2 step 13);
-    other snaps keep the trees' chance."""
+    """In the states of the fourth quarter the trees miss (ahead or down 9+ before 5:00 and
+    from 5:00 to 2:01; in the last two minutes ahead, behind, or with a field goal in hand),
+    the pass-or-run trees get a shift in log-odds fitted to the real dropback share of the
+    state, over each snap's offset if given (phase 2 steps 13 and 14); other snaps keep the
+    trees' chance."""
     import dataclasses
     events, model = fitted
-    x = M.pass_frame(4, [100, 100, 100, 600, 100], [100, 100, 100, 600, 100], [7, -2, -2, -2, -5], 2, 2, 1, 10,
-                     [50, 20, 50, 20, 20], 0)
-    assert list(M.pass_state(x)) == [1, 2, 0, 0, 0]
+    x = M.pass_frame([4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3],
+                     [100, 100, 100, 600, 100, 600, 600, 200, 200, 200, 600],
+                     [100, 100, 100, 600, 100, 600, 600, 200, 200, 200, 1500],
+                     [7, -2, -2, -2, -5, -10, 4, -12, 3, -5, -10], 2, 2, 1, 10,
+                     [50, 20, 50, 20, 20, 50, 50, 50, 50, 50, 50], 0)
+    assert list(M.pass_state(x)) == [1, 2, 7, 0, 7, 3, 4, 5, 6, 0, 0]
     assert model.pass_shift.shape == (len(M.PASS_STATES) + 1,) and model.pass_shift[0] == 0
-    assert np.allclose(M.pass_chance(model, x[2:]), M.boosted_prob(model.pass_model, x[2:]))
+    other = M.pass_state(x) == 0
+    assert np.allclose(M.pass_chance(model, x[other]), M.boosted_prob(model.pass_model, x[other]))
+    # A model with shifts for the first states only leaves the others at the trees' chance.
+    old = dataclasses.replace(model, pass_shift=model.pass_shift[:3])
+    later = M.pass_state(x) >= 3
+    assert np.allclose(M.pass_chance(old, x[later]), M.boosted_prob(model.pass_model, x[later]))
+    assert np.allclose(M.pass_chance(old, x[:2]), M.pass_chance(model, x[:2]))
     # The fit gives back the real share of each state's snaps.
     snaps = events[events["event"].isin(["pass", "sack", "scramble", "run"]) & events["down"].between(1, 4)
                    & events["yl"].between(1, 99)]
     xs = M.pass_frame_of(snaps)
     real = (snaps["event"] != "run").to_numpy()
-    for s in (1, 2):
+    for s in range(1, len(M.PASS_STATES) + 1):
         m = M.pass_state(xs) == s
-        assert m.sum() >= 100 and abs(M.pass_chance(model, xs[m]).mean() - real[m].mean()) < 0.005
-    # Shifts drawn into the snaps are found again.
-    rows = np.repeat(x[:2], 4000, axis=0)
+        assert m.sum() >= 100 and abs(M.pass_chance(model, xs[m]).mean() - real[m].mean()) < 0.005, s
+    # Shifts drawn into the snaps are found again, net of each snap's offset when given.
+    rows = np.repeat(x[[0, 1, 5, 2]], 4000, axis=0)
     base = M.pass_logit(dataclasses.replace(model, pass_shift=None), rows)
-    truth = np.where(M.pass_state(rows) == 1, -0.7, -0.4)
-    y = (np.random.default_rng(0).random(len(rows)) < 1 / (1 + np.exp(-(base + truth)))).astype(int)
-    found = M.fit_pass_shift(model.pass_model, rows, y)
-    assert abs(found[1] + 0.7) < 0.15 and abs(found[2] + 0.4) < 0.15
+    truth = np.array([0.0, -0.7, -0.4, 0.3, 0, 0, 0, 0.25])[M.pass_state(rows)]
+    offset = np.random.default_rng(1).normal(0.0, 0.3, len(rows))
+    y = (np.random.default_rng(0).random(len(rows)) < 1 / (1 + np.exp(-(base + offset + truth)))).astype(int)
+    found = M.fit_pass_shift(model.pass_model, rows, y, offset=offset)
+    assert np.all(np.abs(found[[1, 2, 3, 7]] - truth[[0, 4000, 8000, 12000]]) < 0.15), found
+    assert found[4] == found[5] == found[6] == 0                   # no rows: no shift
 
 
+@needs_data
+def test_hurry_shift(fitted):
+    """Through the fourth quarter, by the score (before 5:00 down 17+, down 9-16 or up 9+;
+    from 5:00 to 2:01 down 9+, tied or ahead; ahead in the last 2:00), the choice model's
+    chance of going to the line without a huddle gets a shift in log-odds fitted to the real
+    share of the state, over each decision's offset if given (phase 2 step 14); other
+    decisions keep the model's chance."""
+    import types
+    events, model = fitted
+
+    def frame(qtr, clock, diff, down):
+        half_sec = clock + 900 * (qtr in (1, 3))
+        game_sec = half_sec + 1800 * (qtr in (1, 2))
+        return M.decision_frame(qtr, half_sec, game_sec, diff, 3, 3, RUNNING, down, 10, 50)[0]
+
+    x = np.array([frame(4, 600, -20, 1), frame(4, 600, -10, 2), frame(4, 400, 12, 3), frame(4, 250, -9, 1),
+                  frame(4, 250, 0, 1), frame(4, 200, 3, 2), frame(4, 100, 1, 1), frame(4, 600, 3, 1),
+                  frame(4, 200, -3, 1), frame(4, 100, -1, 1), frame(4, 600, -20, 4), frame(3, 600, -20, 1)])
+    assert list(M.hurry_state(x)) == [1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0]
+    assert model.hurry_shift.shape == (len(M.HURRY_STATES) + 1,) and model.hurry_shift[0] == 0
+    assert np.all(M.hurry_shift_of(model, x[7:]) == 0)
+    assert np.all(M.hurry_shift_of(types.SimpleNamespace(hurry_shift=None), x) == 0)     # older models
+    # Real offences ahead in the last two minutes never went to the line without a huddle.
+    assert model.hurry_shift[7] < -3
+    # The fit gives back the real share of each state's decisions (one season has too few
+    # tied from 5:00 to 2:01: no shift).
+    e = events.assign(diff=events["off_score"] - events["def_score"])
+    snaps = M.before_snaps(e)
+    xs, ys = M.offence_choice(snaps)
+    chose = ~snaps["by_def"].to_numpy() & ~snaps["fresh"].to_numpy()
+    xs, real = xs[chose], ys[chose] == M.HURRY
+    p = np.clip(M.offence_choice_prob(model.choice, xs)[:, M.HURRY], 1e-6, 1 - 1e-6)
+    chance = 1 / (1 + np.exp(-(np.log(p / (1 - p)) + M.hurry_shift_of(model, xs))))
+    state = M.hurry_state(xs)
+    for s in range(1, len(M.HURRY_STATES)):
+        m = state == s
+        if m.sum() >= 100:
+            assert abs(chance[m].mean() - real[m].mean()) < 0.005, s
+        else:
+            assert model.hurry_shift[s] == 0, s
+    # Shifts drawn into the decisions are found again, net of each decision's offset when given.
+    rows = np.repeat(x[[0, 2, 3, 5]], 20000, axis=0)
+    p = np.clip(M.offence_choice_prob(model.choice, rows)[:, M.HURRY], 1e-6, 1 - 1e-6)
+    shifts = np.array([0.0, -0.5, 0.0, 0.4, 0.2, 0.0, 0.6, 0.0])
+    offset = np.random.default_rng(1).normal(0.0, 0.3, len(rows))
+    chance = 1 / (1 + np.exp(-(np.log(p / (1 - p)) + offset + shifts[M.hurry_state(rows)])))
+    y = (np.random.default_rng(0).random(len(rows)) < chance).astype(int)
+    found = M.fit_hurry_shift(model.choice, rows, y, offset=offset)
+    assert np.all(np.abs(found[[1, 3, 4, 6]] - shifts[[1, 3, 4, 6]]) < 0.15), found
+    assert found[2] == found[5] == found[7] == 0                   # no rows: no shift
+
+
+@needs_data
+def test_start_timeout(fitted):
+    """Before a possession's first snap, or a quarter's, an offence seldom calls a timeout: the
+    choice model, fitted on other snaps, has its chance there shifted in log-odds to the real
+    share (phase 2 step 14). The first snaps after the two-minute warning are fresh but are
+    not starts."""
+    events, model = fitted
+    snaps = M.before_snaps(events.assign(diff=events["off_score"] - events["def_score"]))
+    start, fresh = snaps["start"].to_numpy(), snaps["fresh"].to_numpy()
+    assert (fresh | ~start).all() and (fresh & ~start).sum() > 300
+    x, y = M.offence_choice(snaps)
+    m = start & ~snaps["by_def"].to_numpy()
+    called = y[m] == M.TIMEOUT
+    p = np.clip(M.offence_choice_prob(model.choice, x[m])[:, M.TIMEOUT], 1e-6, 1 - 1e-6)
+    assert m.sum() > 5000 and called.mean() < 0.005 and p.mean() > 2 * called.mean() and model.start_timeout < -0.7
+    chance = 1 / (1 + np.exp(-(np.log(p / (1 - p)) + model.start_timeout)))
+    assert abs(chance.mean() - called.mean()) < 1e-4
+    assert M.fit_start_timeout(model.choice, x[m][:50], called[:50].astype(int)) == 0      # too few rows
+    assert M.GameModel.start_timeout == 0                             # models fitted before: no shift
+
+
+def test_waits_cut_short():
+    """The wait after a play that ends in the 45 seconds before the two-minute warning, or
+    the end of the first or third quarter, may run into it; the waits the engine draws come
+    from the other plays (phase 2 step 14)."""
+    def cut(qtr, half_sec, clock):
+        return bool(M.wait_cut_short([qtr], [half_sec], [clock])[0])
+
+    assert cut(4, 150, 150) and cut(2, 165, 165) and not cut(4, 166, 166) and not cut(4, 120, 120)
+    assert cut(1, 940, 40) and cut(3, 945, 45) and not cut(3, 960, 60) and not cut(4, 40, 40)
+
+
+@needs_data
+def test_huddle_after_breaks(fitted):
+    """After a break it did not call (a timeout by the defence, the two-minute warning, the
+    end of a quarter, a new possession) an offence huddles, as real ones all but always do,
+    and before a possession's or a quarter's first snap it seldom calls a timeout; the model
+    of its choice is of the other snaps, where it hurries as often as real ones (phase 2
+    step 14)."""
+    events, model = fitted
+
+    def hurried(log):
+        """No-huddle snaps after breaks, and after other plays; and whether the offence called
+        a timeout before each possession's or quarter's first snap. Snaps logged at 2:00 of
+        the second or fourth quarter are left out of the first two: the log keeps whole
+        seconds, and the engine's may have come a fraction of a second before the warning."""
+        log = log.sort_values(["game", "seq"], kind="stable").reset_index(drop=True)
+        snaps = M.before_snaps(log.assign(diff=log["off_score"] - log["def_score"]))
+        called = snaps["by_off"].to_numpy()[snaps["start"].to_numpy() & ~snaps["by_def"].to_numpy()]
+        snaps = snaps[snaps["event"].isin(["pass", "run", "sack", "scramble"])
+                      & ~(snaps["qtr"].isin([2, 4]) & (snaps["half_sec"] == 120))]
+        fast = snaps["no_huddle"].fillna(0).to_numpy() == 1
+        breaks = snaps["fresh"].to_numpy() | snaps["by_def"].to_numpy()
+        return fast[breaks], fast[~breaks], called
+
+    real_breaks, real_other, real_called = hurried(events)
+    assert len(real_breaks) > 5000 and real_breaks.mean() < 0.005 and real_other.mean() > 0.08
+    assert len(real_called) > 5000 and real_called.mean() < 0.005
+    _, log = simulate(model, 300, np.random.default_rng(11), quality=(0.0, 0.0), log_games=300)
+    breaks, other, called = hurried(log)
+    assert len(breaks) > 5000 and not breaks.any()
+    # Over 12 seeds the engine's share came to 0.007 below the real one (sd 0.003).
+    assert abs(other.mean() - real_other.mean()) < 0.02, (other.mean(), real_other.mean())
+    # Over 12 seeds the engine's share of timeouts came to 0.0002 below the real one (sd
+    # 0.0007); without the shift, 0.007 above.
+    assert len(called) > 5000 and abs(called.mean() - real_called.mean()) < 0.003, (called.mean(), real_called.mean())
+
+
+@needs_data
 def test_timeouts_by_score(fitted):
     """How long a running clock runs before a timeout goes by the caller's score (phase 2 step
     13): late in a game a side behind stops it at once and one ahead lets it run; an offence
@@ -755,6 +907,23 @@ def test_game_plans_follow_the_line():
     steady = T.game_plans(habits, home, away, tempo_line=0.0)
     assert np.array_equal(steady["pace"], habits["pace"]) and "hurry" not in steady and "hurry_pace" not in steady
     assert np.allclose(steady["sack"], plans["sack"])
+
+
+def test_pass_offsets_are_the_plans_line_part():
+    """What each snap's line adds to an average offence's log-odds of a dropback, over which
+    the pass model's shifts by state are fitted (phase 2 step 14): the line's part of the
+    game plan in the snap's situation, and nothing where the game has no line."""
+    from scrimmage import teams as T
+    games = pd.DataFrame({"game": ["a", "b"], "spread_line": [6.0, np.nan], "total_line": [50.0, 44.0]})
+    log = pd.DataFrame({"game": ["a", "a", "a", "a", "b"], "home_off": [1, 0, 1, 1, 1], "qtr": [1, 1, 4, 2, 1],
+                        "half_sec": [1500, 1500, 200, 100, 1500], "game_sec": [3300, 3300, 200, 1900, 3300],
+                        "down": [1, 3, 1, 1, 1], "yl": [50, 50, 50, 50, 50]})
+    home, away = T.implied_points(games.iloc[:1])
+    plans = T.game_plans({}, home, away)
+    # Early downs and third down, each side; the end of the game and of the first half.
+    expect = [plans["lean"][0, 0], plans["lean_third"][1, 0], plans["lean_game_end"][0, 0],
+              plans["lean_half_end"][0, 0], 0.0]
+    assert np.allclose(T.pass_offsets(log, games), expect) and expect[0] > 0 > expect[1]
 
 
 @needs_data

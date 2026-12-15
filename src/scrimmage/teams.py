@@ -266,10 +266,11 @@ def team_tempo(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame | None
     e = e.assign(diff=e["off_score"] - e["def_score"])
     snaps = M.before_snaps(e)
     x, y = M.offence_choice(snaps)
-    free = (~snaps["by_def"].to_numpy() & ~late_window(snaps["qtr"], snaps["when"], snaps["when_game"])
+    free = (~snaps["by_def"].to_numpy() & ~snaps["fresh"].to_numpy()
+            & ~late_window(snaps["qtr"], snaps["when"], snaps["when_game"])
             & (snaps["qtr"].to_numpy() <= 4) & (snaps["down"].to_numpy() <= 3))
     p = np.clip(M.choice_prob(model.choice, x[free])[:, M.HURRY], 1e-6, 1 - 1e-6)
-    logit, hurried = np.log(p / (1 - p)), (y[free] == M.HURRY).astype(float)
+    logit, hurried = np.log(p / (1 - p)) + M.hurry_shift_of(model, x[free]), (y[free] == M.HURRY).astype(float)
     team, behind = snaps["offence"].to_numpy()[free], snaps["diff"].to_numpy()[free] <= -9
     given = games is not None and tempo_line
     if given:
@@ -651,6 +652,36 @@ def game_plans(habits: dict, implied_home, implied_away, plan_line: float = PLAN
         for k in ("pace", "hurry_pace"):
             out[k] = out.get(k, 0.0) + PACE_HOME * home
     return out
+
+
+def pass_offsets(log: pd.DataFrame, games: pd.DataFrame, plan_line: float = PLAN_LINE) -> np.ndarray:
+    """What each snap's line adds to an average offence's log-odds of a dropback in the
+    engine (`game_plans`: plan_line times PASS_SLOPE in the snap's models.PASS_SITUATIONS for
+    each point its line expects of it over LINE_CENTRE); 0 where `games` has no line. The
+    league's pass model fits its shifts by state over these (models.fit's pass_offset)."""
+    qtr, hs, gs = (log[c].to_numpy() for c in ("qtr", "half_sec", "game_sec"))
+    situation = M.pass_situation(qtr, late_window(qtr, hs, gs), log["down"].to_numpy(), log["yl"].to_numpy())
+    points = np.nan_to_num(own_implied(log, games) - LINE_CENTRE)
+    return plan_line * np.asarray(PASS_SLOPE)[situation] * points
+
+
+def hurry_offsets(log: pd.DataFrame, games: pd.DataFrame, tempo_line: float = 1.0) -> np.ndarray:
+    """What each snap's line and home field add to an average offence's log-odds of going to
+    the line without a huddle in the engine, where it adds them (`game_plans`: tempo_line
+    times HURRY_LINE, by whether the offence is down 9 or more, for each point its line
+    expects of it over LINE_CENTRE, 0 where `games` has no line; and HURRY_HOME, half to the
+    home offence and half off the away one). The league's choice model fits its shifts by
+    state over these (models.fit's hurry_offset), outside the late windows."""
+    points = tempo_line * np.nan_to_num(own_implied(log, games) - LINE_CENTRE)
+    home = tempo_line * (log["home_off"].to_numpy() - 0.5)
+    behind = (log["off_score"] - log["def_score"]).to_numpy() <= -9
+    return np.where(behind, HURRY_LINE[1], HURRY_LINE[0]) * points + HURRY_HOME * home
+
+
+def with_line_offsets(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
+    """`log` with the columns models.fit fits the league's shifts by state over: pass_offset
+    and hurry_offset."""
+    return log.assign(pass_offset=pass_offsets(log, games), hurry_offset=hurry_offsets(log, games))
 
 
 def implied_points(games: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
