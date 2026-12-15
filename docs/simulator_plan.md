@@ -584,6 +584,17 @@ gap 5.
      real 0.57). The rest moved within noise: defences' timeouts 1.19 between 5:00 and 2:00
      and 0.77 in the last two minutes (1.20 and 0.79), and the last snap of a game with 17.7
      seconds left (17.9).
+   - **Trailing offences' last drives** (left when phase 2 closed; over all 2021–26 games,
+     four seeds). They still run out more often than real ones (down 4–8, 28% against 20%;
+     down 1–3, 25% against 20%), and games go to overtime less often (5.3% against 6.2%), with
+     fewer tying scores in the last 30 seconds (2.45 per 100 games against 3.4). Down 1–3, the
+     engine tries a field goal on 29% of its last drives (real 40%), and 15% of those that run
+     out end in field-goal range (real 2%), 7% with 3 seconds or more left at their last snap
+     (real none). With 10 to 20 seconds left and the clock running, offences without a timeout
+     spike 64% of the time (real 84%), snapping a play instead after one short of a first
+     down. Leaders up 4–8 at 5:00 score more than real ones from then on (2.45 points against
+     2.24). Taking it up would start from how real offences one score down end their last
+     drives: when they spike, when they settle for the kick, and with how many seconds left.
 3. **How the two teams in a game share the ball.** Step 7 closed what was gap 3, the
    spread of scores. Replaying every 2021–26 game with its line shows what is left, as
    correlations between the two teams in a game, real against the engine after phase 2
@@ -1159,7 +1170,7 @@ Steps 1–3 came first because they fix how the data are read and how the clock 
 Every extra play also adds to the handicap in step 6, and the handicap in turn adds
 plays. Step 4 needs the clean timeout data from step 1.
 
-### Phase 2: who calls what (team and coach tendencies) (in progress)
+### Phase 2: who calls what (team and coach tendencies) (done)
 
 Measured with `python -m scrimmage teams` (see the top), and each step also with `check`,
 the box scores and the known gaps, as in phase 1b. Before phase 2 the engine gave each
@@ -3534,28 +3545,58 @@ over which real teams differ by about as much (step 2 below). Before phase 2:
       leaders up 4–8 more (2.45 against 2.24), and the games don't tighten (within 8 points
       49.5% and 48.4% of the time at 5:00 and 2:00; real 48% and 51%). The first half's last
       snap comes with 7.1 seconds left (real 9.5).
-17. **The tying kick.** Next. Trailing offences' last drives still run out more often than
-    real ones' (down 4–8, 28% against 20%; down 1–3, 25% against 20%), and games go to
-    overtime less often (5.3% against 6.2%), with fewer tying scores in the last 30 seconds
-    (2.45 per 100 games against 3.4). Down 1–3, the engine tries a field goal on 29% of its
-    last drives (real 40%), and 15% of those that run out end in field-goal range (real 2%),
-    7% with 3 seconds or more left at their last snap (real none). With 10 to 20 seconds left
-    and the clock running, offences without a timeout spike 64% of the time (real 84%),
-    snapping a play instead after one short of a first down. Measure how real offences one
-    score down end their last drives (when they spike, when they settle for the kick and with
-    how many seconds left) and play what lasts. And leaders up 4–8 at 5:00 still score more
-    than real ones from then on (2.45 points against 2.24). Check the margin's path, overtime,
-    the bands of lines (gap 5) and the box scores.
-### Phase 3: players
+Phase 2 closed after step 16. Steps 1 to 4 played the habits the phase set out with (tempo,
+pass rates by situation, fourth downs and two-point tries, and how teams line up). Steps 5 to
+12 followed what those measured: each team's strength, and how its line shapes game plans,
+pace and how plays end. Steps 13 to 16 took up the end of each half and of the game. A step 17
+would have taken up trailing offences' last drives (the tying kick), which touch a play or two
+a game; what it would have measured is in gap 2, unfixed.
 
-- Who is on the field in each situation (participation data). Target and carry
-  shares when on the field: red zone, third down, two-minute drill.
-- Player profiles: depth of target, catch rate, yards after catch, yards per carry. A
-  quarterback's sack, scramble and interception tendencies.
-- Defences: pass rush, coverage, run defence.
-- Players leaving games partway through (the old engine's model carries over).
-- Measure: each player's box-score distribution against real ones (mean, spread,
-  90th percentile), and correlations between teammates and with opponents.
+### Phase 3: players (in progress)
+
+What lineups need from Scrimmage is each player's DraftKings points: how widely they spread
+around the player's average, how often they reach a ceiling, and how they move with teammates'
+and opponents' points. Phase 4 sets each player's average from props and ETR's projections, so
+this phase is about everything but the average.
+
+Measured with `python -m scrimmage players` (step 1). It replays every 2021–26 regular-season
+game with its line and each team's habits, as `teams` does, and with the players who played in
+it, each given the share of the ball they had in the team's other games that season. Players
+are compared by role, ranked by those shares: the quarterback, running backs 1 and 2, wide
+receivers 1 to 3, the first tight end, and the defence. For each role, real against simulated:
+
+- DraftKings points: mean, sd, and the 90th and 99th percentiles;
+- the box-score lines behind them: targets, receptions, carries, yards and touchdowns;
+- correlations of points between teammates (the quarterback with each receiver and back,
+  receivers with each other, backs with their defence) and with opponents (the two
+  quarterbacks, a quarterback with the other team's receivers, a back with the other defence).
+
+The phase has six steps, fixed now. A step is added only if the measure shows a miss that
+clearly changes players' DraftKings points; anything else goes to the known gaps.
+
+1. **Players on the ball, and the measure.** Next. The engine already calls a hook on every
+   dropback and run (`on_play`), and the old engine has a player layer that uses the same hook
+   (`ffsim.pbp.players`): who throws, who is targeted at each depth, who carries outside and
+   inside the 5, scrambles, fumbles lost, players leaving games and who takes over, and
+   DraftKings points, the defence's included. Carry it over, credit two-point conversions as
+   well, and build the measure. Its numbers are the baseline for the later steps.
+2. **Shares by situation.** Who gets the ball in the red zone and at the goal line, on third
+   down, in the two-minute drill, at each depth, and in each look (the participation data
+   shows who is on the field in each personnel group). Measure which of each player's shares
+   last from one half of a season to the other, and play those.
+3. **Each game's shares.** A player's share of the ball swings from game to game by more than
+   chance, and teammates' swings offset one another: when one receiver gets more targets, the
+   others get fewer. Measure how large the swings are and how teammates' go together, and draw
+   them for each game, as phase 2 draws each game's plan and tempo.
+4. **What players do with the ball.** Catch rate, yards after the catch, yards per carry and
+   touchdowns, each over what the play's situation and depth would give; and a quarterback's
+   sacks, scrambles and interceptions. Measure what lasts, and play it.
+5. **Players leaving games.** How often each role leaves a game partway through (injury or
+   benching) and who takes over, real against the rates carried over from the old engine.
+6. **Defences.** Each defence's DraftKings points (sacks, takeaways, return touchdowns and
+   points allowed) by its line, real against simulated; and whether a defence's record against
+   a position (running backs, wide receivers or tight ends) lasts from one half of a season to
+   the other.
 
 ### Phase 4: markets and projections
 
