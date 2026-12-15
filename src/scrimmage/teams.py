@@ -539,19 +539,22 @@ class QualityMap:
     straight line says). Each game's two qualities are then solved for together, by
     Newton's method."""
 
-    # A little wider than real teams' (pass habits with each game's plan, game_plans, 0.25 to
-    # 0.45; pace 1.0, hurry 1.2, going for it on fourth down 0.54, looks models.LOOK_SD,
-    # endings models.ENDING_SD and LONG_ENDING_SD with what each game's line gives them,
-    # ENDING_LINE at the 3.8 points real teams' lines spread, the rest below).
-    STYLE_SD = {"lean": 0.3, "lean_red_zone": 0.5, "lean_third": 0.55, "lean_half_end": 0.55, "lean_game_end": 0.4,
-                "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.0, "hurry_pace": 2.8, "go": 0.7, "go_late": 0.45,
-                "two_point": 0.45,
-                **{name: 1.2 * float(M.LOOK_SD[k, j]) for name, (k, j) in M.LOOK_HABITS.items()},
-                **{name: 1.2 * float(np.hypot(M.ENDING_SD[j], 3.8 * ENDING_LINE[0, j]))
-                   for name, j in M.ENDING_HABITS.items()},
-                **{name: 1.2 * float(np.hypot(M.LONG_ENDING_SD[j], 3.8 * (ENDING_LINE[1, j] - ENDING_LINE[0, j])))
-                   for name, j in M.LONG_ENDING_HABITS.items()},
-                "run_edge": 1.5 * RUN_EDGE_SD, "run_stop": 1.5 * RUN_STOP_SD}
+    # A little wider than real teams' habits as `replay` plays them: 1.2 times the root mean
+    # square of each over 2021-26 games, with each season's team styles (`team_style`) and
+    # each game's plan (`game_plans`; phase 2 step 15). The league used to draw them with
+    # about twice the variance (from the spread of real teams' raw habits, before team_style
+    # shrinks them): replayed teams' standardised squared habits came to 0.51 of the league's
+    # on average. How scoring bends with quality depends on the habits, so that map's quality
+    # curve was fitted where real teams don't play. Replaying 2025-26 32 times on four map
+    # seeds, teams whose lines implied 18 to 22 points scored 0.33 under them and those at 26
+    # to 28 0.36 over; on this league's, from 18 to 26 points within 0.05 on average, and at
+    # 26 to 28 0.19 over.
+    STYLE_SD = {"lean": 0.28, "lean_red_zone": 0.4, "lean_third": 0.5, "lean_half_end": 0.45, "lean_game_end": 0.35,
+                "pace": 1.2, "hurry": 1.4, "hurry_behind": 1.2, "hurry_pace": 2.9, "go": 0.55, "go_late": 0.29,
+                "two_point": 0.26, "gun": 0.91, "play_action": 0.34, "pers_12": 0.87, "pers_21": 1.8, "pers_13": 1.4,
+                "pers_other": 1.3, "gun_run": 0.97, "pers_12_run": 0.63, "pers_21_run": 1.9, "pers_13_run": 1.5,
+                "pers_other_run": 1.6, "behind": 0.22, "deep": 0.16, "sack": 0.25, "scramble": 0.6, "behind_long": 0.19,
+                "deep_long": 0.21, "sack_long": 0.092, "scramble_long": 0.032, "run_edge": 0.063, "run_stop": 0.062}
     QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
                      "opponent's squared")
 

@@ -496,8 +496,16 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             if run.any():
                 q, h, s = qtr[gm][run], hs[m][run], gs[m][run]
                 tb = M.tempo_bucket(q, h, s, diff[m][run]) * 2 + hu[run]
-                rows = model.tempo.draw(tb, rng.random(int(run.sum())))
-                normal = M.tempo_window(q, h, s) == 0
+                u = rng.random(int(run.sum()))
+                rows = model.tempo.draw(tb, u)
+                window = M.tempo_window(q, h, s)
+                if model.tempo.key is not None:
+                    # In the last two minutes of each half, from the real waits nearest the
+                    # same seconds left (models.fit, phase 2 step 15).
+                    late = np.isin(window, M.LATE_TEMPO_WINDOWS)
+                    if late.any():
+                        rows[late] = model.tempo.draw_near(tb[late], u[late], np.clip(h[late], 0, 255))
+                normal = window == 0
                 own = np.where(hu[run] == 1, hurry_pace[om[run], gm[run]], pace[om[run], gm[run]])
                 out[run] = model.tempo.columns["seconds"][rows] + normal * own
             rs = (st == RESTART) & ~sp
@@ -534,7 +542,10 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             half = near_h[near]
             rate = np.zeros(len(left))
             if half.any():
-                rate[half] = np.where(in_hand[near_h], 1.0, M.boosted_prob(model.half_end, xc[near_h]))
+                # One with a field goal in hand always snaps again (above), and so does one a
+                # score behind in the fourth quarter with the seconds to (M.chasing).
+                sure = in_hand[near_h] | M.chasing(qtr[g][near_h], diff[near_h], before[near_h])
+                rate[half] = np.where(sure, 1.0, M.boosted_prob(model.half_end, xc[near_h]))
             if (~half).any():
                 rate[~half] = model.quarter_end[sec[~half]]
             snap = rng.random(len(left)) < rate

@@ -178,6 +178,26 @@ def test_offence_choices(fitted_two):
 
 
 @needs_data
+def test_late_waits_follow_the_seconds_left(fitted_two):
+    """In the last two minutes of each half the wait before a snap comes from the real waits
+    nearest the same seconds left (phase 2 step 15): real offences huddle longer with more
+    time left (2021-26, fourth quarter, down 1-8: 29 seconds with about 100 left, 11 with
+    about 40; 2024-25, 31 and 18), and so do the engine's waits drawn there. (One season
+    has too few such waits for a bucket of its own.)"""
+    _, model = fitted_two
+    u = np.linspace(0.0, 1.0, 400, endpoint=False)
+
+    def wait(bucket, at):
+        rows = model.tempo.draw_near(np.full(len(u), bucket), u, np.full(len(u), at))
+        return model.tempo.columns["seconds"][rows].mean()
+
+    for qtr, half_sec, game_sec, diff in ((4, 100, 100, -4), (2, 100, 1900, -4), (2, 100, 1900, 4)):
+        assert M.tempo_window(qtr, half_sec, game_sec) in M.LATE_TEMPO_WINDOWS
+        huddle = M.tempo_bucket(qtr, half_sec, game_sec, diff) * 2
+        assert wait(huddle, 100) > wait(huddle, 40) + 5, (qtr, diff)
+
+
+@needs_data
 def test_simulated_late_halves(fitted):
     """Spikes only on a moving clock late in a half; no-huddle by score; kneel-downs that
     leave the defence nothing to stop."""
@@ -408,6 +428,15 @@ def test_strength_keeps_series_on_schedule_more_than_it_lengthens_gains(fitted):
     # Its successful plays gain more (11.1 yards against 10.7) only when one can replace
     # another (without, 10.4: more of them come on short yardage).
     assert always[1] > never[1] + 0.35 and never[1] < plain[1] + 0.15
+
+
+def test_quality_map_league_draws_every_habit():
+    """The map's league draws each habit a team's style gives the engine (the defence's
+    pass_against goes into the offence's plan, game_plans), each a little wider than real
+    teams' as replayed (phase 2 step 15)."""
+    from scrimmage import teams as T
+    assert set(T.QualityMap.STYLE_SD) == set(T.STYLE) - {"pass_against"}
+    assert all(sd > 0 for sd in T.QualityMap.STYLE_SD.values())
 
 
 def test_quality_map_solves_both_sides_together():
@@ -759,7 +788,8 @@ def test_quarter_ends(fitted):
 def test_half_ends(fitted):
     """Near the end of each half an offence that neither spikes nor calls a timeout snaps
     again only with the fitted chance; with none, a moving clock always runs out. (A field
-    goal unit can still hurry on instead of a spike.)"""
+    goal unit can still hurry on instead of a spike.) But one a score behind in the fourth
+    quarter with 10 seconds or more left always snaps again (phase 2 step 15)."""
     import dataclasses
     _, model = fitted
     # Before the half with 15 seconds left and the clock running, an offence in field-goal
@@ -788,6 +818,19 @@ def test_half_ends(fitted):
                  & prev["event"].isin(["pass", "run", "sack", "scramble"]) & (prev["home_off"] == log["home_off"])
                  & (ended < M.HALF_END - 5))
         assert (again.sum() > 20) if expect_some else (again.sum() == 0)
+        if expect_some:
+            continue
+        # In the fourth quarter, with no chance to snap again: every play by an offence down
+        # 1-8 that ends with 12 to 25 seconds left is followed by more of the quarter, while
+        # some tied offences' games end on the play (the clock ran out on them).
+        play = log["event"].isin(["pass", "run", "sack", "scramble"]) & (log["qtr"] == 4)
+        end = log["clock"] - M.play_duration(log["event"], log["yards"], log["complete"])
+        last = log.groupby("game")["qtr"].shift(-1) != 4
+        diff = log["off_score"] - log["def_score"]
+        late = play & end.between(12, 25) & (log["touchdown"] == 0)
+        chasing = late & M.chasing(log["qtr"], diff, end)
+        assert chasing.sum() > 10 and not (chasing & last).any()
+        assert (late & (diff == 0) & last).sum() > 0
 
 
 @needs_data

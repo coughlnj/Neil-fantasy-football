@@ -689,6 +689,13 @@ def tempo_bucket(qtr, half_sec, game_sec, diff) -> np.ndarray:
     return tempo_window(qtr, half_sec, game_sec) * N_SCORE + score_group(diff)
 
 
+# The tempo windows whose waits are drawn nearest the seconds left (the last two minutes of
+# each half; models.fit, phase 2 step 15), and how many of a bucket's waits such a draw uses:
+# the nearest TEMPO_NEAR[1] of them, at least TEMPO_NEAR[0].
+LATE_TEMPO_WINDOWS = (1, 4)
+TEMPO_NEAR = (30, 0.2)
+
+
 def wait_cut_short(qtr, half_sec, clock, longest: float = 45.0) -> np.ndarray:
     """Plays after which the wait before the next snap may run into a stop of the clock, by
     the seconds left in the half (`half_sec`) and in the quarter (`clock`) when the play
@@ -757,6 +764,19 @@ def partial_distance(a: int, b: int) -> float:
 
 QUARTER_END = 60                 # seconds: near the end of the first and third quarters
 HALF_END = 30                    # seconds: near the end of each half
+# An offence one score behind (1 to 8) in the fourth quarter does not let a running clock run
+# out on it while it has the seconds to snap again (2021-26, after plays that left the clock
+# running with 10 to 35 seconds left: 1 of 205, none of the 105 with a timeout left; in the
+# engine, of those without one, 18% with 10 to 20 seconds left and 8% with 20 to 35; phase 2
+# step 15). With under 10 seconds left most cannot (85% of those without a timeout).
+CHASE_SECONDS = 10
+
+
+def chasing(qtr, diff, seconds) -> np.ndarray:
+    """Offences one score behind in the fourth quarter (`diff`: the offence's margin) with at
+    least CHASE_SECONDS left (`seconds`), which snap again before a running clock runs out."""
+    qtr, diff, seconds = (np.asarray(v) for v in (qtr, diff, seconds))
+    return (qtr == 4) & (diff < 0) & (diff >= -8) & (seconds >= CHASE_SECONDS)
 
 
 def snap_rate(ends: np.ndarray, again: np.ndarray, n_sec: int, width: int = 5) -> np.ndarray:
@@ -1709,13 +1729,26 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     # 2025-26 those few took 0.6 seconds off the mean wait the engine drew there.) So they are
     # left out, and the engine's own waits run into the warning (phase 2 step 14).
     cut = wait_cut_short(e["qtr"], sec_after, e["clock"] - dur)
-    # Tempo has been slowing from season to season: use the recent ones.
-    base = base & e["season"].isin(recent_seasons) & (e["next_event"] != "spike") & ~cut
-    run_rows = base & (after_state == RUNNING)
+    # Tempo has been slowing from season to season: use the recent ones. In the last two
+    # minutes of each half the clock sets the pace instead. There the waits have held from
+    # season to season, but they shorten as the time runs down (2021-26, fourth quarter, by
+    # the seconds left when the play ended: hurried waits of 18.0 seconds with 91 to 120
+    # left in each pair of seasons and 16.7 to 16.9 with 31 to 60, huddled ones of 33 to 34
+    # and 22 to 24), which a draw from the whole window misses (an offence down 1-8 with
+    # timeouts left hurried in 15.6 seconds with 30 to 60 left, the engine in 17.1, and
+    # huddled in 30 with 90 to 120 left, the engine in 24). So those waits come from all
+    # seasons, each kept with the seconds left, and the engine draws from the ones nearest
+    # its own (TEMPO_NEAR; phase 2 step 15).
+    late_wait = np.isin(tempo_window(e["qtr"], sec_after, game_after), LATE_TEMPO_WINDOWS)
+    keep = base & (e["next_event"] != "spike") & ~cut
+    base = keep & e["season"].isin(recent_seasons)
+    run_rows = (base | (keep & late_wait)) & (after_state == RUNNING)
     tb = tempo_bucket(e.loc[run_rows, "qtr"], sec_after[run_rows], game_after[run_rows], e.loc[run_rows, "diff"])
     tempo = build_pool(tb * 2 + hurry_next[run_rows], N_WINDOWS * N_SCORE * 2,
                        {"seconds": runoff[run_rows].to_numpy(float), "team": e.loc[run_rows, "home_off"].to_numpy()},
-                       min_size=40, nearest=lambda a, b: 100 * (a % 2 != b % 2) + tempo_distance(a // 2, b // 2))
+                       min_size=40, nearest=lambda a, b: 100 * (a % 2 != b % 2) + tempo_distance(a // 2, b // 2),
+                       near=np.clip(np.rint(sec_after[run_rows].to_numpy(float)), 0, 255).astype(np.int64),
+                       near_min=TEMPO_NEAR[0], near_share=TEMPO_NEAR[1])
     # After a play out of bounds or a flag early in a half, the clock restarts on the
     # referee's signal: bucket 0/1 out of bounds, 2/3 a flag, + 1 if the offence hurried. A
     # flag's runoff is measured from the flag itself (no play time).
