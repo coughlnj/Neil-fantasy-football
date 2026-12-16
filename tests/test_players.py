@@ -15,20 +15,20 @@ needs_data = pytest.mark.skipif(not os.path.exists(os.path.join(REAL_DATA, "play
                                 reason="needs downloaded play-by-play")
 
 
-def roster_rows(game=0, side=0, wr=(6.0, 4.0, 2.0, 0.5), rb=(14.0, 4.0), te=(3.0, 1.0)):
-    """A side's players: a quarterback who throws, receivers with targets at every depth and
-    backs with carries, the weights given per player in order."""
-    rows = [{"player": f"qb{side}", "position": "QB", "t0": 0, "t1": 0, "t2": 0, "r0": 2.0, "r1": 0.3, "passer": True}]
-    for i, w in enumerate(wr):
-        rows.append({"player": f"wr{side}{i + 1}", "position": "WR", "t0": 0.2 * w, "t1": 0.5 * w, "t2": 0.3 * w,
-                     "r0": 0, "r1": 0, "passer": False})
-    for i, w in enumerate(rb):
-        rows.append({"player": f"rb{side}{i + 1}", "position": "RB", "t0": 0.15 * w, "t1": 0.02 * w, "t2": 0,
-                     "r0": w, "r1": 0.1 * w, "passer": False})
-    for i, w in enumerate(te):
-        rows.append({"player": f"te{side}{i + 1}", "position": "TE", "t0": 0.3 * w, "t1": 0.5 * w, "t2": 0.2 * w,
-                     "r0": 0, "r1": 0, "passer": False})
-    return pd.DataFrame(rows).assign(game=game, side=side)
+def roster_rows(game=0, side=0, wr=(6.0, 4.0, 2.0, 0.5), rb=(14.0, 4.0), te=(3.0, 1.0), lifts=None):
+    """A side's players: a quarterback who throws and runs some, wide receivers and tight ends
+    with targets a game, and backs with carries and a fifth as many targets (the weights given
+    per player, in order). lifts: {position: {lift column: value}}; the rest are 1."""
+    rows = [{"player": f"qb{side}", "position": "QB", "targets": 0.0, "carries": 2.3, "passer": True}]
+    for name, position, weights in (("wr", "WR", wr), ("rb", "RB", rb), ("te", "TE", te)):
+        for i, w in enumerate(weights):
+            rows.append({"player": f"{name}{side}{i + 1}", "position": position, "passer": False,
+                         "targets": 0.2 * w if position == "RB" else w, "carries": w if position == "RB" else 0.0})
+    frame = pd.DataFrame(rows).assign(game=game, side=side)
+    for position, values in (lifts or {}).items():
+        for column, v in values.items():
+            frame.loc[frame["position"] == position, column] = v
+    return frame
 
 
 def one_game(**kw):
@@ -43,49 +43,122 @@ def plays(m, **cols):
     return base
 
 
+def unknown_levels(m):
+    return {d: np.full(m, -1) for d in P.SITUATIONS}
+
+
 def test_rosters_put_the_passer_first_and_players_by_weight():
-    r = one_game()
+    r = one_game(lifts={"TE": {"t_zone0": 2.5}})
     assert r.player.shape[:2] == (1, 2) and r.passer[0, 0] == 0 and r.player[0, 0, 0] == "qb0"
-    weights = r.targets[0, 0].sum(axis=1) + r.carries[0, 0].sum(axis=1)
-    assert (np.diff(weights[1:9]) <= 0).all()
+    weights = r.targets[0, 0] + r.carries[0, 0]
+    assert (np.diff(weights[1:]) <= 0).all()
     assert set(r.position[0, 1]) == {"QB", "WR", "RB", "TE"}
-    twice = r.repeat(3)
-    assert twice.player.shape[0] == 3 and (twice.player[2] == r.player[0]).all()
+    slots = list(r.player[0, 0])
+    at = P.TARGET_AT["zone"]
+    assert r.target_lift[0, 0, slots.index("te01"), at] == 2.5 and r.target_lift[0, 0, slots.index("wr01"), at] == 1
+    assert r.target_lift.shape == (1, 2, 9, P.N_TARGET_LEVELS) and r.carry_lift.shape == (1, 2, 9, P.N_CARRY_LEVELS)
+    assert (r.carry_lift == 1).all()
+    thrice = r.repeat(3)
+    assert thrice.player.shape[0] == 3 and (thrice.player[2] == r.player[0]).all()
+    assert (thrice.target_lift[2] == r.target_lift[0]).all()
 
 
-def test_players_are_picked_by_their_weights_at_each_depth():
-    r = one_game()
-    table = P._cumulative(r.targets)
-    assert table.shape == (1, 2, P.N_AIR + 1, r.player.shape[2])
+def test_lift_columns_follow_the_dimensions():
+    cols = P.lift_columns("targets")
+    assert len(cols) == P.N_TARGET_LEVELS == sum(len(P.SITUATIONS[d]) for d in P.TARGET_DIMS)
+    assert cols[0] == "t_depth0" and cols[P.TARGET_AT["zone"]] == "t_zone0"
+    assert P.lift_columns("carries")[P.CARRY_AT["down"] + 2] == "c_down2" and "depth" not in P.CARRY_DIMS
+
+
+def test_situation_levels():
+    air = [-5, -3, -2, 0, 1, 2, 3, 5, 6, 9, 10, 14, 15, 24, 25, np.nan]
+    assert list(P.situation({"air_yards": air}, len(air))["depth"]) == \
+        [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, -1]
+    yl = [1, 5, 6, 10, 11, 20, 21, 99]
+    assert list(P.situation({"yl": yl}, len(yl))["zone"]) == [0, 0, 1, 1, 2, 2, 3, 3]
+    down = [1, 2, 3, 4, 3, 3, 3, 4, np.nan, 0]
+    togo = [10, 3, 1, 3, 4, 6, 7, 15, 10, 0]
+    assert list(P.situation({"down": down, "togo": togo}, len(down))["down"]) == [0, 1, 2, 2, 3, 3, 4, 4, -1, -1]
+    # Quarter, seconds left in the half, the offence's lead.
+    state = [(1, 900, 0, 0), (2, 120, 3, 1), (2, 121, 3, 0), (4, 100, -20, 4), (4, 100, 10, 2), (4, 100, 8, 1),
+             (4, 600, -16, 2), (4, 600, 8, 0), (3, 500, 17, 3), (3, 500, -16, 0), (5, 60, 0, 0), (np.nan, 60, 0, -1)]
+    qtr, hs, diff, want = (list(x) for x in zip(*state))
+    assert list(P.situation({"qtr": qtr, "half_sec": hs, "diff": diff}, len(qtr))["state"]) == want
+    got = P.situation({"personnel": [0, 3, 4, np.nan, 7, -1], "shotgun": [0, 1, np.nan, 1, 0, 1]}, 6)
+    assert list(got["personnel"]) == [0, 3, 4, -1, -1, -1] and list(got["shotgun"]) == [0, 1, -1, 1, 0, 1]
+    assert all((v == -1).all() for v in P.situation({}, 3).values())
+
+
+def test_pick_follows_the_weights():
+    w = np.array([[1.0, 3.0, 0.0, 6.0]])
     u = np.random.default_rng(0).random(200000)
-    for depth in range(P.N_AIR + 1):
-        picks = P._pick(np.repeat(table[0, 0, depth][None], len(u), axis=0), u)
-        w = r.targets[0, 0, :, depth] if depth < P.N_AIR else r.targets[0, 0].sum(axis=1)
-        share = np.bincount(picks, minlength=len(w)) / len(u)
-        assert np.abs(share - w / w.sum()).max() < 0.005
-    # A depth nobody is thrown to at falls back on everyone's targets; nobody to pick gives -1.
-    w = np.zeros((1, 1, 3, 2))
-    w[0, 0, :, 0] = [1.0, 3.0, 0.0]
-    t = P._cumulative(w)
-    assert np.allclose(t[0, 0, 1], t[0, 0, 2]) and np.allclose(t[0, 0, 1], [0.25, 1.0, 1.0])
+    share = np.bincount(P._pick(np.repeat(w, len(u), axis=0), u), minlength=4) / len(u)
+    assert np.abs(share - w[0] / w[0].sum()).max() < 0.005 and share[2] == 0
     assert (P._pick(np.zeros((4, 3)), np.full(4, 0.5)) == -1).all()
 
 
+def test_weights_multiply_the_lifts_in_the_plays_levels():
+    r = one_game(lifts={"WR": {"t_depth7": 2.0, "t_zone0": 0.5}, "TE": {"t_personnel3": 3.0},
+                        "RB": {"c_down2": 0.25}})
+    box = P.Box(r, np.random.default_rng(0), exit_rate={})
+    g, s = np.zeros(3, dtype=int), np.zeros(3, dtype=int)
+    levels = unknown_levels(3)
+    levels["depth"] = np.array([7, 7, -1])
+    levels["zone"] = np.array([0, 3, 0])
+    levels["personnel"] = np.array([3, 0, 3])
+    pos = r.position[0, 0]
+    wr, te = pos == "WR", pos == "TE"
+    expect = np.tile(r.targets[0, 0], (3, 1))
+    expect[0, wr] *= 2.0 * 0.5                  # 25+ yards, at the goal line, in 13 personnel
+    expect[0, te] *= 3.0
+    expect[1, wr] *= 2.0                        # 25+ yards, far from the goal line, in 11
+    expect[2, wr] *= 0.5                        # depth unknown, at the goal line, in 13
+    expect[2, te] *= 3.0
+    assert np.allclose(box._weights("targets", g, s, levels), expect)
+    short = unknown_levels(1)
+    short["down"] = np.array([2])
+    expect = r.carries[0, 0] * np.where(pos == "RB", 0.25, 1.0)
+    assert np.allclose(box._weights("carries", g[:1], s[:1], short)[0], expect)
+
+
+def test_targets_and_carries_follow_the_situation():
+    """A tight end nobody throws to deep gets none of the deep throws, backs lifted at the goal
+    line get more of the carries there, and the counts by situation say so."""
+    r = one_game(lifts={"TE": {"t_depth7": 0.0}, "RB": {"c_zone0": 3.0}})
+    box = P.Box(r, np.random.default_rng(7), exit_rate={}, track=True)
+    m = 40000
+    g, s = np.zeros(m, dtype=int), np.zeros(m, dtype=int)
+    pos = r.position[0, 0]
+    box.on_play(g, s, plays(m, air_yards=np.full(m, 30.0)))
+    t = box.stats["targets"][0, 0]
+    w = r.targets[0, 0] * (pos != "TE")
+    assert t[pos == "TE"].sum() == 0 and np.abs(t / m - w / w.sum()).max() < 0.01
+    counts = box.situations["targets"][0, 0]
+    assert np.array_equal(counts[:, P.TARGET_AT["depth"] + 7], t)
+    assert np.array_equal(counts[:, P.TARGET_AT["zone"] + 3], t)       # 50 yards out
+    assert counts[:, P.TARGET_AT["down"]:].sum() == 0                  # nothing else known
+    box.on_play(g, s, plays(m, event=np.full(m, CODE["run"]), yl=np.full(m, 3.0)))
+    c = box.stats["carries"][0, 0]
+    w = r.carries[0, 0] * np.where(pos == "RB", 3.0, 1.0)
+    assert np.abs(c / m - w / w.sum()).max() < 0.01
+    assert np.array_equal(box.situations["carries"][0, 0, :, P.CARRY_AT["zone"]], c)
+
+
 def test_box_credits_each_play_to_its_players():
-    r = one_game()
+    r = one_game(lifts={"RB": {"t_depth6": 0.0}})
     box = P.Box(r, np.random.default_rng(1), exit_rate={})
     g, s = np.zeros(1, dtype=int), np.zeros(1, dtype=int)
     slots = list(r.player[0, 0])
 
     def line(name, who):
         return box.stats[name][0, 0, slots.index(who)]
-    # A 25-yard touchdown pass.
+    # A 25-yard touchdown pass, thrown 20 yards in the air.
     box.on_play(g, s, plays(1, complete=[1], scored=[True], yards=[25.0], air_yards=[20.0]))
     assert line("pass_att", "qb0") == 1 and line("pass_yards", "qb0") == 25 and line("pass_td", "qb0") == 1
     assert box.stats["receptions"][0, 0].sum() == 1 and box.stats["rec_yards"][0, 0].sum() == 25
     assert box.stats["rec_td"][0, 0].sum() == 1 and box.stats["targets"][0, 0].sum() == 1
     caught = int(np.argmax(box.stats["receptions"][0, 0]))
-    assert r.targets[0, 0, caught, 2] > 0                 # a deep throw goes to someone thrown deep to
+    assert r.position[0, 0, caught] in ("WR", "TE")       # nobody throws a back a 15-24 yard pass here
     # A throw away (no target) and an interception: the quarterback's line only.
     g2, s2 = np.zeros(2, dtype=int), np.zeros(2, dtype=int)
     box.on_play(g2, s2, plays(2, target=[0, 1], interception=[0, 1]))
@@ -139,6 +212,19 @@ def test_two_point_tries_go_to_passer_and_receiver_or_to_a_runner():
     assert box.stats["two_pt"][0, 1].sum() == 0
 
 
+def test_two_point_tries_pick_as_at_the_goal_line_on_a_short_third_down():
+    """Receivers nobody throws to at the goal line, a tight end nobody throws to on a short third
+    down and backs who never carry at the goal line: the backs catch every try thrown, and the
+    quarterback runs in the rest."""
+    r = one_game(lifts={"WR": {"t_zone0": 0.0}, "TE": {"t_down2": 0.0}, "RB": {"c_zone0": 0.0}})
+    box = P.Box(r, np.random.default_rng(5), exit_rate={})
+    m = 8000
+    box.on_try(np.zeros(m, dtype=int), np.zeros(m, dtype=int))
+    pos, tries = r.position[0, 0], box.stats["two_pt"][0, 0]
+    assert tries[(pos == "WR") | (pos == "TE")].sum() == 0 and tries[r.passer[0, 0]] == m
+    assert abs(tries[pos == "RB"].sum() / m - P.TRY_PASS) < 0.025
+
+
 def test_draftkings_points():
     s = {k: np.zeros(3) for k in P.STATS}
     s["pass_yards"] = np.array([300.0, 299.0, 0.0])
@@ -170,12 +256,15 @@ def fitted():
 @needs_data
 def test_simulated_lines_add_up(fitted):
     """Over simulated games the players' lines add up to the team's: every completion is a
-    reception, the quarterback's yards are the receivers', touchdowns and carries match."""
+    reception, the quarterback's yards are the receivers', touchdowns and carries match; and
+    every target is counted in its situation."""
     events, model = fitted
     assert events.loc[events["event"] == "pass", "target"].mean() > 0.9
     n = 300
-    r = P.Rosters.from_frame(pd.concat([roster_rows(g, s) for g in range(n) for s in (0, 1)]), n)
-    box = P.Box(r, np.random.default_rng(5))
+    lifts = {"RB": {"t_depth6": 0.0, "t_depth7": 0.0, "c_down2": 0.5}, "WR": {"t_zone0": 1.5},
+             "TE": {"t_personnel3": 2.0}}
+    r = P.Rosters.from_frame(pd.concat([roster_rows(g, s, lifts=lifts) for g in range(n) for s in (0, 1)]), n)
+    box = P.Box(r, np.random.default_rng(5), track=True)
     stats, _ = simulate(model, n, np.random.default_rng(6), on_play=box.on_play, on_try=box.on_try)
     b = box.stats
     assert np.array_equal(b["completions"].sum(axis=2).T, stats["completions"])
@@ -193,6 +282,15 @@ def test_simulated_lines_add_up(fitted):
     assert b["two_pt"].sum() > 0
     points = P.draftkings(b)
     assert points.shape == (n, 2, r.player.shape[2]) and points[:, :, 0].mean() > 10
+    # Every target has a field zone and a down; most have a depth, a personnel group and a formation.
+    counts = box.situations["targets"]
+    for dim in P.TARGET_DIMS:
+        known = counts[..., P.TARGET_AT[dim]:P.TARGET_AT[dim] + len(P.SITUATIONS[dim])].sum(axis=-1)
+        if dim in ("zone", "down"):
+            assert np.array_equal(known, b["targets"]), dim
+        assert known.sum() > 0.8 * b["targets"].sum(), dim
+    deep = counts[..., P.TARGET_AT["depth"] + 6] + counts[..., P.TARGET_AT["depth"] + 7]
+    assert deep[r.position == "RB"].sum() == 0 and deep.sum() > 0
 
 
 def test_real_lines_and_usage_from_plays():
@@ -215,33 +313,124 @@ def test_real_lines_and_usage_from_plays():
     assert lines.loc["q", "two_pt"] == 1 and lines.loc["t", "targets"] == 1 and lines.loc["t", "receptions"] == 0
     assert lines.loc["r", "carries"] == 2 and lines.loc["r", "rush_td"] == 1 and lines.loc["r", "fumbles_lost"] == 1
     counts = Ro.usage_counts(pp).set_index("player")
-    assert counts.loc["w", "t2"] == 1 and counts.loc["t", "t1"] == 1
-    assert counts.loc["r", "r0"] == 1 and counts.loc["r", "r1"] == 1 and counts.loc["q", "db"] == 5
+    assert counts.loc["w", "targets"] == 1 and counts.loc["t", "targets"] == 1 and counts.loc["r", "carries"] == 2
+    assert counts.loc["q", "db"] == 5 and counts.loc["q", "carries"] == 0     # a scramble is no designed carry
 
 
 def test_each_game_gets_the_players_share_from_their_other_games():
     roster = pd.DataFrame({"game": ["g1", "g2", "g3", "g1", "g2"], "season": 2025, "week": [1, 2, 3, 1, 2],
                            "team": "A", "player": ["w", "w", "w", "x", "x"], "position": "WR", "snaps": 30})
     counts = pd.DataFrame({"game": ["g1", "g2", "g3", "g1"], "team": "A", "player": ["w", "w", "w", "x"],
-                           "t0": [0, 0, 0, 0], "t1": [6, 3, 0, 2], "t2": [0, 0, 0, 0], "r0": 0, "r1": 0, "db": 0})
+                           "targets": [6, 3, 0, 2], "carries": 0, "db": 0})
     exp = Ro.expected_usage(roster, counts, prior_games=1.0).set_index(["game", "player"])
-    prior = 0.25 * 1.5                       # a wide receiver's intermediate targets before any record
-    assert np.isclose(exp.loc[("g1", "w"), "t1"], (3 + 0 + prior) / 3)
-    assert np.isclose(exp.loc[("g3", "w"), "t1"], (6 + 3 + prior) / 3)
-    assert np.isclose(exp.loc[("g1", "x"), "t1"], (0 + prior) / 2)
+    prior = 0.25 * 2.8                       # a wide receiver's targets a game before any record
+    assert np.isclose(exp.loc[("g1", "w"), "targets"], (3 + 0 + prior) / 3)
+    assert np.isclose(exp.loc[("g3", "w"), "targets"], (6 + 3 + prior) / 3)
+    assert np.isclose(exp.loc[("g1", "x"), "targets"], (0 + prior) / 2)
+    assert np.isclose(exp.loc[("g1", "x"), "carries"], 0.25 * 0.05 / 2)
     assert exp.loc[("g1", "w"), "games"] == 2
 
 
 def test_roles_follow_the_shares():
     exp = pd.DataFrame({"game": "g", "team": "A", "player": ["q1", "q2", "a", "b", "c", "d", "e", "f"],
                         "position": ["QB", "QB", "WR", "WR", "WR", "RB", "RB", "TE"],
-                        "t0": [0, 0, 1, 2, 0.5, 1, 0.2, 1], "t1": [0, 0, 3, 5, 0.5, 0, 0, 2], "t2": 0.0,
-                        "r0": [2, 5, 0, 0, 0, 12, 3, 0], "r1": 0.0, "db": [35, 2, 0, 0, 0, 0, 0, 0],
-                        "games": 8})
+                        "targets": [0, 0, 4, 7, 1, 1, 0.2, 3], "carries": [2, 5, 0, 0, 0, 12, 3, 0],
+                        "db": [35, 2, 0, 0, 0, 0, 0, 0], "games": 8})
     got = Ro.assign_roles(exp).set_index("player")
     assert got.loc["q1", "passer"] and not got.loc["q2", "passer"]
     assert [got.loc[p, "role"] for p in ("q1", "b", "a", "c", "d", "e", "f", "q2")] == \
         ["QB", "WR1", "WR2", "WR3", "RB1", "RB2", "TE1", ""]
+    classes = Ro.role_class(pd.DataFrame({"role": ["QB", "", "", "WR1", "", ""],
+                                          "position": ["QB", "QB", "FB", "WR", "TE", "OL"]}))
+    assert list(classes) == ["QB", "QBx", "RBx", "WR1", "TEx", "OTH"]
+
+
+PLAYERS = [("q", "QB", "QB", 0.0, 3.0), ("w1", "WR", "WR1", 8.0, 0.0), ("w2", "WR", "WR2", 5.0, 0.0),
+           ("t1", "TE", "TE1", 4.0, 0.0), ("r1", "RB", "RB1", 3.0, 12.0)]
+
+
+def lift_data(games=8, seed=0):
+    """Real-like plays of two teams meeting `games` times, and the players' weights (exp). Team
+    A throws deep to w1 and short to t1; team B the other way round. Both teams' running backs
+    get every carry at the goal line and the quarterbacks every carry on a short third down."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for g in range(games):
+        for team in ("A", "B"):
+            deep_to, short_to = ("w1", "t1") if team == "A" else ("t1", "w1")
+            for _ in range(60):
+                air = rng.choice([-4.0, 3.0, 12.0, 30.0])
+                if air == 30.0:
+                    who = deep_to if rng.random() < 0.7 else rng.choice(["w1", "w2", "t1"])
+                elif air == 3.0:
+                    who = short_to if rng.random() < 0.6 else rng.choice(["w1", "w2", "t1", "r1"])
+                else:
+                    who = rng.choice(["w1", "w2", "t1", "r1"])
+                rows.append((f"g{g}", team, "pass", who, None, air, rng.choice([3.0, 15.0, 50.0]), 1 + rng.integers(3),
+                             rng.choice([2.0, 8.0])))
+            for _ in range(30):
+                yl, down, togo = rng.choice([3.0, 50.0]), 1 + rng.integers(3), rng.choice([2.0, 8.0])
+                short = down == 3 and togo == 2.0
+                who = "q" if short and yl > 5 else "r1" if yl <= 5 or rng.random() < 0.85 else "q"
+                rows.append((f"g{g}", team, "run", None, who, np.nan, yl, down, togo))
+    pp = pd.DataFrame(rows, columns=["game", "team", "event", "receiver", "rusher", "air_yards", "yl", "down", "togo"])
+    pp = pp.assign(qtr=1.0, half_sec=900.0, diff=0.0, shotgun=1.0, personnel=0.0)
+    exp = pd.DataFrame([(f"g{g}", 2025, team, f"{team}{p}", pos, role, t, c)
+                        for g in range(games) for team in ("A", "B") for p, pos, role, t, c in PLAYERS],
+                       columns=["game", "season", "team", "player", "position", "role", "targets", "carries"])
+    for who in ("receiver", "rusher"):
+        pp[who] = np.where(pp[who].notna(), pp["team"] + pp[who].fillna(""), None)
+    return pp, exp
+
+
+def test_situational_lifts_find_who_gets_the_ball_where():
+    pp, exp = lift_data()
+    out = Ro.situational_lifts(pp, exp).set_index(["game", "player"])
+    deep, short = "t_depth7", "t_depth3"
+    # A player's own lifts by depth: A's first receiver is A's deep threat, B's is not.
+    assert out.loc[("g0", "Aw1"), deep] > 1.3 > 1.0 > out.loc[("g0", "Bw1"), deep]
+    assert out.loc[("g0", "Bt1"), deep] > 1.3 and out.loc[("g0", "At1"), short] > out.loc[("g0", "At1"), deep]
+    # A role's lifts: the backs carry at the goal line, the quarterbacks on a short third down.
+    assert out.loc[("g0", "Ar1"), "c_zone0"] > 1.0 > out.loc[("g0", "Aq"), "c_zone0"]
+    assert out.loc[("g0", "Aq"), "c_down2"] > 2.0 and out.loc[("g0", "Ar1"), "c_down2"] < 1.0
+    # Outside depth a lift is the role's, the same for both teams' players in the role.
+    role_only = [c for c in P.lift_columns("targets") + P.lift_columns("carries") if not c.startswith("t_depth")]
+    for p in ("w1", "w2", "t1", "r1", "q"):
+        assert np.allclose(out.loc[("g3", f"A{p}"), role_only].to_numpy(float),
+                           out.loc[("g3", f"B{p}"), role_only].to_numpy(float)), p
+    # Shrinking own lifts all the way gives the role's.
+    flat = Ro.situational_lifts(pp, exp, kappa={"targets": {"depth": 1e9}}).set_index(["game", "player"])
+    assert np.isclose(flat.loc[("g0", "Aw1"), deep], flat.loc[("g0", "Bw1"), deep])
+
+
+def test_each_games_lifts_come_from_the_other_games():
+    """Change who got the ball in one game: that game's lifts stay as they were (with no rounds
+    of fitting the dimensions against each other, where nothing else moves them), and the other
+    games' lifts move."""
+    pp, exp = lift_data()
+    before = Ro.situational_lifts(pp, exp, rounds=0).set_index(["game", "player"])
+    changed = pp.copy()
+    in_g0 = (changed["game"] == "g0") & (changed["event"] == "pass")
+    changed.loc[in_g0, "receiver"] = changed.loc[in_g0, "team"] + "w2"
+    after = Ro.situational_lifts(changed, exp, rounds=0).set_index(["game", "player"])
+    cols = P.lift_columns("targets") + P.lift_columns("carries")
+    assert np.allclose(before.loc["g0", cols].to_numpy(float), after.loc["g0", cols].to_numpy(float))
+    assert not np.allclose(before.loc["g1", cols].to_numpy(float), after.loc["g1", cols].to_numpy(float))
+    assert after.loc[("g1", "Aw2"), "t_depth7"] > before.loc[("g1", "Aw2"), "t_depth7"]
+
+
+def test_situation_counts_by_role_and_team():
+    pp, exp = lift_data(games=2)
+    counts = Ro.situation_counts(pp, exp).set_index(["game", "team", "role"])
+    g0 = pp[(pp["game"] == "g0") & (pp["team"] == "A")]
+    passes = g0[g0["event"] == "pass"]
+    zone = [f"nt_zone{i}" for i in range(len(P.SITUATIONS["zone"]))]
+    assert counts.loc[("g0", "A", "TEAM"), zone].sum() == len(passes)
+    deep_to_w1 = (passes["receiver"] == "Aw1") & (passes["air_yards"] == 30)
+    assert counts.loc[("g0", "A", "WR1"), "nt_depth7"] == deep_to_w1.sum()
+    runs = g0[g0["event"] == "run"]
+    sneaks = (runs["rusher"] == "Aq") & (runs["down"] == 3) & (runs["togo"] == 2)
+    assert counts.loc[("g0", "A", "QB"), "nc_down2"] == sneaks.sum()
 
 
 @needs_data

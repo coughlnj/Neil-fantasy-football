@@ -89,14 +89,18 @@ def run_players(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nfl
     games = games[(games["season_type"] == "REG")].dropna(subset=["spread_line", "total_line"])
     model = M.fit(T.with_line_offsets(events, games), recent_seasons=seasons[-2:])
     log(f"fitted on {len(seasons)} seasons in {time.time() - t:.0f}s")
-    pp = Ro.read_player_plays(pbp_dir, seasons)
+    pp = Ro.read_player_plays(pbp_dir, seasons, nflverse_dir)
     exp = Ro.assign_roles(Ro.expected_usage(Ro.who_played(nflverse_dir, seasons), Ro.usage_counts(pp)))
+    exp = Ro.situational_lifts(pp, exp)
+    log(f"players' shares and lifts ({time.time() - t:.0f}s)")
     exp = exp[exp["game"].isin(games["game"])]
-    real = Ro.real_roles(exp, Ro.real_lines(pp), Ro.real_defences(events[events["game"].isin(games["game"])]))
+    real = Ro.real_roles(exp, Ro.real_lines(pp), Ro.real_defences(events[events["game"].isin(games["game"])]),
+                         Ro.situation_counts(pp, exp))
     sim = Ro.replay_players(model, H.name_teams(events, games), games, exp, seasons, reps=reps, seed=seed,
                             log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
     return {"model": model, "real": real, "sim": sim, "roles": Ro.role_table(real, sim),
-            "lines": Ro.line_table(real, sim), "pairs": Ro.pair_table(real, sim, seed=seed)}
+            "lines": Ro.line_table(real, sim), "pairs": Ro.pair_table(real, sim, seed=seed),
+            "situations": Ro.situation_table(real, sim)}
 
 
 def main(argv=None):
@@ -130,6 +134,8 @@ def main(argv=None):
         print(out["lines"].round(3).to_string())
         print("\n== how roles' points move together (correlation; sd: the real figure's, games resampled)")
         print(out["pairs"].round(3).to_string())
+        print("\n== each role's share of the team's targets and designed carries in each situation")
+        print(out["situations"].round(3).to_string())
         return
     if args.command == "teams":
         out = run_teams(args.pbp_dir, args.seasons, reps=args.reps, seed=args.seed)

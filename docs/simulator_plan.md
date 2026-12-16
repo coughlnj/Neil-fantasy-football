@@ -26,7 +26,7 @@ its own.
 pip install -e ".[dev,sim]"
 python -m scrimmage check                    # fit, replay 2025-26, report (several minutes)
 python -m scrimmage teams                    # team habits, real against simulated (about 3 minutes)
-python -m scrimmage players                  # players by role (about 4 minutes)
+python -m scrimmage players                  # players by role (about 3 minutes)
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 ```
@@ -83,8 +83,8 @@ together (gap 3).
 
 `players` compares the players (phase 3, `scrimmage/roles.py`): every 2021–26 regular-season
 game with a line is replayed as in `teams`, with the players who took an offensive snap in it,
-and their DraftKings points, box-score lines and correlations are compared by role, real
-against simulated (see phase 3).
+and their DraftKings points, box-score lines, correlations and shares of the ball in each
+situation are compared by role, real against simulated (see phase 3).
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -455,24 +455,32 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   centred where it is played so that its share over games stays the habit's, and its seconds
   before huddled snaps by one of 0.78 seconds that goes against it (correlation −0.33),
   plus one of 0.40 seconds that both offences share.
-- **Players** (`scrimmage/players.py`; phase 3 step 1). Teams play the games; players are
-  credited after each play by a layer with random numbers of its own, so a game plays the same
-  with it or without it. Each side of a game has its players, each with a share of the team's
-  targets at three depths (2 yards or less in the air, 3 to 12, more than 12) and of its
-  carries outside the opponent's 5 and inside it, and one quarterback who throws. A dropback
-  thrown to a receiver goes to a player drawn by the weights at its depth, and a run to one
-  drawn by those of its zone; scrambles and sacks are the quarterback's, and a fumble lost is
+- **Players** (`scrimmage/players.py`; phase 3 steps 1 and 2). Teams play the games; players
+  are credited after each play by a layer with random numbers of its own, so a game plays the
+  same with it or without it. Each side of a game has its players, each with a share of the
+  team's targets and of its designed carries (what they had a game in the team's other games
+  that season) and lifts in each situation, and one quarterback who throws. A dropback thrown
+  to a receiver goes to a player drawn by their targets times their lifts in the play's
+  situation: its depth (eight bands of air yards), the field zone (inside the 5, 6 to 10, 11
+  to 20, farther out), the down and distance (first, second, or third and fourth with 1–3, 4–6
+  or 7 or more to go), the state of the game (normal; the last two minutes of a half; the
+  fourth quarter 9 to 16 points apart; the third quarter 17 or more apart; the fourth 17 or
+  more apart), the offence's personnel group and whether it is in shotgun. A designed run goes
+  to one drawn the same way by their carries, in all but the depth. The lifts are their role's
+  (`roles.situational_lifts`, over 2021–26), and by depth their own, shrunk toward their
+  role's (phase 3 step 2). Scrambles and sacks are the quarterback's, and a fumble lost is
   charged to whoever had the ball. As in the old engine, running backs, wide receivers and
   tight ends leave 13%, 11% and 9% of games partway through, after a team play drawn evenly up
   to the 70th, and what would have gone to them goes to the first player below the starters at
   the position (the fourth wide receiver for any of the first three, the second tight end; for
   the first running back the second 64% of the time and the third 36%), or is drawn again when
   there is none. Quarterbacks don't leave games. A successful two-point try is a pass 66% of
-  the time, as 238 of 358 were in 2021–26 (to the quarterback and a receiver drawn over all
-  depths), and otherwise a run (a carrier drawn as inside the 5). Players score DraftKings
-  points as in the old engine, two-point conversions included, and each defence scores from
-  the engine's box score: sacks, takeaways, return touchdowns, safeties and the points it
-  allowed, leaving out the other side's defensive touchdowns, which its offence gave up.
+  the time, as 238 of 358 were in 2021–26 (to the quarterback and a receiver), and otherwise a
+  run, its receiver or runner drawn as on a short third down at the goal line. Players score
+  DraftKings points as in the old engine, two-point conversions included, and each defence
+  scores from the engine's box score: sacks, takeaways, return touchdowns, safeties and the
+  points it allowed, leaving out the other side's defensive touchdowns, which its offence gave
+  up.
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
@@ -3595,7 +3603,8 @@ receivers 1 to 3, the first tight end, and the defence. For each role, real agai
 - the box-score lines behind them: targets, receptions, carries, yards and touchdowns;
 - correlations of points between teammates (the quarterback with each receiver and back,
   receivers with each other, backs with their defence) and with opponents (the two
-  quarterbacks, a quarterback with the other team's receivers, a back with the other defence).
+  quarterbacks, a quarterback with the other team's receivers, a back with the other defence);
+- each role's share of the team's targets and designed carries in each situation (step 2).
 
 The phase has six steps, fixed now. A step is added only if the measure shows a miss that
 clearly changes players' DraftKings points; anything else goes to the known gaps.
@@ -3759,14 +3768,197 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
      two teams' receivers move together too little (+0.02 against +0.09), with the game's
      plays (gap 3); it matters to stacks that take a player from the other team, so if steps 2
      to 6 leave it, it is the case for a step of its own. The means are left to phase 4.
-2. **Shares by situation.** Next. Who gets the ball in the red zone and at the goal line, on
-   third down, in the two-minute drill, at each depth, and in each look (the participation
-   data shows who is on the field in each personnel group). Measure which of each player's
-   shares last from one half of a season to the other, and play those.
-3. **Each game's shares.** A player's share of the ball swings from game to game by more than
-   chance, and teammates' swings offset one another: when one receiver gets more targets, the
-   others get fewer. Measure how large the swings are and how teammates' go together, and draw
-   them for each game, as phase 2 draws each game's plan and tempo.
+2. **Shares by situation.** Done. Who gets the ball changes with the situation. A first
+   running back gets 33% of a team's throws 3 yards or more behind the line and about 1% of
+   those 10 yards or more downfield; the quarterback 23% of the designed carries on a third or
+   fourth down with 1 to 3 to go; the first tight end 28% of the targets in 13 personnel; and
+   in the fourth quarter of a game 17 or more points apart the second running back gets as
+   many carries as the first. What lasts from one half of a season to the other is the role's
+   share in each situation, and a player's own beyond it only by depth. The layer now draws
+   each target and designed carry by the player's share times lifts for the play's situation
+   (Players, under What the engine does now). The roles' shares in each situation follow real
+   ones, and the regulars' points move toward real: first running backs, wide receivers and
+   tight ends gain 1–4% in mean (second running backs lose 2%, toward real), and the wide
+   receivers' and tight ends' points spread wider, toward real. First running backs' receiving
+   touchdowns now fall short (0.075 a game against 0.109): real ones score on more of their
+   targets than others do in the same situation (step 4).
+   - **What lasts.** Each player's lifts were fitted on one half of each 2021–26 season and
+     scored on the other half's plays, by the log loss of who got each target (98,462 of them)
+     and designed carry (75,508). A lift is how much more or less of the ball a player gets at
+     a level of a situation (a band of depth, say) than their share gives them, the situations
+     fitted together. A role's lift is that of all the players in the role over the six
+     seasons (below the roles, by position: other quarterbacks, backs, receivers and tight
+     ends); a player's own is shrunk toward their role's by a pseudo-count of the targets or
+     carries their share gives them there.
+
+     | Who gets the ball, picked by | Targets: other half | Each game | Carries: other half | Each game |
+     |------------------------------|--------------------:|----------:|--------------------:|----------:|
+     | Their share alone | 2.0829 | 2.0829 | 1.1193 | 1.1193 |
+     | Their own lifts in every situation | 1.9428 | 1.9539 | 1.0958 | 1.1045 |
+     | – shrunk four times as hard | 1.9313 | 1.9265 | 1.0842 | 1.0784 |
+     | Their role's lifts | 1.9215 | 1.9170 | 1.0699 | 1.0652 |
+     | Their role's, and by depth their own (played) | 1.9178 | 1.9038 | 1.0699 | 1.0652 |
+
+     In the columns for each game, a game's lifts leave out its own plays, as the measure
+     plays them: a role's come from all the other games, a player's own from the team's other
+     games that season. A player's own lifts beyond their role's last only by depth: a deep
+     threat, a slot receiver, a back who catches screens. Added in any other situation, at
+     every pseudo-count tried, they predict the other half worse, for targets and carries
+     alike; even a quarterback's own share of the carries at the goal line or on short downs
+     gains less on the quarterbacks' carries than it loses on the rest. By depth a player's
+     own lift (pseudo-count 10) predicts the other half 0.0037 a target better than the
+     role's, and each game 0.0132 better.
+   - **The roles' shares in each situation** (the measure below; real / simulated):
+
+     | Share of the team's targets | Real | Simulated |
+     |-----------------------------|-----:|----------:|
+     | All: running back 1 / wide receiver 1 / tight end 1 | 0.104 / 0.243 / 0.152 | 0.096 / 0.235 / 0.148 |
+     | 3 or more yards behind the line: running back 1 | 0.328 | 0.301 |
+     | 1–2 yards: tight end 1 | 0.181 | 0.176 |
+     | 25 yards or more: wide receivers 1 / 2 / 3 | 0.331 / 0.267 / 0.163 | 0.321 / 0.248 / 0.153 |
+     | – tight end 1 | 0.063 | 0.066 |
+     | Inside the 5: wide receiver 1 / tight end 1 / running back 1 | 0.245 / 0.185 / 0.067 | 0.233 / 0.176 / 0.064 |
+     | 12 personnel: wide receiver 3 | 0.060 | 0.060 |
+     | 13 personnel: tight end 1 / wide receiver 3 | 0.280 / 0.025 | 0.263 / 0.025 |
+     | Fourth quarter, 17 or more apart: wide receiver 1 | 0.194 | 0.181 |
+
+     | Share of the team's designed carries: running back 1 / 2 / quarterback | Real | Simulated |
+     |------------------------------------------------------------------------|-----:|----------:|
+     | All | 0.587 / 0.243 / 0.058 | 0.563 / 0.257 / 0.057 |
+     | Inside the 5 | 0.578 / 0.201 / 0.131 | 0.551 / 0.222 / 0.129 |
+     | Third or fourth down, 1–3 to go | 0.421 / 0.203 / 0.227 | 0.424 / 0.224 / 0.208 |
+     | Last 2 minutes of a half | 0.557 / 0.231 / 0.109 | 0.532 / 0.245 / 0.098 |
+     | Fourth quarter, 17 or more apart | 0.329 / 0.333 / 0.032 | 0.359 / 0.352 / 0.036 |
+
+     Across each situation's levels the engine's shares move as real ones do. Of how far a
+     role's share at a level sits from its share over all of them, the engine misses by 8%
+     (depth) to 24% (the state of the game, personnel) of the real distance for targets, and
+     by 8% to 18% for carries. The regulars' shares sit a little under real ones in most
+     situations, as they do over all: the layer has them leave games on top of shares that
+     already include the games they left (step 5). On the real plays, the lifts hand each role
+     about its real share: first running backs 3.21 targets a game against 3.29 and 14.30
+     carries against 14.29, first wide receivers 7.82 targets against 7.72, first tight ends
+     4.85 against 4.84.
+   - **The change.**
+     - The engine's `on_play` record also carries the play's shotgun (0 or 1) and personnel
+       group (an index in `models.PERSONNEL`), as replayed. Games play as before.
+     - `players.SITUATIONS` names the situations' levels, and `players.situation` places plays
+       in them, the engine's or real ones. `Rosters` holds each player's targets and designed
+       carries a game and their lifts at every level; `Box` draws each target and designed
+       carry by share times lifts at the play's levels, and with `track` counts each player's
+       targets and carries at each level. A two-point try draws its receiver or runner as at
+       the goal line on a short third down.
+     - `roles.situational_lifts` fits the lifts: each situation in turn against the others,
+       over three rounds. A role's lift at a level is the targets (or carries) its players got
+       there over what the rest of the model gives them, over all the teams and seasons; by
+       depth each player has their own, (H + 10 m) / (E + 10) from the team's other games that
+       season, with H and E their own and m their role's (`roles.KAPPA`). Each game's lifts
+       are counted without that game's plays. The roles rank running backs by targets and
+       carries a game, wide receivers and tight ends by targets, as before; five of the 21,722
+       real role slots now break a tie the other way, so a few real figures differ from step
+       1's by 0.01. `roles.situation_counts` and `roles.situation_table` give the shares by
+       situation, which `python -m scrimmage players` now prints.
+   - **Results** (as at step 1; real / step 1 / step 2):
+
+     | DraftKings points | Mean | sd | 90th percentile | 99th percentile |
+     |-------------------|-----:|---:|----------------:|----------------:|
+     | Quarterback | 17.30 / 17.27 / 17.23 | 8.51 / 7.83 / 7.81 | 28.6 / 27.8 / 27.7 | 39.6 / 38.9 / 39.0 |
+     | Running back 1 | 14.71 / 13.14 / 13.33 | 9.06 / 8.42 / 8.38 | 27.2 / 24.6 / 24.9 | 41.2 / 38.9 / 38.8 |
+     | Running back 2 | 6.20 / 6.66 / 6.52 | 6.09 / 6.00 / 5.84 | 14.3 / 14.7 / 14.3 | 27.2 / 26.8 / 25.9 |
+     | Wide receiver 1 | 14.54 / 13.08 / 13.21 | 9.50 / 8.93 / 9.04 | 27.9 / 25.9 / 26.2 | 42.5 / 39.3 / 39.9 |
+     | Wide receiver 2 | 9.51 / 8.72 / 8.98 | 7.72 / 7.13 / 7.34 | 20.0 / 18.4 / 18.9 | 34.3 / 32.6 / 33.0 |
+     | Wide receiver 3 | 5.76 / 5.35 / 5.45 | 6.00 / 5.40 / 5.52 | 13.9 / 12.7 / 12.9 | 26.4 / 24.2 / 25.0 |
+     | Tight end 1 | 8.68 / 7.54 / 7.83 | 7.02 / 6.53 / 6.61 | 17.9 / 16.2 / 16.6 | 30.6 / 29.8 / 29.6 |
+     | Defence | 6.33 / 6.32 / 6.32 | 5.61 / 5.36 / 5.36 | 14.0 / 13.5 / 13.5 | 22.0 / 21.5 / 21.5 |
+
+     | A game | Real | Step 1 | Step 2 |
+     |--------|-----:|-------:|-------:|
+     | Quarterback: carries, scrambles included | 3.13 | 3.35 | 3.23 |
+     | – rushing yards | 17.7 | 19.3 | 18.5 |
+     | – rushing touchdowns | 0.183 | 0.162 | 0.171 |
+     | Running back 1: carries | 14.3 | 13.3 | 13.8 |
+     | – rushing yards | 62.3 | 55.6 | 58.0 |
+     | – rushing touchdowns | 0.478 | 0.451 | 0.472 |
+     | – targets | 3.29 | 3.03 | 3.03 |
+     | – receiving touchdowns | 0.109 | 0.118 | 0.075 |
+     | Running back 2: carries | 5.93 | 6.36 | 6.34 |
+     | – receiving touchdowns | 0.045 | 0.064 | 0.042 |
+     | Wide receiver 1: targets | 7.72 | 7.35 | 7.38 |
+     | – receiving yards | 64.2 | 57.8 | 58.2 |
+     | – receiving touchdowns | 0.385 | 0.350 | 0.363 |
+     | Wide receiver 2: targets | 5.32 | 4.89 | 5.07 |
+     | – receiving yards | 42.6 | 39.3 | 40.4 |
+     | Tight end 1: targets | 4.84 | 4.57 | 4.66 |
+     | – receiving yards | 36.2 | 31.7 | 32.4 |
+     | – receiving touchdowns | 0.248 | 0.197 | 0.220 |
+
+     | Correlation of DraftKings points | Real (± sd) | Step 1 | Step 2 |
+     |----------------------------------|------------:|-------:|-------:|
+     | Quarterback with running back 1 | +0.110 ± 0.016 | +0.120 | +0.085 |
+     | – with wide receiver 1 | +0.376 ± 0.016 | +0.385 | +0.397 |
+     | – with tight end 1 | +0.287 ± 0.017 | +0.278 | +0.290 |
+     | Running back 1 with running back 2 | −0.107 ± 0.017 | −0.120 | −0.135 |
+     | – with wide receiver 1 | +0.016 ± 0.016 | +0.021 | +0.009 |
+     | Wide receiver 1 with wide receiver 2 | +0.079 ± 0.019 | +0.021 | +0.023 |
+     | – with the defence | −0.015 ± 0.019 | −0.059 | −0.044 |
+     | Wide receiver 2 with wide receiver 3 | 0.000 ± 0.017 | +0.041 | +0.014 |
+     | Quarterback with the other team's running back 1 | +0.048 ± 0.019 | +0.001 | −0.002 |
+     | – with their tight end 1 | +0.068 ± 0.017 | +0.051 | +0.039 |
+     | Running back 1 with the other team's wide receiver 1 | −0.010 ± 0.018 | +0.017 | +0.006 |
+     | Wide receiver 1 with the other team's wide receiver 1 | +0.090 ± 0.028 | +0.023 | +0.033 |
+     | – with their defence | −0.201 ± 0.017 | −0.158 | −0.164 |
+
+     These are the correlations that moved by 0.01 or more, and the four that miss real by
+     more than 2 sd (seven at step 1): the first and second wide receivers, a quarterback with
+     the other team's first running back, the two teams' first wide receivers, and a first
+     wide receiver with the other defence. The other 13 of the 26 moved by less than 0.01. The
+     simulated figures average the two seeds, which differ by 0.022 on average (at most 0.050:
+     the two quarterbacks, +0.188 and +0.138).
+   - **Where the misses come from.**
+     - **First running backs' receiving touchdowns.** On the real targets of 2021–26 the lifts
+       would hand first running backs 0.084 receiving touchdowns a game against the 0.109 they
+       scored (by their shares alone, 0.148). Inside the 5 they get what they scored (0.030
+       against 0.031); outside it real backs score on more of their targets than their share
+       there gives them (0.077 against 0.054), about half of it on throws 10 yards or more
+       downfield, which real backs turn into touchdowns 2.5 times as often. The same holds for
+       quarterbacks' designed carries: real ones score 0.119 touchdowns a game on them, and
+       the lifts would hand them 0.089 (with the goal line split finer, at the 2 or at the 1,
+       0.092 to 0.093, and the log loss moves by less than 0.0005). The layer draws the player
+       by the play's situation alone, whatever the play's outcome; the engine knows the
+       outcome first, so step 4 can draw by it too.
+     - **The quarterback with the first running back.** +0.085 against +0.110 (step 1 +0.120).
+       With the first running back's receiving touchdowns, which count for both, taken out of
+       both players' points: real +0.047, step 1 +0.048, step 2 +0.036. About two-thirds of
+       the fall goes with those touchdowns.
+     - **Second running backs' spread.** Their points spread less than at step 1 (sd 5.84
+       against 6.09; step 1 6.00), with fewer receiving touchdowns, now as many as real ones'
+       (0.042 against 0.045; step 1 0.064).
+   - **Speed and tests.**
+     - The layer now weighs each pick by the play's situation, and the engine is about 7%
+       slower with it: timed in turn four times each, 2,000 games took 5.1 to 5.6 seconds with
+       it (5.40 on average) and 4.8 to 5.3 without (5.04). The lifts take about 2 seconds to
+       fit, and the measure about 3 minutes.
+     - `tests/test_players.py`, as at step 1 and also: a play's level in each situation; the
+       lift columns; weights multiply the lifts at a play's known levels; targets and carries
+       follow the lifts, and are counted at their levels; two-point tries are drawn as at the
+       goal line on a short third down; on a model fitted on 2025, every simulated target is
+       counted in a field zone and a down, and most at a depth, a personnel group and a
+       formation; fitted lifts find planted patterns (a deep threat on one team and not the
+       other, backs at the goal line, quarterbacks on short third downs); a role's lift is the
+       same for every player in the role; changing who got the ball in one game leaves that
+       game's lifts as they were; and the real counts by situation. The engine's tests pass as
+       before.
+   - **What's left.** Each game's shares don't swing (step 3). What players do with the ball
+     (step 4): the regulars' yards a target, and the touchdowns real first running backs score
+     on their targets and real quarterbacks on their carries beyond what their shares in the
+     situation give them. Players leave games on top of shares that already include it, and
+     the quarterback who throws doesn't change with the game: real teams' other quarterbacks
+     throw 3% of dropbacks in normal play and 20% in the fourth quarter of a game 17 or more
+     apart (step 5). The rest is as at step 1.
+3. **Each game's shares.** Next. A player's share of the ball swings from game to game by more
+   than chance, and teammates' swings offset one another: when one receiver gets more targets,
+   the others get fewer. Measure how large the swings are and how teammates' go together, and
+   draw them for each game, as phase 2 draws each game's plan and tempo.
 4. **What players do with the ball.** Catch rate, yards after the catch, yards per carry and
    touchdowns, each over what the play's situation and depth would give; and a quarterback's
    sacks, scrambles and interceptions. Measure what lasts, and play it.

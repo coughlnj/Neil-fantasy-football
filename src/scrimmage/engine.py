@@ -151,7 +151,8 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       does not say), scored, air_yards, yards (what a player is credited with: the real
       play's own yards, penalties after it left out; to the goal line on a touchdown; where
       it stopped when a touchdown from farther out falls short), gain (where the next snap
-      is), and the snap's yl, down, togo, qtr, half_sec and diff (the offence's lead).
+      is), the snap's yl, down, togo, qtr, half_sec and diff (the offence's lead), and the
+      play's shotgun (0/1) and personnel (index in models.PERSONNEL; NaN where unknown).
     on_try: optional callback(games, offence) for the two-point tries that succeed.
 
     threads: threads each decision model may use (None: as many as it likes). The models
@@ -899,7 +900,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
                            "target": column("target"), "scored": scored, "air_yards": column("air_yards"),
                            "yards": np.where(scored, yl[k], own), "gain": gain, "yl": yl[k].copy(),
                            "down": down[k].copy(), "togo": togo[k].copy(), "qtr": qtr[k].copy(), "half_sec": hs,
-                           "diff": diff})
+                           "diff": diff, "shotgun": column("shotgun"), "personnel": column("personnel")})
 
         dur = base_duration[event] + np.where((event == PASS) & (complete == 0), M.DURATION_BASE["incomplete"] - M.DURATION_BASE["pass"], 0.0)
         dur = dur + M.DURATION_PER_YARD * np.clip(np.abs(gain) - 10, 0, None) + M.DURATION_RETURN * lost
