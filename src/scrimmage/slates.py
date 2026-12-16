@@ -48,6 +48,14 @@ USAGE_SEASONS = 2        # earlier seasons a player's usage, lifts and record ar
 CHUNK = 4                # games played at once, to bound memory
 SKILL = ("QB", "RB", "FB", "WR", "TE")
 OUT = ("Out", "Doubtful")
+# Fitting each slate player's shares to their projection (phase 4 step 2; Season.fit).
+FIT_ROUNDS = 4           # rounds of simulated games that move the shares
+FIT_SIMS = 500           # plays of each game in a round
+FIT_POWER = 0.7          # a round moves a player's shares by their gap to this power
+QB_POWER = 0.3           # the starting quarterback's share is only his designed runs
+FIT_CLIP = 5.0           # the most a round moves a player's shares, either way
+SEED_SHARE = 0.25        # of their position's usual, for a slate player the games give no ball
+DST_FLOOR = -4.0         # the fewest DraftKings points a defence can score
 
 
 def canon(teams) -> pd.Series:
@@ -97,6 +105,7 @@ class Season:
     def __init__(self, season: int, pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse",
                  model: M.GameModel | None = None, qmap: T.QualityMap | None = None, seed: int = 0,
                  fit_seasons: int = FIT_SEASONS, log=lambda msg: None):
+        self.fit_rounds, self.fit_sims = FIT_ROUNDS, FIT_SIMS          # the share fit's (fit)
         started = time.time()
         self.season, self.seed = season, seed
         back = max(fit_seasons, USAGE_SEASONS)
@@ -299,15 +308,98 @@ class Season:
         return out
 
     # ------------------------------------------------------------------------------- playing
-    def play(self, week: int, slate: pd.DataFrame, n: int, seed: int = 0, log=lambda msg: None):
+    def play(self, week: int, slate: pd.DataFrame, n: int, seed: int = 0, log=lambda msg: None,
+             centre: bool | None = None):
         """Each slate player's DraftKings points in n plays of each of the week's games
-        (len(slate) by n), and one row per game (see the module's docstring)."""
+        (len(slate) by n), and one row per game (see the module's docstring). With centre (by
+        default, when the slate has projections: a `mean` column), each slate player's shares are
+        first fitted to their projection (fit) and their points then centred on it (centre_points);
+        self.report then holds each player's projection and simulated averages."""
         started = time.time()
         games = self.week_games(week)
         style = self.style(week, games)
         frame = self.lifts(week, self.players(week, slate, games))
         shifts = self.shifts(week, games, frame)
         log(f"{self.season} week {week}: habits, players and lifts ({time.time() - started:.0f}s)")
+        centre = "mean" in slate if centre is None else centre
+        self.report = None
+        if centre:
+            frame, self.report = self.fit(week, slate, games, style, frame, shifts, rounds=self.fit_rounds,
+                                          n=self.fit_sims, seed=seed)
+            log(f"{self.season} week {week}: shares fitted ({time.time() - started:.0f}s)")
+        scores, rows = self._play(week, slate, games, style, frame, shifts, n, seed, log=log)
+        if centre:
+            scores = self.centre_points(scores, slate)
+        log(f"{self.season} week {week}: {len(games)} games played {n} times ({time.time() - started:.0f}s)")
+        return scores, rows
+
+    def fit(self, week: int, slate: pd.DataFrame, games: pd.DataFrame, style: pd.DataFrame, frame: pd.DataFrame,
+            shifts: dict, rounds: int = FIT_ROUNDS, n: int = FIT_SIMS, seed: int = 0):
+        """frame with each slate player's targets and designed carries a game scaled toward their
+        projection (slate["mean"]), over `rounds` rounds of n plays of each game. A round moves a
+        back's, receiver's or tight end's shares by their gap (projection over simulated average)
+        over their team's (its backs', receivers' and tight ends' projections over their simulated
+        points), to the power FIT_POWER, so a team's points stay where its line puts them and only
+        its ball moves between its players; the starting quarterback's designed runs move by
+        QB_POWER. What the shares can't close is left to centre_points. A slate player the games
+        give no ball starts from SEED_SHARE of their position's usual. Also returns a report: each
+        slate player's projection and simulated average before the rounds (`start`)."""
+        f = frame.reset_index(drop=True).copy()
+        s = slate.reset_index(drop=True)
+        fkey = pd.MultiIndex.from_arrays([canon(f["team"]).to_numpy(), f["player"].to_numpy()])
+        rows = pd.Series(np.arange(len(f)), index=fkey)
+        rows = rows[~rows.index.duplicated()]
+        at = rows.reindex(pd.MultiIndex.from_arrays([canon(s["team"]).to_numpy(), s["gsis_id"].to_numpy()]))
+        found = at.notna().to_numpy()
+        at = at.fillna(-1).to_numpy(int)
+        proj = s["mean"].to_numpy(float)
+        position = s["position"].replace({"FB": "RB", "HB": "RB"}).to_numpy()
+        moves = found & np.isin(position, ("RB", "WR", "TE"))
+        starter = found & (position == "QB") & np.where(found, f["passer"].to_numpy(bool)[at], False)
+        empty = moves & (proj > 0) & np.where(found, (f["targets"] + f["carries"]).to_numpy()[at] <= 0, False)
+        for pos in ("RB", "WR", "TE"):
+            m = empty & (position == pos)
+            for col, usual in zip(Ro.USAGE, Ro.DEFAULT_USAGE[pos]):
+                f.loc[at[m], col] = SEED_SHARE * usual
+        team = canon(s["team"]).to_numpy()
+        start = None
+        for r in range(rounds):
+            scores, _ = self._play(week, s, games, style, f, shifts, n, seed=seed * 7919 + 101 + r)
+            sim = scores.mean(axis=1)
+            start = sim if start is None else start
+            own = pd.Series(proj[moves]).groupby(team[moves]).sum() / \
+                pd.Series(np.maximum(sim[moves], 0.0)).groupby(team[moves]).sum()
+            gap = proj / np.maximum(sim, 0.05) / own.reindex(team).fillna(1.0).to_numpy()
+            gap = np.clip(gap, 1.0 / FIT_CLIP, FIT_CLIP)
+            both = np.where(moves, gap ** FIT_POWER, 1.0)
+            f.loc[at[moves], "targets"] *= both[moves]
+            f.loc[at[moves | starter], "carries"] *= np.where(starter, gap ** QB_POWER, both)[moves | starter]
+        report = s[[c for c in ("gsis_id", "name", "position", "team", "mean") if c in s]].copy()
+        report["start"] = start if start is not None else np.nan
+        return f, report
+
+    def centre_points(self, scores: np.ndarray, slate: pd.DataFrame) -> np.ndarray:
+        """Each slate player's points centred on their projection (slate["mean"]): a player's
+        scaled by their projection over their simulated average; a defence's, which can be
+        negative, moved by the difference (and held at DST_FLOOR). A player the games give less
+        than a quarter of their projection is scaled by 4 at most. Adds each player's simulated
+        average (`own`) and the scale or move to self.report."""
+        proj = slate["mean"].to_numpy(float)
+        own = scores.mean(axis=1).astype(float)
+        dst = (slate["position"] == "DST").to_numpy()
+        scale = np.where(dst, 1.0, np.where(own > 0, proj / np.maximum(own, 1e-9), 1.0))
+        scale = np.clip(scale, 0.0, 4.0)
+        move = np.where(dst, proj - own, 0.0)
+        out = scores * scale[:, None].astype(np.float32) + move[:, None].astype(np.float32)
+        out[dst] = np.maximum(out[dst], DST_FLOOR)
+        if self.report is not None:
+            self.report["own"], self.report["scale"], self.report["move"] = own, scale, move
+        return out
+
+    def _play(self, week: int, slate: pd.DataFrame, games: pd.DataFrame, style: pd.DataFrame, frame: pd.DataFrame,
+              shifts: dict, n: int, seed: int, log=lambda msg: None):
+        """The week's games played n times each with these players: each slate player's points
+        and the games' rows (play)."""
         index = {}
         for i, (team, pid, pos) in enumerate(zip(canon(slate["team"]), slate["gsis_id"], slate["position"])):
             index.setdefault((team, "DST" if pos == "DST" else pid), []).append(i)
@@ -355,5 +447,4 @@ class Season:
         if missing:
             log(f"{self.season} week {week}: {missing} slate players not in the week's games (left at 0)")
             scores[np.isnan(scores[:, 0])] = 0.0
-        log(f"{self.season} week {week}: {len(games)} games played {n} times ({time.time() - started:.0f}s)")
         return scores, pd.DataFrame(rows)

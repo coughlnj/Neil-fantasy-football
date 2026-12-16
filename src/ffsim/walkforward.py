@@ -134,8 +134,10 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
     team_spread, each team's total in the default and hybrid simulators gets the spread past
     teams showed (teamspread.py), fitted on seasons before the one simulated. The scrimmage
     engine plays each week's games snap by snap (scrimmage.slates), with a game model fitted on
-    the seasons before and habits and shares from earlier games; it also writes games.csv, each
-    game's simulated points and chance of a home win beside the moneyline's."""
+    the seasons before and habits and shares from earlier games, each player's shares fitted to
+    their projection and their points centred on it; it also writes games.csv, each game's
+    simulated points and chance of a home win beside the moneyline's, and fit.csv, each slate
+    player's projection beside Scrimmage's averages before (`start`) and after (`own`) the fit."""
     from .pbp.data import load_pbp
     from .pbp.models import fit_game_model
     from .pbp.slate import simulate_slate_pbp
@@ -188,6 +190,10 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
                 results["scrimmage"], games = season_sim.play(week, slate, n_sims, seed=seed + week)
                 path = os.path.join(out_dir, "games.csv")
                 games.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
+                if season_sim.report is not None:
+                    fit = season_sim.report.assign(season=season, week=week, actual=actual.to_numpy())
+                    path = os.path.join(out_dir, "fit.csv")
+                    fit.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
             for engine, scores in results.items():
                 for name, frame in zip(("players", "pairs", "stacks"), score_week(slate, actual, scores, engine, season, week)):
                     path = os.path.join(out_dir, f"{name}.csv")

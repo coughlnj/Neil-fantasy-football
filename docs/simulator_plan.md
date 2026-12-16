@@ -28,7 +28,7 @@ python -m scrimmage check                    # fit, replay 2025-26, report (seve
 python -m scrimmage teams                    # team habits, real against simulated (about 3 minutes)
 python -m scrimmage players                  # players by role (about 4 minutes)
 ffsim walkforward --seasons 2023 2025 --engines default hybrid scrimmage --out out/wf
-                                             # slates on past weeks (phase 4; about 50 minutes a season)
+                                             # slates on past weeks (phase 4; about 80 minutes a season)
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
@@ -541,7 +541,12 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   quarterback who has not played gets nothing: he only takes over). Where a position is short
   of what the team has given it (a regular out), 60% of the shortfall goes to its players, as in
   the players measure. Lifts come from the plays before the week, and the starter's own sack
-  and scramble rates move his team's habits as in the measure.
+  and scramble rates move his team's habits as in the measure. A slate with projections
+  centres each player on theirs (step 2): four rounds of 500 plays of each game first move
+  each back's, receiver's and tight end's targets and designed carries until their share of
+  their team's points is their projection's (the starting quarterback's designed runs move
+  too), each team's points left on its line; after the week is played, each player's points
+  are scaled to their projection, and a defence's moved to it.
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
@@ -5341,12 +5346,200 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
      projections, which a mix with Scrimmage's own beats. Its ranges are about 4% narrow (6%
      for quarterbacks): step 3 fits each player's floor and ceiling. The two pairs and the
      lopsided games go to the known gaps if they last through steps 2 and 3.
-2. **Each player's average on their projection.** Each slate player's targets and carries a
-   game are scaled, over rounds of simulated games, until their simulated average meets their
-   projection, as the old engine's fit did, with each team's points left on its line. What
-   shares can't close (a team projected for more than its line gives it) is closed by scaling
-   the player's points. Measured: how far shares get on their own, and the walk-forward with
-   every engine centred on the same projections.
+2. **Each player's average on their projection.** Done. Before Scrimmage plays a slate's week,
+   four rounds of simulated games move each back's, receiver's and tight end's share of their
+   team's ball toward what their projection asks, each team's points left on its line; after
+   the week is played, each player's points are scaled to their projection. Over every week
+   from 2023 to week 13 of 2026 the shares take the median gap between a player's simulated
+   average and their projection, within their team, from about 0.2 (log; 0.27 for tight ends)
+   to 0.03, and the scaling closes the rest: how far each team's projections are from its line
+   (0.13, sd, on the walk-forward's projections). With all three simulators centred on the
+   same projections, Scrimmage's ranges still score best at every position but defences and in
+   each season (CRPS 3.328 against the default's 3.360 and the hybrid's 3.342), by less than
+   on its own averages (3.260): the walk-forward's projections miss real points by more (rms
+   6.552 against 6.423), mostly in each team's total, which Scrimmage's games, played to the
+   line, predict better (a team's backs, receivers and tight ends: rms miss 17.0 points
+   against 19.3). Centred, its ranges are a little narrow (sd 0.972 of the real miss;
+   quarterbacks 0.931), its stacks' more so (13.3% of real stacks above their 90th
+   percentile), and 5 of its 17 pairs are more than two standard errors off (2 in step 1):
+   real teammates' misses now share their team's miss around its projections. On ETR's 6
+   December slate, ETR's team totals are within 5% (sd) of Scrimmage's and its players'
+   shares of them correlate 0.97 with Scrimmage's own, so centring on ETR moves Scrimmage far
+   less than centring on these projections does.
+   - **The change.**
+     - `Season.play` with a slate that has projections (a `mean` column; `centre` chooses)
+       fits each slate player's shares to their projection before it plays the week
+       (`Season.fit`) and centres their points on it after (`Season.centre_points`).
+     - The fit plays the week's games 500 times, four rounds over. After each round a back's,
+       receiver's or tight end's targets and designed carries a game are multiplied by their
+       gap (their projection over their simulated average) over their team's (its backs',
+       receivers' and tight ends' projections over their simulated points), to the power 0.7
+       and by at most 5 either way. A team's points stay where its line puts them; only its
+       ball moves between its players. The starting quarterback's designed runs move by his
+       own gap to the power 0.3 (most of his points are his receivers'). A back, receiver or
+       tight end the earlier games give no ball starts from a quarter of their position's
+       usual.
+     - After the week is played, each player's points are multiplied by their projection over
+       their simulated average (by 4 at most), and a defence's moved by the difference and
+       held at DraftKings' least (−4). Each simulated game keeps its order, so links between
+       players hold.
+     - `ffsim walkforward` writes `fit.csv`: each slate player's projection, Scrimmage's
+       average before the fit (`start`) and after it (`own`), and the scale or move.
+   - **How many rounds.** On 2025's week 5 and 2024's week 12, the median gap within the team
+     (|log|, on 1,000 fresh plays of each game) after each round:
+
+     | Rounds | 0 | 1 | 2 | 3 | 4 | 5 |
+     |--------|--:|--:|--:|--:|--:|--:|
+     | Running backs | 0.188 / 0.155 | 0.089 / 0.076 | 0.057 / 0.049 | 0.046 / 0.044 | 0.036 / 0.030 | 0.033 / 0.022 |
+     | Wide receivers | 0.223 / 0.160 | 0.091 / 0.075 | 0.042 / 0.043 | 0.039 / 0.035 | 0.030 / 0.031 | 0.030 / 0.024 |
+     | Tight ends | 0.271 / 0.245 | 0.098 / 0.086 | 0.044 / 0.057 | 0.038 / 0.033 | 0.035 / 0.031 | 0.040 / 0.023 |
+
+     At 1,000 plays a player's simulated average is itself uncertain by about 3% (a median gap
+     of about 0.02 is noise), so four rounds leave little more than noise, and a fifth costs
+     another 500 plays of each game for less.
+   - **How far shares get.** Over every week (23,497 slate players, those who then didn't play
+     included), the median gap between a player's simulated average and their projection
+     (|log|), before the fit and after it:
+
+     | | Within the team | To the projection | Within 10% of it |
+     |---|---:|---:|---:|
+     | Running backs (5,608) | 0.191 → 0.032 | 0.209 → 0.092 | 26% → 52% |
+     | Wide receivers (8,935) | 0.191 → 0.027 | 0.212 → 0.098 | 25% → 48% |
+     | Tight ends (4,994) | 0.272 → 0.028 | 0.285 → 0.100 | 21% → 48% |
+     | Quarterbacks (1,980) | | 0.097 → 0.094 | 49% → 50% |
+     | Defences (1,980) | | 0.062 → 0.056 | 70% → 74% |
+
+     What the shares leave is each team's gap, its backs', receivers' and tight ends'
+     projections over their simulated points: sd 0.133 (log), 10th to 90th percentile −0.14
+     to +0.18, and growing with the implied total (−0.02 at 17 or under, +0.06 over 29). The
+     scaling closes it, with the quarterbacks' and defences' gaps: no player reached the cap of
+     4, 1% were scaled by more than 1.5 or less than 0.67, and a defence moved by 0.55 points
+     (sd).
+   - **Results** (3,000 simulations a week; all three engines centred on the walk-forward's
+     projections). The default and hybrid simulators' runs are step 1's, and so are the games,
+     to the last decimal (the fit changes who gets the ball, not the game), and with them the
+     moneyline check.
+
+     | Each player's real points | Default | Hybrid | Scrimmage | Scrimmage, step 1 |
+     |---------------------------|--------:|-------:|----------:|------------------:|
+     | CRPS, all 20,908 | 3.360 | 3.342 | 3.328 | 3.260 |
+     | – quarterbacks (1,948) | 4.604 | 4.547 | 4.541 | 4.412 |
+     | – running backs (5,068) | 3.402 | 3.385 | 3.364 | 3.229 |
+     | – wide receivers (7,989) | 3.457 | 3.443 | 3.427 | 3.382 |
+     | – tight ends (3,923) | 2.704 | 2.693 | 2.676 | 2.649 |
+     | – defences (1,980) | 2.936 | 2.928 | 2.933 | 2.923 |
+     | – 2023, 2024, 2025, 2026 | 3.343, 3.371, 3.344, 3.391 | 3.325, 3.353, 3.326, 3.378 | 3.305, 3.339, 3.314, 3.365 | 3.254, 3.270, 3.240, 3.283 |
+     | Below the 10th percentile (ideally 10%) | 8.7% | 8.8% | 8.8% | 8.7% |
+     | Below the median (50%) | 43.5% | 47.0% | 49.5% | 48.4% |
+     | Above the 90th percentile (10%) | 9.7% | 10.2% | 11.3% | 12.1% |
+     | Above the 99th percentile (1%) | 1.93% | 1.08% | 1.54% | 1.48% |
+     | Simulated sd over the real miss | 1.016 | 1.011 | 0.972 | 0.964 |
+
+     Scrimmage's sd over the real miss by position: quarterbacks 0.931, running backs 0.951,
+     wide receivers 0.983, tight ends 1.011, defences 0.995. Its quarterbacks' real points fall
+     below their 10th percentile 12.0% of the time and above their 90th 13.5%, its running
+     backs' 10.9% and 12.0%; its tight ends' ranges still sit low (5.8% and 10.7%).
+
+     | Correlation of each pair's misses | Real (± 2 se) / Scrimmage | Step 1: real / Scrimmage |
+     |-----------------------------------|--------------------------:|-------------------------:|
+     | Quarterback with wide receiver 1 | +0.342 ± 0.040 / +0.341 | +0.343 / +0.352 |
+     | – with wide receiver 2 | +0.327 ± 0.041 / +0.258\* | +0.319 / +0.270\* |
+     | – with tight end 1 | +0.262 ± 0.043 / +0.239 | +0.265 / +0.249 |
+     | – with running back 1 | +0.112 ± 0.045 / +0.087 | +0.093 / +0.092 |
+     | Wide receiver 1 with wide receiver 2 | +0.027 ± 0.046 / −0.028\* | −0.011 / −0.038 |
+     | – with tight end 1 | +0.022 ± 0.046 / −0.027\* | +0.009 / −0.033 |
+     | Running back 1 with wide receiver 1 | +0.013 ± 0.045 / −0.020 | −0.031 / −0.026 |
+     | – with running back 2 | −0.055 ± 0.047 / −0.088 | −0.132 / −0.095 |
+     | Quarterback with the defence | −0.100 ± 0.045 / −0.051\* | −0.111 / −0.053\* |
+     | Running back 1 with the defence | +0.055 ± 0.045 / +0.080 | +0.056 / +0.082 |
+     | Quarterback with the other team's quarterback | +0.168 ± 0.044 / +0.148 | +0.184 / +0.149 |
+     | – with their wide receiver 1 | +0.066 ± 0.045 / +0.074 | +0.076 / +0.077 |
+     | Wide receiver 1 with the other team's wide receiver 1 | +0.038 ± 0.045 / +0.031 | +0.052 / +0.032 |
+     | Running back 1 with the other team's running back 1 | −0.072 ± 0.045 / −0.074 | −0.067 / −0.080 |
+     | Quarterback with the other defence | −0.415 ± 0.038 / −0.416 | −0.428 / −0.415 |
+     | Running back 1 with the other defence | −0.251 ± 0.042 / −0.270 | −0.262 / −0.280 |
+     | Wide receiver 1 with the other defence | −0.166 ± 0.044 / −0.116\* | −0.160 / −0.118 |
+
+     \* More than two standard errors from real. Over the 17 pairs Scrimmage's figures are
+     0.028 from real on average (0.024 in step 1); the default's and hybrid's are step 1's
+     (0.036 and 0.081; 4 and 12 pairs off). Every engine's simulated mean is now the
+     projection, so a miss is a player's real points less their projection, and teammates'
+     misses share their team's miss around its projections: real correlations between
+     teammates rose (wide receivers 1 and 2 from −0.011 to +0.027, running backs 1 and 2 from
+     −0.132 to −0.055), while Scrimmage's simulated ones barely moved.
+
+     | Stacks (13 kinds, 23,834 stack-games) | Default | Hybrid | Scrimmage | Scrimmage, step 1 |
+     |---------------------------------------|--------:|-------:|----------:|------------------:|
+     | CRPS | 10.23 | 10.21 | 10.21 | 9.86 |
+     | Below the 10th percentile (10%) | 7.4% | 7.5% | 9.6% | 10.3% |
+     | Below the median (50%) | 46.3% | 46.3% | 46.7% | 48.7% |
+     | Above the 90th percentile (10%) | 10.9% | 11.1% | 13.3% | 12.0% |
+     | Above the 99th percentile (1%) | 1.44% | 1.34% | 2.35% | 1.42% |
+     | With a bring-back (2 kinds): CRPS | 10.63 | 10.62 | 10.62 | 10.48 |
+     | – above the 90th percentile | 9.8% | 10.4% | 12.0% | 11.4% |
+   - **What centring costs.** Against real points, the walk-forward's projections and
+     Scrimmage's own averages before the fit and after it (shares fitted, each team's points
+     on its line, not yet scaled):
+
+     | | Projection | Scrimmage before the fit | After the fit |
+     |---|---:|---:|---:|
+     | A player's points, rms miss (20,908 who played) | 6.552 | 6.423 | 6.476 |
+     | A team's backs, receivers and tight ends (1,980 team-weeks): rms miss | 19.29 | 17.02 | |
+     | – over real, on average | +3.08 | +0.84 | |
+     | – correlation with real | 0.331 | 0.445 | |
+     | A player's share of their team's, rms miss | 0.0851 | 0.0831 | |
+
+     A team's total counts every slate player, 0 for one who didn't play, as a slate must
+     before the games (over those who played: 18.82 against 17.23). No mix of the two team
+     totals beats Scrimmage's alone (three quarters Scrimmage's: 17.16). Per point of implied
+     total, real teams' backs, receivers and tight ends score 2.10 more points, the
+     projections' 2.30 and Scrimmage's 1.90: Scrimmage gives the lowest-total teams' too much
+     (56.1 against 52.8 real at 17 or under), as its weakest offences score over their lines
+     (gap 5). So on these projections the fitted shares cost a little (6.423 to 6.476) and
+     scaling to the projections' team totals more (to 6.552), and Scrimmage's ranges, which
+     hold the game's randomness only, are narrower than misses that now include the
+     projection's own: most of all for stacks, whose players share their team's miss.
+   - **ETR's 6 December slate.** The one week of ETR's projections on hand that has been
+     played and is in the data (week 13 of 2026; the 13 December slate needs week 14's data,
+     step 4). Its backs, receivers and tight ends who are in the walk-forward's slate too (204
+     of 262; ETR projects the other 58 for 49 points in all, about 2 a team), against
+     Scrimmage's own averages before the fit:
+
+     | 22 teams | ETR | Walk-forward's projections |
+     |----------|----:|---------------------------:|
+     | A team's total over Scrimmage's (log): mean, sd | −0.017, 0.054 | −0.005, 0.128 |
+     | A player's share of their team's: correlation with Scrimmage's | 0.967 | 0.939 |
+     | – rms miss of the real share (Scrimmage's 0.0835) | 0.0835 | 0.0886 |
+
+     Over the 232 players in both slates who played, quarterbacks and defences included, ETR's
+     projections missed real points by 6.43 (rms), Scrimmage's own averages by 6.34 and the
+     walk-forward's projections by 6.62; ETR's and Scrimmage's differ by less than the
+     uncertainty of one week (0.08 against a standard error of 0.09). ETR's teams sit about
+     where the line puts Scrimmage's, so centring on ETR scales teams little; what moves is
+     each team's shares, where ETR's projections carry the week's news.
+   - **Speed and tests.**
+     - A week takes 3¾ to 5 minutes with the three engines at 3,000 simulations (median 4.4,
+       against 2.4 in step 1): the fit plays each game 2,000 more times. A season takes 79 to
+       83 minutes, four seasons side by side on four cores; peak memory 1.5 GB.
+     - `tests/test_slates.py`: a player's points centred on their projection (scaled, the cap
+       of 4, a defence moved and held at −4); a week's shares fitted to projections in which
+       each team's first two wide receivers swap: their gaps more than halve, the first
+       round's averages are the unfitted ones, home points stay near their implied total, and
+       played with its projections each player's average is their projection. The full suite
+       passes (223 tests).
+   - **What's left.**
+     - Step 3 fits each player's floor and ceiling. Centred on a projection, a player's real
+       points also miss by the projection's own error, which Scrimmage's ranges, the game's
+       randomness only, don't hold: quarterbacks' and running backs' ranges are narrow, and
+       stacks' more so. ETR's floor and ceiling carry ETR's error player by player; step 3's
+       measure includes the stacks and pairs, to show whether each team's share of the miss
+       has to be drawn too.
+     - How far to scale each team to its projections' total. On the walk-forward's projections
+       the line does better than any mix of the two, but those projections know nothing of the
+       week, and on its one week ETR's team totals are within 5% (sd) of Scrimmage's. Step 4
+       sets it on ETR's slates as their weeks are played (a power on each team's gap, now 1).
+     - The quarterback with his second wide receiver and with his own defence lasted this step;
+       with the lopsided games, they go to the known gaps if they last through step 3.
 3. **Floor and ceiling.** ETR's floor and ceiling behave like the 10th and 90th percentiles (on
    the 15–29 November 2026 slates, 11% of real scores fell below the floor and 8% above the
    ceiling). Each player's spread is fitted to them, either in the engine (the size of their
@@ -5359,8 +5552,9 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
    does); the week's lines from the nflverse schedule; a player with no games behind them (a
    rookie, a new signing) given their position's usual shares for their projection. Compared
    with the default and hybrid simulators on the same slates (averages, floors, ceilings, 99th
-   percentiles, links) and, once each week is played, where real scores fell in each. Phase 7
-   wires this into `ffsim simulate`.
+   percentiles, links) and, once each week is played, where real scores fell in each; the
+   played weeks also set how far each team is scaled to its projections' total (step 2).
+   Phase 7 wires this into `ffsim simulate`.
 5. **Player props.** A prop's line and its over and under prices give a player's median and
    their chance of going over (passing, rushing and receiving yards; receptions; attempts;
    touchdowns). They become targets for the lines behind the player's points, as step 2's

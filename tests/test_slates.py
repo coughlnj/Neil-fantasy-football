@@ -143,3 +143,64 @@ def test_a_week_played_with_its_slate(season):
     # Each side's points sit near what its line implies.
     implied = games["total_line"] / 2 + games["spread_line"] / 2
     assert abs((games["sim_home_pts"] - implied).mean()) < 1.5
+
+
+def test_points_centred_on_the_projection():
+    sea = S.Season.__new__(S.Season)
+    sea.report = None
+    rng = np.random.default_rng(0)
+    slate = pd.DataFrame({"position": ["WR", "RB", "DST", "TE"], "mean": [12.0, 3.0, 9.0, 8.0]})
+    scores = np.vstack([rng.gamma(2.0, 4.0, 5000), rng.gamma(1.0, 1.0, 5000),
+                        rng.normal(6.0, 5.0, 5000), rng.gamma(1.0, 1.0, 5000)]).astype(np.float32)
+    out = sea.centre_points(scores, slate)
+    assert out[0].mean() == pytest.approx(12.0, rel=1e-4) and out[1].mean() == pytest.approx(3.0, rel=1e-4)
+    assert out[0].std() / out[0].mean() == pytest.approx(scores[0].std() / scores[0].mean(), rel=1e-4)
+    # A defence moves by the difference, its spread kept, and never below DraftKings' least.
+    assert out[2].min() >= S.DST_FLOOR
+    assert np.median(out[2] - scores[2]) == pytest.approx(9.0 - scores[2].mean(), abs=1e-3)
+    # A player the games barely use is scaled by 4 at most.
+    assert out[3].mean() == pytest.approx(4.0 * scores[3].mean(), rel=1e-4)
+
+
+@needs_data
+def test_shares_fitted_to_projections(season):
+    frame = season.players(WEEK)
+    keep = frame[frame["role"].isin(["QB", "RB1", "WR1", "WR2", "TE1"])]
+    slate = pd.concat([keep[["player", "position", "team", "role"]].rename(columns={"player": "gsis_id"}),
+                       pd.DataFrame({"gsis_id": "", "position": "DST", "team": frame["team"].unique()})],
+                      ignore_index=True)
+    games = season.week_games(WEEK)
+    style = season.style(WEEK, games)
+    frame = season.lifts(WEEK, season.players(WEEK, slate, games))
+    shifts = season.shifts(WEEK, games, frame)
+    n = 200
+    own, _ = season._play(WEEK, slate, games, style, frame, shifts, n, seed=5)
+    own = own.mean(axis=1)
+    # Each team's first two wide receivers swap projections: the second is projected for the first's points.
+    proj = pd.Series(own, index=slate.index)
+    for team, part in slate.groupby("team"):
+        wr = part.index[part["role"].isin(["WR1", "WR2"])]
+        if len(wr) == 2:
+            proj[wr] = proj[wr[::-1]].to_numpy()
+    slate = slate.assign(mean=proj.to_numpy())
+    fitted, report = season.fit(WEEK, slate, games, style, frame, shifts, rounds=3, n=n, seed=5)
+    after, rows = season._play(WEEK, slate, games, style, fitted, shifts, n, seed=6)
+    after = after.mean(axis=1)
+    wr = slate.index[slate["role"].isin(["WR1", "WR2"])]
+    miss = np.abs(np.log(slate.loc[wr, "mean"] / np.maximum(own[wr], 0.05)))
+    left = np.abs(np.log(slate.loc[wr, "mean"] / np.maximum(after[wr], 0.05)))
+    assert left.mean() < 0.5 * miss.mean()
+    assert np.allclose(report["start"], own, rtol=0.25, atol=1.5)
+    # The ball moves between a team's players; its points stay on the line.
+    implied = rows["total_line"] / 2 + rows["spread_line"] / 2
+    assert abs((rows["sim_home_pts"] - implied).mean()) < 1.5
+    # Played with its projections, each player's points are centred on them.
+    rounds, sims = season.fit_rounds, season.fit_sims
+    season.fit_rounds, season.fit_sims = 1, 100
+    try:
+        scores, _ = season.play(WEEK, slate, 100, seed=7)
+    finally:
+        season.fit_rounds, season.fit_sims = rounds, sims
+    skill = (slate["position"] != "DST").to_numpy() & (season.report["scale"] < 4).to_numpy()
+    assert np.allclose(scores[skill].mean(axis=1), slate.loc[skill, "mean"], rtol=1e-3)
+    assert {"start", "own", "scale", "move"} <= set(season.report.columns)
