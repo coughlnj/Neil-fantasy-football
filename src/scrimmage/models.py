@@ -245,8 +245,12 @@ N_PLAY_BUCKETS = N_BUCKETS * (1 + len(LATE))
 
 
 def late_situation(qtr, half_sec, game_sec, diff) -> np.ndarray:
-    """0 for plays at other times, else 1 + the index in LATE. `diff`: the offence's margin."""
-    qtr, half_sec, game_sec, diff = (np.asarray(v) for v in (qtr, half_sec, game_sec, diff))
+    """0 for plays at other times, else 1 + the index in LATE. `diff`: the offence's margin.
+    Seconds count whole, as the play-by-play's clock shows them (300.4 left is 300), so the
+    engine draws a play from the pool its log puts it in (run_ranks reads it back from there)."""
+    qtr, diff = np.asarray(qtr), np.asarray(diff)
+    half_sec = np.floor(np.asarray(half_sec, dtype=float) + 1e-6)
+    game_sec = np.floor(np.asarray(game_sec, dtype=float) + 1e-6)
     h1 = (qtr == 2) & (half_sec <= 120)
     q4 = (qtr == 4) & (game_sec <= 300)
     one_score = q4 & (game_sec > 120) & (diff < 0) & (diff >= -8)
@@ -1082,6 +1086,17 @@ PLAN_SD = 0.19
 # replays show as much as real games (phase 2 step 12).
 HURRY_GAME_SD, BEHIND_GAME_SLOPE, BEHIND_GAME_SD = 0.81, 0.88, 0.55
 PACE_GAME_SD, PACE_SHARED_SD, TEMPO_GAME_CORR = 0.78, 0.40, -0.33
+# Each offence's sacks on the day: its sack habit moves from game to game by a draw of its own
+# (log-odds), centred at the league's rate (SACK_RATE, sacks a dropback in 2021-26) so that its
+# share over games stays its habit's. It is drawn after the line has set the offence's quality,
+# so a game with more sacks scores less, as a real one does. Sized in phase 3 step 6: replaying
+# every 2021-26 game with each half-season's habits from the other half, an offence's sacks in
+# a game had a variance of 2.65 (real 3.06) and were 7 or more in 1.5% of games (real 2.4%);
+# with 0.30, 3.03 and 2.2%, and its sacks go against its points at -0.31 (-0.30 before; real
+# -0.34). The same swing passed in as a habit shift spread the sacks as much but left that link
+# where it was: the QualityMap, which prices each game's habits, made up for it.
+SACK_GAME_SD = 0.30
+SACK_RATE = 0.065
 
 
 @functools.lru_cache(maxsize=16)
@@ -1203,6 +1218,8 @@ class GameModel:
     pace_game_sd: float = 0.0
     pace_shared_sd: float = 0.0
     tempo_game_corr: float = 0.0
+    # Spread of each offence's sack habit from game to game. See SACK_GAME_SD.
+    sack_game_sd: float = 0.0
     # The league's shifts to the mix of looks in a draw's window, by kind of play (0
     # dropbacks, 1 runs) and LOOK_SITUATIONS, one per feature of LOOK_FEATURES; and whether
     # the plays had play-action and personnel tags at all (a tag none had is left out of the
@@ -1942,6 +1959,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      late_quality=LATE_QUALITY.copy(), hurry_shift=hurry_shift, start_timeout=start_timeout,
                      hurry_game_sd=HURRY_GAME_SD, behind_game_slope=BEHIND_GAME_SLOPE, behind_game_sd=BEHIND_GAME_SD,
                      pace_game_sd=PACE_GAME_SD, pace_shared_sd=PACE_SHARED_SD, tempo_game_corr=TEMPO_GAME_CORR,
+                     sack_game_sd=SACK_GAME_SD,
                      swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,
                      punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known,
                      ending_beta=ending_beta, urgent_ending=urgent_ending, urgent_clock=urgent_clock)

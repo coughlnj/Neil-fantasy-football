@@ -229,6 +229,9 @@ def test_late_play_buckets():
     # Down one score from 5:00 to 2:01: a pool of its own (phase 2 step 13).
     assert late(4, 250, 250, -1) == 6 and late(4, 250, 250, -8) == 6 and late(4, 250, 250, -9) == 4
     assert late(4, 100, 100, -5) == 4 and M.N_PLAY_BUCKETS == M.N_BUCKETS * 7
+    # Seconds count whole, as the log records them: 300.4 left in the fourth is 5:00.
+    assert late(4, 300.4, 300.4, 3) == late(4, 300, 300, 3) == 3 and late(4, 301.0, 301.0, 3) == 0
+    assert late(2, 120.7, 1020.7, 0) == 1 and late(4, 120.5, 120.5, -3) == late(4, 120, 120, -3) == 4
     # The quality taken off late plays: one offset per situation, none at other times.
     assert M.LATE_QUALITY.shape == (2, 1 + len(M.LATE)) and (M.LATE_QUALITY[:, 0] == 0).all()
     assert (M.LATE_QUALITY[:, 3] > 0).all() and (M.LATE_QUALITY[:, 5] < M.LATE_QUALITY[:, 4]).all()
@@ -578,6 +581,24 @@ def test_each_game_has_its_own_tempo(fitted):
     assert abs(hurry1.mean() - hurry0.mean()) < 0.015
     assert hurry1.std() > 1.4 * hurry0.std()
     assert pace1.corr().iloc[0, 1] > pace0.corr().iloc[0, 1] + 0.3
+
+
+@needs_data
+def test_each_game_has_its_own_sacks(fitted):
+    """Each game moves each offence's sack habit by a draw of its own: an offence's sacks spread
+    more from game to game while the share of its dropbacks that end in a sack stays put."""
+    import dataclasses
+    _, model = fitted
+    assert model.sack_game_sd == M.SACK_GAME_SD > 0
+
+    def team_games(sd):
+        stats, _ = simulate(dataclasses.replace(model, sack_game_sd=sd), 1500, np.random.default_rng(7),
+                            quality=(0.0, 0.0))
+        return stats["sacks"].ravel(), stats["dropbacks"].ravel()
+
+    (sacks0, dropbacks0), (sacks1, dropbacks1) = team_games(0.0), team_games(0.6)
+    assert abs(sacks1.sum() / dropbacks1.sum() - sacks0.sum() / dropbacks0.sum()) < 0.004
+    assert sacks1.var() > 1.3 * sacks0.var()
 
 
 @needs_data

@@ -143,7 +143,8 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       shifts in log-odds, each over a pass thrown 1 to 19 yards, to how the real plays of a
       dropback's look in its window ended; and by the names of models.LONG_ENDING_HABITS,
       what it adds to them on third and fourth down with 7 or more to go. A habit left out
-      is the league's.
+      is the league's. Each game moves each offence's sack habit by its own draw
+      (model.sack_game_sd; models.SACK_GAME_SD), centred to keep its sacks over games.
     log_games: keep the event log of this many games (see log.py).
     on_play: optional callback(games, offence, play) for the dropbacks and runs of each step,
       to attach players (players.Box). play holds arrays: event (codes of CODE), complete,
@@ -227,6 +228,12 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             ending_habit[:, :, 1, M.LONG_ENDING_HABITS[name]] += _per_game(value, n)
         else:
             ending_habit[:, :, :, M.ENDING_HABITS[name]] += _per_game(value, n)[:, :, None]
+    # Each offence's sacks on the day (models.SACK_GAME_SD): its sack habit moves by a draw of
+    # its own, centred so that its sacks over games stay its habit's.
+    sack_sd = getattr(model, "sack_game_sd", 0.0)
+    if sack_sd > 0:
+        centre = M.logit_centre(np.log(M.SACK_RATE / (1.0 - M.SACK_RATE)), sack_sd)
+        ending_habit[:, :, :, M.ENDING_HABITS["sack"]] += (sack_sd * rng.standard_normal((2, n)) - centre)[:, :, None]
     ended = model.plays.ending_key is not None
     post = season_type == "POST"
     col = model.plays.columns

@@ -124,24 +124,25 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Score effects through the fourth quarter: pass and no-huddle use by the score, a huddle after each break (phase 2 step 14) | 0.60 ± 0.04 | 0.57 | 0.60 |
 | Late waits by the seconds left, trailers who snap again, the QualityMap's habits as teams are replayed (phase 2 step 15) | 0.61 ± 0.03 | 0.57 | 0.60 |
 | Offences that need the clock stopped in a half's last minute throw deeper and get out of bounds (phase 2 step 16) | 0.61 ± 0.03 | 0.57 | 0.60 |
+| Each offence's sacks on the day: its sack habit swings by a draw of its own; the late windows count whole seconds (phase 3 step 6) | 0.60 ± 0.03 | 0.57 | 0.61 |
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 930 real team-games:
 
-| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 | After phase 2 step 1 | After phase 2 step 2 | After phase 2 step 3 | After phase 2 step 4 | After phase 2 step 5 | After phase 2 step 6 | After phase 2 step 7 | After phase 2 step 8 | After phase 2 step 9 | After phase 2 step 10 | After phase 2 step 11 | After phase 2 step 12 | After phase 2 step 13 | After phase 2 step 14 | After phase 2 step 15 | After phase 2 step 16 |
-|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|
-| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 | 0.56 | 0.51 | 0.52 | 0.53 | 0.53 | 0.54 | 0.53 | 0.52 | 0.53 | 0.52 | 0.53 | 0.53 | 0.52 | 0.52 | 0.51 | 0.51 |
-| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 | 22.3 | 22.4 | 22.5 | 22.4 | 22.3 | 22.3 | 22.4 | 22.4 | 22.3 | 22.3 | 22.5 | 22.3 | 22.5 | 22.2 | 22.3 | 22.4 |
-| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 | 61.4 | 61.4 | 61.4 | 61.5 | 61.6 | 61.6 | 61.4 | 61.5 | 61.4 | 61.5 | 61.4 | 61.5 | 61.5 | 61.4 | 61.4 | 61.4 |
-| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 | 36.7 | 36.6 | 36.7 | 36.8 | 36.8 | 36.9 | 36.7 | 36.8 | 36.7 | 36.8 | 36.7 | 36.8 | 36.8 | 36.7 | 36.7 | 36.7 |
-| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% | 63.9% | 63.8% | 63.8% | 63.5% | 63.2% | 63.2% | 64.1% | 64.0% | 63.9% | 63.9% | 64.0% | 63.9% | 64.1% | 63.9% | 64.0% | 64.0% |
-| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 | 6.97 | 6.95 | 6.95 | 6.94 | 6.91 | 6.89 | 6.97 | 6.96 | 6.99 | 6.98 | 6.99 | 6.98 | 6.99 | 6.95 | 7.00 | 6.98 |
-| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 | 0.78 | 0.78 | 0.77 | 0.79 | 0.80 | 0.79 | 0.75 | 0.75 | 0.75 | 0.76 | 0.75 | 0.74 | 0.76 | 0.76 | 0.74 | 0.77 |
-| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 | 2.46 | 2.44 | 2.45 | 2.51 | 2.40 | 2.42 | 2.40 | 2.35 | 2.37 | 2.37 | 2.38 | 2.39 | 2.36 | 2.37 | 2.37 | 2.38 |
-| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 | 3.83 | 3.80 | 3.79 | 3.83 | 3.86 | 3.89 | 3.78 | 3.77 | 3.83 | 3.81 | 3.82 | 3.85 | 3.83 | 3.84 | 3.81 | 3.83 |
-| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 | 118 | 118 | 118 | 117 | 117 | 118 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 118 | 117 | 117 |
-| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 | 13.7 | 13.9 | 13.6 | 13.9 | 13.7 | 14.0 | 14.0 | 13.9 | 13.8 | 13.6 | 13.5 | 13.7 | 13.7 | 13.6 | 13.7 | 13.7 |
-| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 | 13.9 | 14.2 | 14.1 | 14.2 | 14.2 | 14.2 | 13.6 | 14.0 | 14.0 | 13.8 | 14.1 | 14.0 | 13.9 | 13.9 | 13.9 | 13.7 |
+| Per team per game | Real | Old engine | New engine | After 1b steps 1–3 | After step 4 | After step 4b | After step 5 | After step 6 | After step 7 | After phase 2 step 1 | After phase 2 step 2 | After phase 2 step 3 | After phase 2 step 4 | After phase 2 step 5 | After phase 2 step 6 | After phase 2 step 7 | After phase 2 step 8 | After phase 2 step 9 | After phase 2 step 10 | After phase 2 step 11 | After phase 2 step 12 | After phase 2 step 13 | After phase 2 step 14 | After phase 2 step 15 | After phase 2 step 16 | After phase 3 step 6 |
+|-------------------|-----:|-----------:|-----------:|-------------------:|-------------:|--------------:|-------------:|-------------:|-------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|---------------------:|
+| Classifier AUC (real vs real: about 0.5) | – | 0.61 | 0.63 | 0.61 | 0.61 | 0.60 | 0.58 | 0.57 | 0.55 | 0.56 | 0.51 | 0.52 | 0.53 | 0.53 | 0.54 | 0.53 | 0.52 | 0.53 | 0.52 | 0.53 | 0.53 | 0.52 | 0.52 | 0.51 | 0.51 | 0.53 |
+| Points | 23.0 | 22.3 | 22.4 | 22.1 | 22.3 | 22.5 | 22.3 | 22.4 | 22.4 | 22.3 | 22.4 | 22.5 | 22.4 | 22.3 | 22.3 | 22.4 | 22.4 | 22.3 | 22.3 | 22.5 | 22.3 | 22.5 | 22.2 | 22.3 | 22.4 | 22.2 |
+| Plays | 60.6 | 61.3 | 62.6 | 61.7 | 61.8 | 62.0 | 61.9 | 61.7 | 61.5 | 61.4 | 61.4 | 61.4 | 61.5 | 61.6 | 61.6 | 61.4 | 61.5 | 61.4 | 61.5 | 61.4 | 61.5 | 61.5 | 61.4 | 61.4 | 61.4 | 61.5 |
+| Dropbacks | 36.4 | 37.0 | 37.9 | 37.4 | 37.4 | 37.7 | 37.5 | 36.9 | 36.7 | 36.7 | 36.6 | 36.7 | 36.8 | 36.8 | 36.9 | 36.7 | 36.8 | 36.7 | 36.8 | 36.7 | 36.8 | 36.8 | 36.7 | 36.7 | 36.7 | 36.8 |
+| Completion rate | 64.4% | 64.1% | 62.9% | 63.3% | 63.2% | 63.1% | 63.3% | 64.1% | 63.9% | 63.9% | 63.8% | 63.8% | 63.5% | 63.2% | 63.2% | 64.1% | 64.0% | 63.9% | 63.9% | 64.0% | 63.9% | 64.1% | 63.9% | 64.0% | 64.0% | 63.7% |
+| Yards per pass attempt | 7.12 | 7.08 | 6.86 | 6.92 | 6.88 | 6.89 | 6.90 | 7.00 | 6.95 | 6.97 | 6.95 | 6.95 | 6.94 | 6.91 | 6.89 | 6.97 | 6.96 | 6.99 | 6.98 | 6.99 | 6.98 | 6.99 | 6.95 | 7.00 | 6.98 | 6.94 |
+| Interceptions | 0.72 | 0.78 | 0.88 | 0.83 | 0.85 | 0.84 | 0.84 | 0.78 | 0.78 | 0.78 | 0.78 | 0.77 | 0.79 | 0.80 | 0.79 | 0.75 | 0.75 | 0.75 | 0.76 | 0.75 | 0.74 | 0.76 | 0.76 | 0.74 | 0.77 | 0.76 |
+| Sacks | 2.38 | 2.48 | 2.70 | 2.64 | 2.66 | 2.63 | 2.66 | 2.45 | 2.47 | 2.46 | 2.44 | 2.45 | 2.51 | 2.40 | 2.42 | 2.40 | 2.35 | 2.37 | 2.37 | 2.38 | 2.39 | 2.36 | 2.37 | 2.37 | 2.38 | 2.37 |
+| Punts | 3.65 | 4.05 | 4.20 | 4.05 | 4.07 | 4.14 | 4.14 | 3.81 | 3.81 | 3.83 | 3.80 | 3.79 | 3.83 | 3.86 | 3.89 | 3.78 | 3.77 | 3.83 | 3.81 | 3.82 | 3.85 | 3.83 | 3.84 | 3.81 | 3.83 | 3.87 |
+| Rushing yards | 116 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 119 | 118 | 118 | 118 | 117 | 117 | 118 | 118 | 117 | 117 | 117 | 117 | 117 | 118 | 118 | 117 | 117 | 117 |
+| Game total points, sd | 14.0 | 13.8 | 13.6 | 14.1 | 14.1 | 14.0 | 13.6 | 13.3 | 13.6 | 13.7 | 13.9 | 13.6 | 13.9 | 13.7 | 14.0 | 14.0 | 13.9 | 13.8 | 13.6 | 13.5 | 13.7 | 13.7 | 13.6 | 13.7 | 13.7 | 13.5 |
+| Winning margin, sd | 14.0 | 13.5 | 14.5 | 14.3 | 14.2 | 14.3 | 14.5 | 13.6 | 14.3 | 13.9 | 14.2 | 14.1 | 14.2 | 14.2 | 14.2 | 13.6 | 14.0 | 14.0 | 13.8 | 14.1 | 14.0 | 13.9 | 13.9 | 13.9 | 13.7 | 13.6 |
 
 The real column changed with step 6. It has 28 more team-games (the 2026 season has
 gone on; the earlier columns were measured against 902). Its points are now the final
@@ -208,6 +209,13 @@ moved within noise. Step 16's ranged from 0.50 to 0.52 (over eight subsamples of
 the lines 22.3, real 22.6): the map's own noise. Interceptions read 0.75 to 0.79 (0.77 on
 average; step 15 0.74, real 0.72), about 0.01 of it from offences that need the clock stopped
 late, which now throw deep as often as real ones (step 16 below); the rest moved within noise.
+Phase 3 step 6's ranged from 0.51 to 0.55 (over eight subsamples of each run 0.526; step 16's
+0.520). Each offence's sacks now spread from game to game as real ones do (sd 1.74 a
+team-game; step 16 1.64, real 1.76). The four runs' points read 22.0 to 22.4 a team (22.2 on
+average; step 16 22.3 to 22.5, 22.4), each under step 16's with the same map seed, but over
+all 2021–26 games 22.3 (`teams`, four seeds; step 16 22.3, the lines 22.3, real 22.6): the
+four runs replay each game with the same draws whatever the map's seed, as at step 14, and
+step 6 changed every game's draws. The rest moved within noise.
 
 The new engine's box scores are now a little closer to real than the old engine's,
 and it also produces a full play-by-play the old engine cannot: the game clock and
@@ -441,20 +449,23 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   of its snaps) and by 0.076 when down 9 or more; at home by 0.18 more than away (about 0.9
   points); and at home it snaps 0.39 seconds sooner than away, huddled or not. The QualityMap prices each
   game's plans as it prices the habits.
-- **What the line doesn't know.** Each game draws its own conditions around the line:
-  each offence's edge moves by a draw with an sd of 0.19 (its form on the day, about
-  1.3 points), and both move together by one with an sd of 0.28 (conditions both
-  teams share, about 1.9 points each). Sized in step 7 (0.08 and 0.10 then), scaled
-  in phase 2 step 5 to keep their points when a unit of edge came to be worth fewer, and
-  sized again in phase 2 steps 7 and 9.
-  Each offence also draws its game plan: outside the end of each half, its pass habit
-  moves by a draw with an sd of 0.19 in log-odds, about 3.7 points of pass rate, beyond
-  what its line gives it (phase 2 steps 2 and 8). And it draws its tempo (phase 2 step 12;
+- **What the line doesn't know.** Each game draws its own conditions around the line: each
+  offence's edge moves by a draw with an sd of 0.19 (its form on the day, about 1.3 points),
+  and both move together by one with an sd of 0.28 (conditions both teams share, about 1.9
+  points each). Sized in step 7 (0.08 and 0.10 then), scaled in phase 2 step 5 to keep their
+  points when a unit of edge came to be worth fewer, and sized again in phase 2 steps 7 and 9.
+  Each offence also draws its game plan: outside the end of each half, its pass habit moves by
+  a draw with an sd of 0.19 in log-odds, about 3.7 points of pass rate, beyond what its line
+  gives it (phase 2 steps 2 and 8). And it draws its tempo (phase 2 step 12;
   `models.HURRY_GAME_SD`): outside the end of each half its no-huddle habit moves by a draw
-  with an sd of 0.81 in log-odds (down 9 or more by 0.88 of it plus 0.55 of its own),
-  centred where it is played so that its share over games stays the habit's, and its seconds
-  before huddled snaps by one of 0.78 seconds that goes against it (correlation −0.33),
-  plus one of 0.40 seconds that both offences share.
+  with an sd of 0.81 in log-odds (down 9 or more by 0.88 of it plus 0.55 of its own), centred
+  where it is played so that its share over games stays the habit's, and its seconds before
+  huddled snaps by one of 0.78 seconds that goes against it (correlation −0.33), plus one of
+  0.40 seconds that both offences share. And each offence draws its sacks on the day (phase 3
+  step 6; `models.SACK_GAME_SD`): its sack habit moves by a draw with an sd of 0.30 in
+  log-odds, centred so that its sacks over games stay the habit's. It is drawn after the line
+  has set the offence's edge, so a game it is sacked more in is one it scores less in, as in
+  real games.
 - **Players** (`scrimmage/players.py`; phase 3 steps 1 to 5). Teams play the games; players
   are credited after each play by a layer with random numbers of its own, so a game plays the
   same with it or without it. Each side of a game has its players, each with a share of the
@@ -556,7 +567,9 @@ gap 5; gap 6 from replaying them with their players (`players`).
    plays, 21.4 drives and 7.7 punts, and 61.4 plays a team in the box scores; over all 2021–26
    games 122.4 (step 14 122.3, real 122.3). After phase 2 step 16 (five seeds): 122.0 plays,
    21.4 drives and 7.6 punts, and 61.4 plays a team in the box scores; over all 2021–26 games
-   122.5 (step 15 122.4, real 122.3).
+   122.5 (step 15 122.4, real 122.3). After phase 3 step 6 (five seeds): 122.0 plays, 21.5
+   drives and 7.75 punts (step 16 7.6), and 61.5 plays a team in the box scores; over all
+   2021–26 games 122.5 plays and 7.8 punts, as at step 16 (real 122.3 and 7.7).
 2. **The end of each half.** Steps 4 and 4b fixed how offences choose between
    huddling, hurrying, spiking and a timeout, how often they pass, what they do on
    fourth down, how late plays turn out, and when they let a half run out. What is
@@ -653,6 +666,12 @@ gap 5; gap 6 from replaying them with their players (`players`).
      down. Leaders up 4–8 at 5:00 score more than real ones from then on (2.45 points against
      2.24). Taking it up would start from how real offences one score down end their last
      drives: when they spike, when they settle for the kick, and with how many seconds left.
+   - **After phase 3 step 6** (five seeds), with each offence's sacks drawn on the day and the
+     late windows counted in whole seconds, the end of each half moved within noise: games go
+     to overtime 6.2% of the time in the check's 2025–26 games (step 16 5.6%, real 5.8%) and
+     5.6% over all 2021–26 games (5.3%, real 6.2%), the first half's last snap comes with 7.3
+     seconds left (7.2, real 8.3) and the game's with 17.6 (17.7), and spikes are 0.27 a game
+     (0.27, real 0.32).
 3. **How the two teams in a game share the ball.** Step 7 closed what was gap 3, the
    spread of scores. Replaying every 2021–26 game with its line shows what is left, as
    correlations between the two teams in a game, real against the engine after phase 2
@@ -739,9 +758,13 @@ gap 5; gap 6 from replaying them with their players (`players`).
    (four seeds) those at 16 points or fewer scored 1.0 over (± 0.2; step 15 +1.2) and those
    above 31 0.4 under (± 0.6; step 15 +0.6), and in between each band of two or three points
    of line is within 0.37 of it but 28 to 31 (0.66 over, ± 0.26; step 15 +0.35), all of them
-   together 0.03 under (step 15 0.14 over): the map's level, as above. A strength that shows
-   in more of how plays turn out would make a unit worth more; failing that, the engine could
-   draw a third play for edges beyond the clip.
+   together 0.03 under (step 15 0.14 over): the map's level, as above. After phase 3 step 6
+   (four seeds) those at 16 points or fewer scored 1.5 over (± 0.2; step 16 +1.0) and those
+   above 31 0.4 over (± 0.6; step 16 0.4 under), and in between each band of two or three
+   points of line is within 0.20 of it, all of them together 0.02 over (step 16 0.03 under);
+   the defences facing the weakest offences score less than real ones for it (phase 3 step 6).
+   A strength that shows in more of how plays turn out would make a unit worth more; failing
+   that, the engine could draw a third play for edges beyond the clip.
 6. **A team's passing.** Replaying every 2021–26 game with its players, real teams' targets
    spread more from game to game than the engine's: sd 7.9 a game against 7.0, at about the
    same mean. Real teams' yards a pass also swing more from game to game beyond what chance
@@ -755,8 +778,13 @@ gap 5; gap 6 from replaying them with their players (`players`).
    (phase 3 step 4). Since phase 3 step 5 the quarterback who throws no longer throws every
    pass, so the shortfall shows in their yards and points too: 219.0 passing yards a game
    against real ones' 224.3 (at step 4, throwing every pass, 225.5). It matters to stacks of a
-   quarterback with two receivers; if phase 3's later steps leave it, it is the case for a
-   step of its own.
+   quarterback with two receivers, and it shows in how players go with the other side (phase 3
+   step 6): a quarterback's, first running back's and wide receivers' points go with the other
+   offence's dropbacks more in real games (the quarterback's +0.159 against +0.111), a first
+   wide receiver's go with their own defence's sacks (+0.054 against +0.005) and against the
+   other defence's takeaways (−0.047 against −0.008), a real offence's dropbacks spread more
+   (sd 8.5 against 7.7), and real interceptions go with fewer points (−0.25 against −0.20).
+   Phase 3 leaves it, and it is the case for a step of its own.
 
 ## Plan
 
@@ -3626,7 +3654,7 @@ pace and how plays end. Steps 13 to 16 took up the end of each half and of the g
 would have taken up trailing offences' last drives (the tying kick), which touch a play or two
 a game; what it would have measured is in gap 2, unfixed.
 
-### Phase 3: players (in progress)
+### Phase 3: players (done)
 
 What lineups need from Scrimmage is each player's DraftKings points: how widely they spread
 around the player's average, how often they reach a ceiling, and how they move with teammates'
@@ -4809,10 +4837,230 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
      engine's teams pass for less than real ones, which now shows in the quarterback's points
      (gap 6). A first wide receiver's points go against their own defence's too much, and
      against the other defence's too little (step 6). The rest is as at step 4.
-6. **Defences.** Each defence's DraftKings points (sacks, takeaways, return touchdowns and
-   points allowed) by its line, real against simulated; and whether a defence's record against
-   a position (running backs, wide receivers or tight ends) lasts from one half of a season to
-   the other.
+6. **Defences.** Done. The engine's defences score as real ones do by the line, within 2
+   standard errors in five of its six bands, and their sacks, takeaways and touchdowns average
+   within 3% of real ones'; they allow 0.4 points fewer (21.5 against 21.9), as the engine's
+   offences score their lines and real ones scored 0.3 over theirs in these seasons. Around
+   the line the engine's spread too narrowly (sd 5.37 against 5.62, and 20 points or more in
+   2.2% of games against 2.7%), and part of that was sacks: a real offence's sacks swing from
+   game to game more than the engine's did, and a game it is sacked more in is one it scores
+   less in. Each offence's sack habit now moves by a draw of its own each game, after the line
+   has set its edge. Its sacks spread as real ones do (variance 3.03 against 3.06; step 5
+   2.66), and the defence's points more (sd 5.51, 20 or more in 2.4% of games). The engine
+   also counts the clock in whole seconds now when it puts a play in a late window, as its log
+   does (below). Nothing about a defence lasts from one half of a season to the other beyond
+   what its line and the offences' habits give the engine. Its record against a position lasts
+   in two places, running backs' targets and wide receivers' yards a target, worth a few
+   tenths of a point a game to a player, which phase 4's projections carry.
+   - **By the line.** Every 2021–26 regular-season game, real against the measure's replays
+     (step 1; two seeds of two replays each, the players left out since they don't change the
+     games), by the points the line expects of the other offence. A defence's points a game,
+     the real figures' standard errors running from 0.19 to 0.32:
+
+     | The other offence's line | Real games | Points: real / step 5 / step 6 | sd: real / step 5 / step 6 |
+     |--------------------------|-----------:|-------------------------------:|---------------------------:|
+     | Under 17.5 | 330 | 9.10 / 8.68 / 8.70 | 5.78 / 5.53 / 5.88 |
+     | 17.5 to 20 | 521 | 7.87 / 7.82 / 7.90 | 5.73 / 5.50 / 5.65 |
+     | 20 to 22.5 | 710 | 7.14 / 6.76 / 6.95 | 5.73 / 5.32 / 5.26 |
+     | 22.5 to 25 | 732 | 5.44 / 5.90 / 5.93 | 5.00 / 5.05 / 5.30 |
+     | 25 to 27.5 | 511 | 4.69 / 5.05 / 4.94 | 5.02 / 4.93 / 4.97 |
+     | 27.5 or more | 300 | 3.70 / 3.67 / 3.71 | 4.89 / 4.58 / 4.83 |
+
+     Step 6's bands are within 1.3 of their real figures' standard errors but one: against
+     offences expected to score 22.5 to 25 the engine's defences score 5.9 at both steps where
+     real ones score 5.4 (2.7 standard errors; step 5 2.5). Real ones' points fall 1.70 from
+     the band before it, where between the other bands they fall 0.73 to 1.23 and the engine's
+     about a point, so part of that looks like real games' own noise. Against the weakest
+     offences the engine's defences score 8.7 where real ones score 9.1 (1.2 standard errors),
+     since the engine's weakest offences score over their lines (gap 5). A point more on the
+     other offence's line costs a real defence 0.43 points (± 0.03) and the engine's 0.38 at
+     both steps, through the points it allows: real ones rise 1.01 a point of line, the
+     engine's 0.95. Its sacks fall 0.086 a point of line, the engine's 0.082 and 0.078.
+   - **The parts** (the same games; a game, sd in brackets):
+
+     | A defence's game | Real | Step 5 | Step 6 |
+     |------------------|-----:|-------:|-------:|
+     | DraftKings points | 6.33 (5.62) | 6.36 (5.37) | 6.41 (5.51) |
+     | – under 0 | 7.4% | 5.9% | 6.4% |
+     | – 15 or more | 9.0% | 8.0% | 8.7% |
+     | – 20 or more | 2.7% | 2.2% | 2.4% |
+     | Sacks | 2.41 (1.75) | 2.34 (1.63) | 2.35 (1.74) |
+     | – none | 12.2% | 11.4% | 13.1% |
+     | – 7 or more | 2.4% | 1.5% | 2.2% |
+     | – a dropback | 6.47% | 6.32% | 6.33% |
+     | Takeaways | 1.20 (1.13) | 1.24 (1.14) | 1.23 (1.13) |
+     | Touchdowns, defensive and return | 0.126 | 0.122 | 0.127 |
+     | Safeties | 0.024 | 0.021 | 0.020 |
+     | Points allowed | 21.9 (9.66) | 21.6 (9.40) | 21.5 (9.47) |
+     | The other offence's dropbacks | 37.3 (8.46) | 37.0 (7.82) | 37.0 (7.74) |
+     | Sacks with points allowed (correlation) | −0.338 | −0.303 | −0.313 |
+     | Takeaways with points allowed | −0.294 | −0.240 | −0.240 |
+
+   - **What lasts.** Each real game against the engine's mean of the same game (its four
+     replays), and each defence's two half-seasons as the measure splits them: 192
+     defence-seasons with both. Beyond what the engine gives it, a defence's sacks in one half
+     go with its sacks in the other at r = 0.13 (± 0.07), its interceptions at 0.17 (± 0.07),
+     its fumbles at −0.09, its touchdowns at 0.00, the points it allows at −0.08 and its
+     DraftKings points at −0.02 (± 0.08). That puts a lasting part of 0.23 sacks and 0.16
+     interceptions a game at most, and none in its points. From one season to the next its
+     points beyond the engine go together at 0.15 (± 0.08, 160 defences), under 2 standard
+     errors. What lasts about a defence is in its line and the habits the engine plays
+     already: how often the offences it faces pass and how its runs stop (phase 2 steps 6 and
+     8).
+   - **Against a position.** Each real game's targets, yards and points to each position,
+     against what the offence's players had in its other games that season (their shares of
+     targets, their position's yards a target, their own points), by defence and half-season
+     as above. Running backs' targets last (r = 0.31 ± 0.07, a lasting part of 0.53 targets a
+     game), and so do wide receivers' yards a target (0.21 ± 0.08: 8.4 yards a game for the
+     position) and with them their points against the team's (0.21 ± 0.07: 2.0 points a game
+     for the position). Tight ends' don't (targets 0.08, points against the team's −0.01), nor
+     running backs' points against the team's (0.07). How the dropbacks against a defence end
+     lasts too, beyond each offence's own rates: thrown at or behind the line r = 0.35 ± 0.07
+     (a lasting 0.65 a game of 7.2), short 0.21, deep 0.20 (0.37 of 3.8), sacks 0.22 (0.29 of
+     2.4) and scrambles 0.00. Running backs get most of the throws at or behind the line (62%
+     of them) and few deep, but the depth the offences threw to explains only about a quarter
+     of running backs' extra targets (beyond shares and depth r = 0.27, a lasting 0.47 a
+     game). These are worth up to about 2 points a game to a position and under a point to
+     each of its players, and phase 4 sets each player's mean from props and projections,
+     which price the matchup; so the layer doesn't play them.
+   - **Sacks on the day.** Beyond the engine's mean of the same game, a real offence's sacks
+     spread with an sd of 1.69 (taking out the mean's own noise) against the replays' 1.56,
+     the points it scores 8.9 against 8.6, and its dropbacks 8.2 against 7.4; its
+     interceptions and fumbles spread as the replays' do. Its sacks go with its points as the
+     replays' do (−0.27 against −0.26), and the two offences' sacks in a game go their own
+     ways (−0.04 and −0.04): the swing is each offence's, its protection and its passer on the
+     day. So each offence's sack habit now moves by a draw of its own each game, centred at
+     the league's rate so that its sacks over games stay its habit's (`models.logit_centre`,
+     as for the tempo draws of phase 2 step 12). It is drawn after the line has set the
+     offence's edge, so a game it is sacked more in is one it scores less in. Sized on seed 0
+     of the same games, before the fix below:
+
+     | An offence's game | Real | Step 5 | sd 0.25 | sd 0.30 | sd 0.35 |
+     |-------------------|-----:|-------:|--------:|--------:|--------:|
+     | Sacks: variance | 3.06 | 2.65 | 2.99 | 3.03 | 3.24 |
+     | – none | 12.2% | 11.1% | 12.9% | 12.9% | 14.0% |
+     | – 7 or more | 2.4% | 1.5% | 1.9% | 2.2% | 2.5% |
+     | – with points allowed (correlation) | −0.338 | −0.298 | −0.329 | −0.314 | −0.344 |
+     | The defence's DraftKings points: sd | 5.62 | 5.37 | 5.41 | 5.46 | 5.56 |
+     | – 20 or more | 2.7% | 2.1% | 2.1% | 2.5% | 2.3% |
+
+     0.30 brings the variance to real's with the tail of 7 or more near it, where 0.35
+     overshoots the games with none. Passed in as a habit shift instead (as `replay`'s shifts,
+     which the QualityMap prices with the rest of each game's habits), a swing of 0.30 spread
+     the sacks as much (variance 3.07, 7 or more in 2.5% of games) but left their link with
+     the points allowed where it was (−0.299): the map gave the offence back the edge to score
+     its line.
+   - **The change.**
+     - `models.SACK_GAME_SD` (0.30) and `SACK_RATE` (0.065, the league's sacks a dropback in
+       2021–26, where the draw is centred).
+     - `GameModel.sack_game_sd`, which `fit` sets (0 in models saved before, which play
+       without the draw).
+     - `engine._simulate` draws it for each offence and game after laying out the habits of
+       its dropbacks' endings, and adds it to the sack habit in every situation.
+     - `models.late_situation` counts the clock in whole seconds, as the play-by-play does and
+       as `urgent_state` has since phase 2 step 16. The engine keeps fractions of a second, so
+       a fourth-quarter snap with 300.4 seconds left was drawn as one before the last five
+       minutes while its log shows 5:00, and `run_ranks`, reading the log back, looked for its
+       run in the last five minutes' pool. When the draw changed the games' random paths, two
+       runs in a test's 600 games landed there with no real runs of their look in that pool,
+       and their strength came out empty. Each play is now drawn from the pool its log puts it
+       in. The fix changes every game's random path, so step 6's figures are from the engine
+       with it, but for the sizing above.
+   - **Results** (as at step 1; real / step 5 / step 6, four seeds each, where step 5's record
+     above has two):
+
+     | DraftKings points | Mean | sd | 90th percentile | 99th percentile |
+     |-------------------|-----:|---:|----------------:|----------------:|
+     | Quarterback | 17.30 / 16.73 / 16.72 | 8.51 / 7.99 / 8.01 | 28.6 / 27.5 / 27.7 | 39.6 / 38.1 / 37.8 |
+     | Running back 1 | 14.71 / 14.27 / 14.13 | 9.06 / 8.88 / 8.75 | 27.2 / 26.6 / 26.3 | 41.2 / 40.7 / 40.6 |
+     | Running back 2 | 6.20 / 6.22 / 6.17 | 6.09 / 5.81 / 5.76 | 14.3 / 13.8 / 14.0 | 27.2 / 26.7 / 25.9 |
+     | Wide receiver 1 | 14.54 / 14.25 / 14.19 | 9.50 / 9.35 / 9.41 | 27.9 / 27.7 / 27.6 | 42.5 / 41.7 / 42.0 |
+     | Wide receiver 2 | 9.51 / 9.09 / 9.08 | 7.72 / 7.48 / 7.48 | 20.0 / 19.1 / 19.1 | 34.3 / 33.7 / 33.6 |
+     | Wide receiver 3 | 5.76 / 5.48 / 5.48 | 6.00 / 5.69 / 5.69 | 13.9 / 13.1 / 13.2 | 26.4 / 25.5 / 25.5 |
+     | Tight end 1 | 8.68 / 8.58 / 8.52 | 7.02 / 7.00 / 7.01 | 17.9 / 17.8 / 17.8 | 30.6 / 31.7 / 31.9 |
+     | Defence | 6.33 / 6.33 / 6.39 | 5.61 / 5.36 / 5.48 | 14.0 / 13.8 / 14.0 | 22.0 / 22.5 / 22.3 |
+
+     | Correlation of DraftKings points | Real (± sd) | Step 5 | Step 6 |
+     |----------------------------------|------------:|-------:|-------:|
+     | Quarterback with running back 1 | +0.110 ± 0.016 | +0.081 | +0.095 |
+     | – with wide receiver 2 | +0.358 ± 0.018 | +0.325 | +0.318 |
+     | – with the defence | −0.061 ± 0.021 | −0.035 | −0.031 |
+     | Running back 1 with tight end 1 | −0.012 ± 0.017 | −0.041 | −0.025 |
+     | – with the defence | +0.065 ± 0.017 | +0.063 | +0.062 |
+     | Wide receiver 1 with wide receiver 2 | +0.079 ± 0.019 | +0.014 | +0.019 |
+     | – with the defence | −0.015 ± 0.019 | −0.055 | −0.064 |
+     | Quarterback with the other team's quarterback | +0.179 ± 0.028 | +0.135 | +0.111 |
+     | – with their running back 1 | +0.048 ± 0.019 | +0.007 | 0.000 |
+     | – with their defence | −0.436 ± 0.014 | −0.438 | −0.450 |
+     | Running back 1 with the other team's running back 1 | −0.066 ± 0.024 | −0.054 | −0.078 |
+     | – with their defence | −0.293 ± 0.015 | −0.279 | −0.276 |
+     | Wide receiver 1 with the other team's wide receiver 1 | +0.090 ± 0.028 | +0.033 | +0.029 |
+     | – with their defence | −0.201 ± 0.017 | −0.162 | −0.162 |
+     | Defence with the other defence | −0.212 ± 0.020 | −0.186 | −0.182 |
+
+     These are the correlations that moved by 0.01 or more (five), those that miss real by
+     more than 2 sd, and the defences'. Seven miss by more than 2 sd, where step 5 missed in
+     five over the same four seeds and the run of these seeds before the fix below in four:
+     which ones cross the line moves with the random numbers, two seeds' runs differing by
+     0.017 on average. The new ones are the quarterback with the second wide receiver (2.2 sd)
+     and with the other quarterback (2.5). The moves that came in both runs are what each
+     team's sacks on the day would do. A first running back goes with its quarterback (+0.014;
+     +0.017 in the run before the fix) and its first tight end (+0.015; +0.021) more, toward
+     real, as each game's sacks move the whole offence's points together; the two first
+     running backs go apart more (−0.024; −0.023), since a sacked offence trails and the other
+     side runs; and the quarterback goes against the other defence more (−0.013; −0.016;
+     below). The quarterback with the other quarterback fell 0.024 here and 0.004 in the run
+     before the fix. The defences' points spread more (sd 5.48 against 5.36) and average 6.39
+     (6.33 at step 5 and in real games). First running backs' fell 0.14 (2.1 of their four
+     seeds' standard errors; 1.1 in the run before the fix) and spread a little less (8.75
+     against 8.88); the other roles' means, spreads and percentiles moved within 1.8 of
+     theirs. Quarterbacks scored under 5 points in 5.3% of games (step 5 5.2%; real 6.0%) and
+     30 or more in 6.4% (6.1%; real 7.5%).
+   - **Where the misses come from.**
+     - **The defence's spread.** Its variance is 30.4 against real ones' 31.5 (step 5 28.9).
+       The draw closed the part from the sacks' own spread and some of their link with the
+       points allowed (their covariance with the points-allowed tier is 1.35; real 1.54, step
+       5 1.22). What's left is mostly how the takeaways go with the points allowed: real
+       interceptions go with fewer of them at −0.25 and fumbles at −0.16, the engine's at
+       −0.20 and −0.13 (their points' covariance with the tier 1.30 against 1.66). A day when
+       an offence's passing goes badly, with more interceptions and fewer yards a pass, would
+       do that (gap 6).
+     - **The first wide receiver with both defences.** In step 6's games real ones' points go
+       with their own defence's sacks (+0.054) and with the other offence's dropbacks
+       (+0.090), the engine's barely (+0.005 and +0.013), and against the other defence's
+       takeaways (−0.047 against −0.008). A quarterback's, first running back's and second
+       wide receiver's points go with the other offence's dropbacks more in real games too
+       (+0.159 against +0.111, +0.122 against +0.091 and +0.083 against +0.020); a first tight
+       end's go with them in neither (+0.002 and +0.008). A real offence's dropbacks spread
+       more (sd 8.5 against 7.7) and go with the other side's points more (+0.30 against
+       +0.26): how much a team passes, and how well, is gap 6.
+     - **The quarterback with the other defence.** It moved by −0.013 (2.5 times its paired
+       standard error), the way more sacks would. On seed 0 a sack goes with 0.91 points fewer
+       for the passer, where real ones cost 0.89 (step 5 0.83), and beyond the sacks the two
+       go together as real ones do (−0.420 against −0.412).
+   - **Speed, tests and `check`.**
+     - The draw is two normal draws a game and costs nothing measurable.
+     - `check` AUCs (five seeds): games 0.576 to 0.628 (phase 2 step 16 0.579 to 0.645),
+       drives 0.569 to 0.578 (0.568 to 0.579), plays 0.604 to 0.608 (0.594 to 0.606). Its
+       2025–26 games' sacks, both teams', now spread with an sd of 2.32 to 2.40 a game (step
+       16 2.12 to 2.26; real 2.41), at 4.65 to 4.81 a game (4.62 to 4.77; real 4.76) and 0.061
+       to 0.065 a dropback (0.060 to 0.064; real 0.062).
+     - `tests/test_scrimmage.py` adds that the fitted model plays `SACK_GAME_SD`, and that
+       with a larger draw an offence's sacks spread more from game to game while the share of
+       its dropbacks that end in a sack holds; `test_late_play_buckets` adds that the late
+       windows count whole seconds, and `test_run_strength_is_read_back_from_simulated_games`
+       finds every run's pool again. The full suite passes (212 tests).
+   - **What's left.** A defence's takeaways go with the points it allows less than real ones'
+     do, and the engine's weakest offences score over their lines (gap 5), so the defences
+     facing them score less than real ones. A defence's record against running backs' targets
+     and wide receivers' yards lasts and isn't played, nor how the dropbacks against it end
+     beyond its pass habit: worth a few tenths of a point a game to a player, which phase 4's
+     means carry. The first wide receiver's links with both defences and the passing roles'
+     with the other offence's dropbacks are a team's passing (gap 6). With this step phase 3
+     is done: around their means players' points spread nearly as real ones' do (sd within
+     0.35 of real for every role but the quarterback, 8.01 against 8.51), and 19 of the 26
+     correlations are within 2 sd of real (22 in the run before the fix). What's left is gap 6
+     and phase 4's means.
 
 ### Phase 4: markets and projections
 
