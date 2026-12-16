@@ -18,9 +18,12 @@ through Box.on_play):
 
 A two-point try that succeeds (Box.on_try) is a pass (to the quarterback and a receiver) or
 a run, as real ones were (TRY_PASS), with the ball picked as at the goal line on a short third
-down. A running back, wide receiver or tight end may leave a game partway through (injury or
-benching): their later targets and carries go to the player below the regular starters at
-their position (STARTERS, FIRST_BACKUP).
+down. Each game every player's share swings (SWING): their targets and their carries a game
+are multiplied, for the whole game, by draws of their own, so when one gets more of the ball
+the others get less. A running back, wide receiver or tight end may leave a game partway
+through (injury or benching) when given rates to (EXIT_RATE, none by default): their later
+targets and carries go to the player below the regular starters at their position (STARTERS,
+FIRST_BACKUP).
 """
 from __future__ import annotations
 
@@ -53,9 +56,30 @@ CARRY_DIMS = ("zone", "down", "state", "personnel", "shotgun")
 # A two-point try's ball is picked as at the goal line on third or fourth and short.
 TRY_LEVELS = {"zone": 0, "down": 2}
 # Share of games a player at each position leaves partway through, after a team play drawn
-# evenly up to EXIT_PLAYS: the old engine's settings (ffsim.settings, "pbp").
-EXIT_RATE = {"RB": 0.13, "WR": 0.11, "TE": 0.09}
+# evenly up to EXIT_PLAYS. The old engine's rates (ffsim.settings, "pbp": running backs 0.13,
+# wide receivers 0.11, tight ends 0.09) came on top of shares that already include the games
+# players left early; phase 3 step 3 turned them off, and each game's swing (SWING) carries that
+# spread. Step 5 measures how often players leave and who takes over.
+EXIT_RATE: dict[str, float] = {}
 EXIT_PLAYS = 70.0
+# Each game's swing of each player's share (phase 3 step 3): for the whole game a factor on their
+# targets a game and one on their designed carries, lognormal with the sd of their class. The
+# classes rank players as the players measure ranks its roles: the quarterback who throws (QB)
+# and the others (QBx); running backs by targets and carries a game (RB1, RB2, then RBx); wide
+# receivers (WR1 to WR3, then WRx) and tight ends (TE1, then TEx) by targets; anyone else OTH. A
+# back's carry swing goes with their target swing (SWING_BACK, a correlation), and the second
+# wide receiver's target swing with the first's (SWING_WR). Each factor is divided by what it adds
+# to the player's share of the ball on average, so shares hold on average. Fitted on 2021-26:
+# picking the ball on real plays, the layer spreads each player's targets and carries in a game
+# around what their shares give as far as real players' spread, in team-games with their usual
+# players; and a back's targets and carries, and the first two wide receivers' targets, go
+# together as real ones' do there. Receivers' and tight ends' few carries don't swing.
+SWING_CLASSES = ("QB", "QBx", "RB1", "RB2", "RBx", "WR1", "WR2", "WR3", "WRx", "TE1", "TEx", "OTH")
+SWING = {"targets": {"RB1": 0.46, "RB2": 0.49, "RBx": 0.64, "WR1": 0.24, "WR2": 0.35, "WR3": 0.40, "WRx": 0.60,
+                     "TE1": 0.23, "TEx": 0.46},
+         "carries": {"QB": 0.34, "RB1": 0.40, "RB2": 0.53, "RBx": 0.91}}
+SWING_BACK = {"RB1": 0.38, "RB2": 0.70, "RBx": 0.27}
+SWING_WR = 0.36
 # Regular starters at each position; a starter who leaves is replaced by the next player below
 # them. In real games (2019-2025) a lead running back who left early lost about 10.7 touches:
 # the second back gained 5.1 and the other backs 2.9 (64% / 36%). A lead pass catcher's
@@ -197,6 +221,58 @@ def _backups(rosters: Rosters) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return first, second, share
 
 
+def swing_classes(rosters: Rosters) -> np.ndarray:
+    """Each slot's class for its swing: an index in SWING_CLASSES, shape (n, 2, P)."""
+    n, _, P = rosters.player.shape
+    at = {c: i for i, c in enumerate(SWING_CLASSES)}
+    out = np.full((n, 2, P), at["OTH"])
+    out[rosters.position == "QB"] = at["QBx"]
+    slots = np.broadcast_to(np.arange(P), (n, 2, P))
+    for position, top in (("RB", ("RB1", "RB2")), ("WR", ("WR1", "WR2", "WR3")), ("TE", ("TE1",))):
+        mine = rosters.position == position
+        out[mine] = at[position + "x"]
+        score = rosters.targets + rosters.carries if position == "RB" else rosters.targets
+        order = np.argsort(np.where(mine, -score, np.inf), axis=2, kind="stable")
+        rank = np.empty_like(order)
+        np.put_along_axis(rank, order, slots, axis=2)
+        for r, name in enumerate(top):
+            out[mine & (rank == r)] = at[name]
+    g, s = np.nonzero(rosters.passer >= 0)
+    out[g, s, rosters.passer[g, s]] = at["QB"]
+    out[rosters.player == ""] = at["OTH"]
+    return out
+
+
+def draw_swings(rosters: Rosters, rng: np.random.Generator, sd: dict | None = None, back: dict | None = None,
+                wr: float | None = None) -> dict[str, np.ndarray]:
+    """Each slot's factor on its targets and on its carries a game for the whole game (SWING):
+    {"targets": (n, 2, P), "carries": (n, 2, P)}. sd, back and wr default to SWING, SWING_BACK
+    and SWING_WR; sd={} draws no swings (every factor 1)."""
+    sd = SWING if sd is None else sd
+    back = SWING_BACK if back is None else back
+    wr = SWING_WR if wr is None else wr
+    cls = swing_classes(rosters)
+    shape = cls.shape
+    z = {"targets": rng.standard_normal(shape), "carries": rng.standard_normal(shape)}
+    rho = np.array([back.get(c, 0.0) for c in SWING_CLASSES])[cls]
+    z["carries"] = rho * z["targets"] + np.sqrt(1.0 - rho ** 2) * z["carries"]
+    first = cls == SWING_CLASSES.index("WR1")
+    second = (cls == SWING_CLASSES.index("WR2")) & first.any(axis=2, keepdims=True)
+    lead = np.where(first, z["targets"], 0.0).sum(axis=2, keepdims=True)
+    z["targets"] = np.where(second, wr * lead + np.sqrt(1.0 - wr ** 2) * z["targets"], z["targets"])
+    out = {}
+    for kind, base in (("targets", rosters.targets), ("carries", rosters.carries)):
+        s = np.array([sd.get(kind, {}).get(c, 0.0) for c in SWING_CLASSES])[cls]
+        # What a factor adds to the player's share on average (to second order): less as it
+        # also grows the side's total, more as the others' factors shrink it.
+        total = base.sum(axis=2, keepdims=True)
+        share = np.where(total > 0, base / np.where(total > 0, total, 1.0), 0.0)
+        v = np.expm1(s ** 2)
+        mean = 1.0 - share * v + (share ** 2 * v).sum(axis=2, keepdims=True)
+        out[kind] = np.exp(s * z[kind] - s ** 2 / 2) / np.maximum(mean, 0.25)
+    return out
+
+
 def _pick(weights: np.ndarray, u: np.ndarray) -> np.ndarray:
     """The slot each row of weights (m, P) gives for u in [0, 1), in proportion to the weights;
     -1 when a row has no weight."""
@@ -210,10 +286,12 @@ class Box:
     """Each player's box-score line in each simulated game. Pass on_play and on_try to
     engine.simulate; stats[name] then has shape (n, 2, P), slot by slot as in the Rosters.
     With track, situations[kind] counts each slot's targets and carries in each level of
-    TARGET_DIMS and CARRY_DIMS: shape (n, 2, P, levels)."""
+    TARGET_DIMS and CARRY_DIMS: shape (n, 2, P, levels). swing, swing_back and swing_wr size
+    each game's swings (draw_swings; swing={} for none); swings[kind] holds the factors."""
 
     def __init__(self, rosters: Rosters, rng: np.random.Generator, exit_rate: dict | None = None,
-                 try_pass: float = TRY_PASS, track: bool = False):
+                 try_pass: float = TRY_PASS, track: bool = False, swing: dict | None = None,
+                 swing_back: dict | None = None, swing_wr: float | None = None):
         self.rosters, self.rng, self.try_pass = rosters, rng, try_pass
         n, _, P = rosters.player.shape
         self.stats = {name: np.zeros((n, 2, P), dtype=np.float32) for name in STATS}
@@ -225,6 +303,7 @@ class Box:
         self.exit_at = np.where(leaves, rng.uniform(0.0, EXIT_PLAYS, (n, 2, P)), np.inf)
         self.team_plays = np.zeros((n, 2))
         self.first, self.second, self.first_share = _backups(rosters)
+        self.swings = draw_swings(rosters, rng, swing, swing_back, swing_wr)
         self.situations = ({"targets": np.zeros((n, 2, P, N_TARGET_LEVELS), dtype=np.float32),
                             "carries": np.zeros((n, 2, P, N_CARRY_LEVELS), dtype=np.float32)} if track else None)
 
@@ -234,12 +313,12 @@ class Box:
         np.add.at(self.stats[name], (games[mask], side[mask], slot[mask]), v)
 
     def _weights(self, kind, games, side, levels):
-        """Each play's weight for each slot: targets (or carries) a game times the slot's lift
-        in each of the play's known levels."""
+        """Each play's weight for each slot: targets (or carries) a game times the game's swing
+        and the slot's lift in each of the play's known levels."""
         r = self.rosters
         base, lift, at = ((r.targets, r.target_lift, TARGET_AT) if kind == "targets"
                           else (r.carries, r.carry_lift, CARRY_AT))
-        w = base[games, side].copy()
+        w = base[games, side] * self.swings[kind][games, side]
         for dim, start in at.items():
             level = levels[dim]
             known = level >= 0

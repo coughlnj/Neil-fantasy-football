@@ -100,7 +100,7 @@ def test_pick_follows_the_weights():
 def test_weights_multiply_the_lifts_in_the_plays_levels():
     r = one_game(lifts={"WR": {"t_depth7": 2.0, "t_zone0": 0.5}, "TE": {"t_personnel3": 3.0},
                         "RB": {"c_down2": 0.25}})
-    box = P.Box(r, np.random.default_rng(0), exit_rate={})
+    box = P.Box(r, np.random.default_rng(0), exit_rate={}, swing={})
     g, s = np.zeros(3, dtype=int), np.zeros(3, dtype=int)
     levels = unknown_levels(3)
     levels["depth"] = np.array([7, 7, -1])
@@ -125,7 +125,7 @@ def test_targets_and_carries_follow_the_situation():
     """A tight end nobody throws to deep gets none of the deep throws, backs lifted at the goal
     line get more of the carries there, and the counts by situation say so."""
     r = one_game(lifts={"TE": {"t_depth7": 0.0}, "RB": {"c_zone0": 3.0}})
-    box = P.Box(r, np.random.default_rng(7), exit_rate={}, track=True)
+    box = P.Box(r, np.random.default_rng(7), exit_rate={}, track=True, swing={})
     m = 40000
     g, s = np.zeros(m, dtype=int), np.zeros(m, dtype=int)
     pos = r.position[0, 0]
@@ -187,7 +187,8 @@ def test_a_player_who_leaves_hands_on_to_the_one_below_the_starters():
     """A wide receiver who leaves (here every one of them, after the first team play) hands their
     later targets to the fourth receiver; a lead back hands carries mostly to the second."""
     r = one_game()
-    box = P.Box(r, np.random.default_rng(3), exit_rate={})
+    assert np.isinf(P.Box(r, np.random.default_rng(3)).exit_at).all()       # nobody leaves unless told to
+    box = P.Box(r, np.random.default_rng(3), exit_rate={}, swing={})
     slots = list(r.player[0, 0])
     box.exit_at[0, 0, [slots.index(p) for p in ("wr01", "wr02", "wr03", "rb01")]] = 0.5   # gone after the first play
     m = 6000
@@ -199,6 +200,72 @@ def test_a_player_who_leaves_hands_on_to_the_one_below_the_starters():
     box.on_play(g, s, plays(m, event=np.full(m, CODE["run"])))
     carries = box.stats["carries"][0, 0]
     assert carries[slots.index("rb01")] < 0.01 * m and carries[slots.index("rb02")] > 0.7 * m
+
+
+def test_swing_classes_rank_players_as_the_roles_do():
+    """The quarterback who throws; backs ranked by targets and carries, wide receivers and tight
+    ends by targets; below them their position's class, and OTH for anyone else and empty slots."""
+    rows = roster_rows(wr=(6.0, 4.0, 2.0, 0.5), rb=(10.0, 8.0, 1.0), te=(3.0, 1.0))
+    rows.loc[rows["player"] == "rb01", "targets"] = 0.5          # 10.5 touches
+    rows.loc[rows["player"] == "rb02", "targets"] = 4.0          # 12 touches: the lead back
+    rows.loc[rows["player"] == "wr02", "carries"] = 5.0          # more touches than wr01, fewer targets
+    extra = pd.DataFrame([{"player": "qb9", "position": "QB", "targets": 0.0, "carries": 0.5, "passer": False},
+                          {"player": "ol", "position": "OL", "targets": 0.1, "carries": 0.0, "passer": False},
+                          {"player": "fb", "position": "FB", "targets": 0.2, "carries": 0.3, "passer": False}])
+    frame = pd.concat([rows, extra.assign(game=0, side=0), roster_rows(0, 1, wr=(5.0,), rb=(9.0,), te=())])
+    r = P.Rosters.from_frame(frame, 1)
+    cls = P.swing_classes(r)
+    got = {r.player[0, s, i]: P.SWING_CLASSES[cls[0, s, i]] for s in (0, 1) for i in range(r.player.shape[2])
+           if r.player[0, s, i] != ""}
+    assert got == {"qb0": "QB", "qb9": "QBx", "rb02": "RB1", "rb01": "RB2", "rb03": "RBx", "fb": "RBx",
+                   "wr01": "WR1", "wr02": "WR2", "wr03": "WR3", "wr04": "WRx", "te01": "TE1", "te02": "TEx",
+                   "ol": "OTH", "qb1": "QB", "wr11": "WR1", "rb11": "RB1"}
+    assert (cls[0, 1][r.player[0, 1] == ""] == P.SWING_CLASSES.index("OTH")).all()
+
+
+def test_each_games_swings_are_sized_and_linked_by_class():
+    """Over many games each class's factors spread as SWING says, a back's carry swing goes with
+    their target swing and the second wide receiver's target swing with the first's; the swings
+    keep each player's share of the ball on average; and swing={} draws none."""
+    n = 20000
+    r = one_game().repeat(n)
+    box = P.Box(r, np.random.default_rng(11))
+    cls = P.swing_classes(r)[:, 0]
+    logs = {kind: np.log(f[:, 0]) for kind, f in box.swings.items()}
+    slots = list(r.player[0, 0])
+    for kind in ("targets", "carries"):
+        for c, sd in P.SWING[kind].items():
+            mine = cls == P.SWING_CLASSES.index(c)
+            if mine.any():
+                assert abs(logs[kind][mine].std() / sd - 1) < 0.03, (kind, c)
+    for name, c in (("rb01", "RB1"), ("rb02", "RB2")):
+        i = slots.index(name)
+        assert abs(np.corrcoef(logs["targets"][:, i], logs["carries"][:, i])[0, 1] - P.SWING_BACK[c]) < 0.03, c
+    first, second = slots.index("wr01"), slots.index("wr02")
+    assert abs(np.corrcoef(logs["targets"][:, first], logs["targets"][:, second])[0, 1] - P.SWING_WR) < 0.03
+    for kind in ("targets", "carries"):
+        base = getattr(r, kind)[:, 0]
+        w = base * box.swings[kind][:, 0]
+        share = (w / w.sum(axis=1, keepdims=True)).mean(axis=0)
+        want = base[0] / base[0].sum()
+        big = want > 0.05
+        assert np.abs(share[big] / want[big] - 1).max() < 0.03, kind
+        assert (w / w.sum(axis=1, keepdims=True))[:, big].std(axis=0).min() > 0.02, kind
+    still = P.Box(r, np.random.default_rng(11), swing={})
+    assert all((f == 1).all() for f in still.swings.values())
+
+
+def test_a_games_swing_holds_through_the_game():
+    """Each game's swing stays with every play of the game: over many plays, a game's targets
+    follow its players' weights times their factors, and the two games' factors differ."""
+    r = one_game().repeat(2)
+    box = P.Box(r, np.random.default_rng(12), exit_rate={})
+    m = 40000
+    for game in (0, 1):
+        box.on_play(np.full(m, game), np.zeros(m, dtype=int), plays(m))
+        w = r.targets[game, 0] * box.swings["targets"][game, 0]
+        assert np.abs(box.stats["targets"][game, 0] / m - w / w.sum()).max() < 0.01
+    assert not np.allclose(box.swings["targets"][0, 0], box.swings["targets"][1, 0])
 
 
 def test_two_point_tries_go_to_passer_and_receiver_or_to_a_runner():
