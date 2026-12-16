@@ -5096,15 +5096,16 @@ centre each player's points on their projection and spread them to their floor a
 with each team's points kept on its line (the spread and total set team strength already).
 
 Measured with the walk-forward test (`ffsim walkforward`) that the other simulators are judged
-by, with Scrimmage added as an engine (step 1). Only one week of ETR's projections is on hand
-(13 December 2026), so past weeks are rebuilt as slates from earlier games only (`history.py`):
-each player's projection is their recency-weighted average, pulled toward their position's
-usual game when they have few games behind them and moved with their team's implied total;
-their floor and ceiling are how far such projections missed in the three seasons before. Every
-regular-season week from 2023 to the last one played (week 13 of 2026 so far) is simulated by
-each engine, Scrimmage with each team's habits and each player's shares from games before the
-week and a game model fitted on the four seasons before (2023 is the first season whose four
-include one with play-action charted, which starts in 2022), and compared with what happened:
+by, with Scrimmage added as an engine (step 1). ETR's projections are on hand for two weeks
+only (6 and 13 December 2026), so past weeks are rebuilt as slates from earlier games only
+(`history.py`): each player's projection is their recency-weighted average, pulled toward their
+position's usual game when they have few games behind them and moved with their team's implied
+total; their floor and ceiling are how far such projections missed in the three seasons before.
+Every regular-season week from 2023 to the last one played (week 13 of 2026 so far) is
+simulated by each engine, Scrimmage with each team's habits and each player's shares from games
+before the week and a game model fitted on the four seasons before (2023 is the first season
+whose four include one with play-action charted, which starts in 2022), and compared with what
+happened:
 
 - each player's real points against their simulated range: how often they land below the 10th
   percentile, below the median, above the 90th and above the 99th (ideally 10%, 50%, 10% and
@@ -5364,7 +5365,8 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
    their chance of going over (passing, rushing and receiving yards; receptions; attempts;
    touchdowns). They become targets for the lines behind the player's points, as step 2's
    projection is for the points. Needs an odds feed with props: The Odds API's needs an API
-   key, and nflverse has none. Without one this step waits, and the phase closes without it.
+   key, and nflverse has none. Without one this step waits, and the phase closes without it (no
+   key as of 16 December 2026).
 
 ### Phase 5: a play-by-play that reads like the real one
 
@@ -5396,5 +5398,5 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
 | nflverse snap counts and player IDs | Who took an offensive snap in each game; NFL player IDs through `players.csv` | Have: 2021–2026 (phase 3) |
 | nflverse participation and FTN charting | Who was on the field, personnel, play-action | Have: participation 2021–2025 (published after each season; from 2016 upstream), FTN charting 2022–2026 (play-action from step 4) |
 | nflverse schedule | Every game's spread, total and moneylines, the coming week's included | Have (phase 4) |
-| ETR projections | Mean, floor, ceiling, ownership | Have: one week on hand (13 December 2026), each new week as it's uploaded |
+| ETR projections | Mean, floor, ceiling, ownership | Have: 6 December 2026 (13 versions through the week) and 13 December 2026 (6), each new week as it's uploaded |
 | Odds feed with player props | Prop lines and prices | Needs an API key |
