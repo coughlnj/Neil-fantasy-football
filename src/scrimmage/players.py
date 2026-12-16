@@ -11,9 +11,11 @@ through Box.on_play):
   a pass thrown to a receiver goes to a player picked by their targets a game times their
   lifts in the play's situation: its depth, the field zone, the down and distance, the state
   of the game (quarter, clock and margin), the offence's personnel and whether it lined up in
-  shotgun; the quarterback throws it;
+  shotgun; and in its result: whether it was caught, the yards after the catch, a touchdown;
+  the quarterback throws it;
   a designed run goes to a player picked the same way by their carries a game (by all but
-  the depth); a scramble or a sack is the quarterback's;
+  the depth, and by the yards it gained or a touchdown); a scramble or a sack is the
+  quarterback's;
   a fumble lost is charged to whoever had the ball.
 
 A two-point try that succeeds (Box.on_try) is a pass (to the quarterback and a receiver) or
@@ -39,9 +41,16 @@ STATS = ("pass_att", "completions", "pass_yards", "pass_td", "interceptions", "c
          "targets", "receptions", "rec_yards", "rec_td", "fumbles_lost", "two_pt")
 POSITIONS = ("QB", "RB", "WR", "TE")
 # Situations a target or a carry is picked in (phase 3 step 2): a play's level in each. A level
-# the play doesn't have (-1) leaves that dimension out of its pick.
+# the play doesn't have (-1) leaves that dimension out of its pick. The last of each kind is the
+# play's result (step 4): how a target ended (catch) and what a designed carry gained (gain), a
+# touchdown by how far out the snap was. The engine knows the result before the ball is picked,
+# so the pick weighs it as it weighs the situation: a player's lift there is how much likelier
+# the result is with them than the situation alone gives, as their role's players have had it.
 DEPTH_EDGES = (-3, 0, 2, 5, 9, 14, 24)       # air yards
 ZONE_EDGES = (5, 10, 20)                     # yards to the goal line
+YAC_EDGES = (0, 2, 5, 9, 19)                 # yards after the catch (yards less air yards)
+GAIN_EDGES = (-1, 0, 2, 4, 6, 9, 14, 19)     # a designed carry's yards
+CATCH_TD, GAIN_TD = 7, 9                     # the first touchdown level of each
 SITUATIONS = {
     "depth": ("-3 or less", "-2 to 0", "1-2", "3-5", "6-9", "10-14", "15-24", "25+"),
     "zone": ("5 or less", "6-10", "11-20", "21+"),
@@ -50,9 +59,13 @@ SITUATIONS = {
               "4th quarter, 17+ apart"),
     "personnel": PERSONNEL,
     "shotgun": ("under center", "shotgun"),
+    "catch": ("not caught", "caught, 0 or less after", "1-2 after", "3-5 after", "6-9 after", "10-19 after",
+              "20+ after", "touchdown from 5 or less", "touchdown from 6+"),
+    "gain": ("-1 or less", "0", "1-2", "3-4", "5-6", "7-9", "10-14", "15-19", "20+", "touchdown from 1-2",
+             "touchdown from 3-5", "touchdown from 6+"),
 }
-TARGET_DIMS = ("depth", "zone", "down", "state", "personnel", "shotgun")
-CARRY_DIMS = ("zone", "down", "state", "personnel", "shotgun")
+TARGET_DIMS = ("depth", "zone", "down", "state", "personnel", "shotgun", "catch")
+CARRY_DIMS = ("zone", "down", "state", "personnel", "shotgun", "gain")
 # A two-point try's ball is picked as at the goal line on third or fourth and short.
 TRY_LEVELS = {"zone": 0, "down": 2}
 # Share of games a player at each position leaves partway through, after a team play drawn
@@ -118,17 +131,20 @@ def situation(play, n: int) -> dict[str, np.ndarray]:
     """Each of n plays' level in each dimension of SITUATIONS (-1 where unknown), from a mapping
     of arrays (the engine's play record, or real plays' columns): air_yards, yl (yards to the
     goal line), down, togo, qtr (5 for overtime), half_sec (seconds left in the half), diff (the
-    offence's lead), personnel (index in PERSONNEL) and shotgun (0/1)."""
+    offence's lead), personnel (index in PERSONNEL) and shotgun (0/1); and for the result,
+    complete (0/1), scored (a touchdown for the offence) and yards (the player's). Both results
+    are given for every play: a target's (catch) counts on passes, a carry's (gain) on runs."""
     def get(name):
         v = play.get(name)
         return None if v is None else np.asarray(v, dtype=float)
 
     unknown = np.full(n, -1)
-    out = {"depth": unknown, "zone": unknown, "down": unknown, "state": unknown, "personnel": unknown,
-           "shotgun": unknown}
-    if (air := get("air_yards")) is not None:
+    out = {d: unknown for d in SITUATIONS}
+    air = get("air_yards")
+    if air is not None:
         out["depth"] = _cut(air, DEPTH_EDGES)
-    if (yl := get("yl")) is not None:
+    yl = get("yl")
+    if yl is not None:
         out["zone"] = _cut(yl, ZONE_EDGES)
     down, togo = get("down"), get("togo")
     if down is not None and togo is not None:
@@ -145,6 +161,17 @@ def situation(play, n: int) -> dict[str, np.ndarray]:
         out["personnel"] = np.where(ok, np.nan_to_num(pers), -1).astype(int)
     if (gun := get("shotgun")) is not None:
         out["shotgun"] = np.where(np.isnan(gun), -1, np.nan_to_num(gun) > 0).astype(int)
+    complete, scored, yards = get("complete"), get("scored"), get("yards")
+    if complete is not None and scored is not None and yards is not None and yl is not None:
+        td = scored > 0
+        out["gain"] = np.select([np.isnan(scored) | np.isnan(yards) | (td & np.isnan(yl)), td & (yl <= 2),
+                                 td & (yl <= 5), td], [-1, GAIN_TD, GAIN_TD + 1, GAIN_TD + 2], _cut(yards, GAIN_EDGES))
+        if air is not None:
+            caught = complete == 1
+            after = _cut(yards - air, YAC_EDGES)
+            out["catch"] = np.select([np.isnan(complete) | (caught & np.isnan(scored)), ~caught,
+                                      td & np.isnan(yl), td, after < 0],
+                                     [-1, 0, -1, np.where(yl <= 5, CATCH_TD, CATCH_TD + 1), -1], 1 + after)
     return {k: np.asarray(v, dtype=np.int64) for k, v in out.items()}
 
 

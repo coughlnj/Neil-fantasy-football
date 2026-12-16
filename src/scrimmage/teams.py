@@ -706,19 +706,24 @@ def own_implied(log: pd.DataFrame, games: pd.DataFrame) -> np.ndarray:
 def replay(model: M.GameModel, games: pd.DataFrame, style: pd.DataFrame | None = None, reps: int = 2, seed: int = 0,
            qmap: QualityMap | None = None, run_quality: float = M.RUN_QUALITY, log_games: bool = True,
            plan_line: float = PLAN_LINE, ending_line: float = 1.0, tempo_line: float = 1.0, on_play=None,
-           on_try=None):
+           on_try=None, shifts: dict | None = None):
     """Simulate real games again, each `reps` times, with their betting lines and the
     teams' styles (one row per team, columns from STYLE; a team or habit left out is the
     league's), each offence's plan and endings following its line at `plan_line` and
     `ending_line`, and its tempo its line and home field at `tempo_line` (`game_plans`).
-    Games with a line are played in order, each `reps` times in a row; on_play and on_try go
-    to the engine (players.Box). Returns (stats, log); log games are named '<game id>#<rep>'."""
+    `shifts` adds to habits game by game: by name, arrays of shape (2, games with a line)
+    for the home and away teams. Games with a line are played in order, each `reps` times in
+    a row; on_play and on_try go to the engine (players.Box). Returns (stats, log); log games
+    are named '<game id>#<rep>'."""
     games = games.dropna(subset=["spread_line", "total_line"]).reset_index(drop=True)
     qmap = qmap or QualityMap(model, seed=seed, run_quality=run_quality)
     ih, ia = (np.repeat(v, reps) for v in implied_points(games))
     home = pd.Series(games["home_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
     away = pd.Series(games["away_team"].replace(TEAM_ALIASES).repeat(reps).to_numpy())
-    habits = game_plans(_game_habits(style, home, away), ih, ia, plan_line, ending_line, tempo_line)
+    habits = _game_habits(style, home, away)
+    for k, v in (shifts or {}).items():
+        habits[k] = habits.get(k, 0.0) + np.repeat(np.asarray(v, dtype=float).reshape(2, len(games)), reps, axis=1)
+    habits = game_plans(habits, ih, ia, plan_line, ending_line, tempo_line)
     quality = qmap(ih, ia, habits)
     n = len(home)
     stats, log = simulate(model, n, np.random.default_rng(seed), quality=quality, run_quality=run_quality,

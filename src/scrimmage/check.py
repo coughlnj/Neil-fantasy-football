@@ -97,7 +97,7 @@ def run_players(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nfl
     real = Ro.real_roles(exp, Ro.real_lines(pp), Ro.real_defences(events[events["game"].isin(games["game"])]),
                          Ro.situation_counts(pp, exp))
     sim = Ro.replay_players(model, H.name_teams(events, games), games, exp, seasons, reps=reps, seed=seed,
-                            log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
+                            log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"), passers=Ro.dropback_records(pp))
     return {"model": model, "real": real, "sim": sim, "roles": Ro.role_table(real, sim),
             "lines": Ro.line_table(real, sim), "pairs": Ro.pair_table(real, sim, seed=seed),
             "situations": Ro.situation_table(real, sim)}

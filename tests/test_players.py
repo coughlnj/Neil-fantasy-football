@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from scrimmage import models as M
 from scrimmage import players as P
 from scrimmage import roles as Ro
 from scrimmage.engine import CODE, simulate
@@ -89,6 +90,29 @@ def test_situation_levels():
     assert all((v == -1).all() for v in P.situation({}, 3).values())
 
 
+def test_result_levels():
+    """How a target ended: not caught; caught, by the yards after the catch; a touchdown from 5
+    yards or less, or from farther out; unknown without the air yards of a catch (a touchdown or
+    a miss needs none). What a designed carry gained, or a touchdown by how far out it began."""
+    complete = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, np.nan]
+    scored = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0]
+    yards = [0, 8, 9, 10, 13, 17, 18, 40, 4, 30, 5, 6, 0]
+    air = [8, 8, 8, 8, 8, 8, 8, 8, 4, 10, np.nan, np.nan, 3]
+    yl = [50, 50, 50, 50, 50, 50, 50, 50, 4, 30, 50, 6, 50]
+    got = P.situation({"complete": complete, "scored": scored, "yards": yards, "air_yards": air, "yl": yl}, 13)
+    assert list(got["catch"]) == [0, 1, 2, 2, 3, 4, 5, 6, P.CATCH_TD, P.CATCH_TD + 1, -1, P.CATCH_TD + 1, -1]
+    assert P.SITUATIONS["catch"][P.CATCH_TD].startswith("touchdown") and len(P.SITUATIONS["catch"]) == P.CATCH_TD + 2
+    gained = [-3, -1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 14, 15, 19, 20, 50, 1, 2, 3, 5, 6, 30, np.nan]
+    scored = [0] * 17 + [1] * 6 + [0]
+    yl = [50] * 17 + [1, 2, 3, 5, 6, 30, 50]
+    got = P.situation({"complete": np.zeros(24), "scored": scored, "yards": gained, "yl": yl}, 24)
+    assert list(got["gain"]) == [0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8] + [P.GAIN_TD] * 2 \
+        + [P.GAIN_TD + 1] * 2 + [P.GAIN_TD + 2] * 2 + [-1]
+    assert len(P.SITUATIONS["gain"]) == P.GAIN_TD + 3 and (got["catch"] == -1).all()     # no air yards given
+    # The results are the last dimension of each kind; a two-point try's result is unknown.
+    assert P.TARGET_DIMS[-1] == "catch" and P.CARRY_DIMS[-1] == "gain" and "catch" not in P.TRY_LEVELS
+
+
 def test_pick_follows_the_weights():
     w = np.array([[1.0, 3.0, 0.0, 6.0]])
     u = np.random.default_rng(0).random(200000)
@@ -136,12 +160,42 @@ def test_targets_and_carries_follow_the_situation():
     counts = box.situations["targets"][0, 0]
     assert np.array_equal(counts[:, P.TARGET_AT["depth"] + 7], t)
     assert np.array_equal(counts[:, P.TARGET_AT["zone"] + 3], t)       # 50 yards out
-    assert counts[:, P.TARGET_AT["down"]:].sum() == 0                  # nothing else known
+    assert counts[:, P.TARGET_AT["down"]:P.TARGET_AT["catch"]].sum() == 0     # no other situation known
+    assert np.array_equal(counts[:, P.TARGET_AT["catch"]], t)          # and none caught
     box.on_play(g, s, plays(m, event=np.full(m, CODE["run"]), yl=np.full(m, 3.0)))
     c = box.stats["carries"][0, 0]
     w = r.carries[0, 0] * np.where(pos == "RB", 3.0, 1.0)
     assert np.abs(c / m - w / w.sum()).max() < 0.01
     assert np.array_equal(box.situations["carries"][0, 0, :, P.CARRY_AT["zone"]], c)
+
+
+def test_targets_and_carries_follow_the_result():
+    """A tight end who never fails to catch gets none of the passes that fall incomplete; wide
+    receivers three times as likely to score from far out get three times their share of those
+    touchdowns; a back who never breaks a long run gets none of them. Each is counted at its
+    result."""
+    lifts = {"TE": {"t_catch0": 0.0}, "WR": {f"t_catch{P.CATCH_TD + 1}": 3.0}, "RB": {"c_gain8": 0.0}}
+    r = one_game(lifts=lifts)
+    box = P.Box(r, np.random.default_rng(13), exit_rate={}, track=True, swing={})
+    m = 40000
+    g, s = np.zeros(m, dtype=int), np.zeros(m, dtype=int)
+    pos = r.position[0, 0]
+    box.on_play(g, s, plays(m))                                        # incomplete
+    t = box.stats["targets"][0, 0].copy()
+    w = r.targets[0, 0] * (pos != "TE")
+    assert t[pos == "TE"].sum() == 0 and np.abs(t / m - w / w.sum()).max() < 0.01
+    assert np.array_equal(box.situations["targets"][0, 0, :, P.TARGET_AT["catch"]], t)
+    box.on_play(g, s, plays(m, complete=np.ones(m), scored=np.ones(m, dtype=bool), yards=np.full(m, 30.0),
+                            yl=np.full(m, 30.0)))
+    tds = box.stats["rec_td"][0, 0]
+    w = r.targets[0, 0] * np.where(pos == "WR", 3.0, 1.0)
+    assert tds.sum() == m and np.abs(tds / m - w / w.sum()).max() < 0.01
+    assert np.array_equal(box.situations["targets"][0, 0, :, P.TARGET_AT["catch"] + P.CATCH_TD + 1], tds)
+    box.on_play(g, s, plays(m, event=np.full(m, CODE["run"]), yards=np.full(m, 25.0)))
+    c = box.stats["carries"][0, 0]
+    w = r.carries[0, 0] * (pos != "RB")
+    assert c[pos == "RB"].sum() == 0 and np.abs(c / m - w / w.sum()).max() < 0.01
+    assert np.array_equal(box.situations["carries"][0, 0, :, P.CARRY_AT["gain"] + 8], c)
 
 
 def test_box_credits_each_play_to_its_players():
@@ -313,7 +367,6 @@ def test_draftkings_points():
 
 @pytest.fixture(scope="module")
 def fitted():
-    from scrimmage import models as M
     from scrimmage.realdata import load_events
     events, _ = load_events(REAL_DATA, [2025])
     events = events[events["season_type"] == "REG"].reset_index(drop=True)
@@ -358,6 +411,15 @@ def test_simulated_lines_add_up(fitted):
         assert known.sum() > 0.8 * b["targets"].sum(), dim
     deep = counts[..., P.TARGET_AT["depth"] + 6] + counts[..., P.TARGET_AT["depth"] + 7]
     assert deep[r.position == "RB"].sum() == 0 and deep.sum() > 0
+    # Every receiving touchdown is counted at a touchdown level, and catches at the others.
+    catch = counts[..., P.TARGET_AT["catch"]:P.TARGET_AT["catch"] + len(P.SITUATIONS["catch"])]
+    assert np.array_equal(catch[..., P.CATCH_TD:].sum(axis=-1), b["rec_td"])
+    caught = catch[..., 1:P.CATCH_TD].sum(axis=-1)
+    assert (caught <= b["receptions"] - b["rec_td"]).all() and caught.sum() > 0.8 * b["receptions"].sum()
+    gain = box.situations["carries"][..., P.CARRY_AT["gain"]:]
+    assert (gain[..., P.GAIN_TD:].sum(axis=-1) <= b["rush_td"]).all() and gain[..., P.GAIN_TD:].sum() > 0
+    assert np.array_equal(gain.sum(axis=-1), box.situations["carries"][..., P.CARRY_AT["zone"]:P.CARRY_AT["down"]]
+                          .sum(axis=-1))                         # every designed carry has a result
 
 
 def test_real_lines_and_usage_from_plays():
@@ -468,6 +530,91 @@ def test_situational_lifts_find_who_gets_the_ball_where():
     # Shrinking own lifts all the way gives the role's.
     flat = Ro.situational_lifts(pp, exp, kappa={"targets": {"depth": 1e9}}).set_index(["game", "player"])
     assert np.isclose(flat.loc[("g0", "Aw1"), deep], flat.loc[("g0", "Bw1"), deep])
+    # Nobody throws a back a pass 25 yards downfield: their role's lift there is small, but
+    # steadied by the role's prior it is not nil, so a back can still catch one.
+    assert 0.0 < out.loc[("g0", "Ar1"), deep] < 0.5
+    bare = Ro.situational_lifts(pp, exp, prior=0.0).set_index(["game", "player"])
+    assert bare.loc[("g0", "Ar1"), deep] == 0.0
+
+
+def test_result_lifts_find_who_does_more_with_the_ball():
+    """On real-like plays where both teams' tight ends catch everything and second receivers
+    half of what comes to them, and first backs gain 7 yards a carry where quarterbacks gain 1
+    (the backs score on every carry at the goal line): each role's lifts by result say so, the
+    same for both teams' players in the role (a player's own result lifts are not kept)."""
+    pp, exp = lift_data(games=12, seed=3)
+    rng = np.random.default_rng(4)
+    passes, runs = (pp["event"] == "pass").to_numpy(), (pp["event"] == "run").to_numpy()
+    rec = pp["receiver"].fillna("").str[1:].to_numpy()
+    rush = pp["rusher"].fillna("").str[1:].to_numpy()
+    u = rng.random(len(pp))
+    caught = passes & ((rec == "t1") | (u < np.where(rec == "w2", 0.5, 0.7)))
+    goal = runs & (pp["yl"] <= 5).to_numpy()
+    yards = np.where(passes, np.where(caught, pp["air_yards"].fillna(0) + 4, 0.0),
+                     np.where(goal, pp["yl"], np.where(rush == "r1", 7.0, 1.0)))
+    pp = pp.assign(complete=caught.astype(int), td=goal.astype(int), yards=yards, interception=0, fumble_lost=0)
+    out = Ro.situational_lifts(pp, exp).set_index(["game", "player"])
+    miss, long_run, short_run = "t_catch0", "c_gain5", "c_gain2"     # not caught; a carry of 7-9 yards, of 1-2
+    for team in ("A", "B"):
+        assert out.loc[("g0", f"{team}t1"), miss] < 0.1 < 1.0 < out.loc[("g0", f"{team}w2"), miss]
+        assert out.loc[("g0", f"{team}r1"), long_run] > 1.0 > out.loc[("g0", f"{team}q"), long_run]
+        assert out.loc[("g0", f"{team}q"), short_run] > 1.0 > out.loc[("g0", f"{team}r1"), short_run]
+    cols = [c for c in P.lift_columns("targets") + P.lift_columns("carries") if c.startswith(("t_catch", "c_gain"))]
+    for p in ("w1", "w2", "t1", "r1", "q"):
+        a, b = (out.loc[("g5", f"{team}{p}"), cols].to_numpy(float) for team in ("A", "B"))
+        assert np.allclose(a, b), p
+
+
+def test_a_passer_moves_the_teams_sack_and_scramble_habits():
+    """A game's passer who scrambles far more than the team did in the other half of the season
+    moves its scramble habit up, one who never does moves it down, and one who did as the team
+    did leaves it; by PASSER_WEIGHT times the gap in log-odds between their shrunk rates."""
+    rows = []
+    for half, passer, n, sacks, scrambles in ((1, "usual", 300, 18, 15),        # the team's other half
+                                              (0, "usual", 300, 18, 15),
+                                              (0, "runner", 400, 24, 60), (0, "statue", 400, 24, 0)):
+        rows.append((2025, half, "A", passer, n, sacks, scrambles))
+    rows.append((2024, 0, "B", "runner", 600, 36, 90))                          # the runner's record elsewhere
+    rows.append((2024, 0, "C", "statue", 600, 60, 0))
+    records = pd.DataFrame(rows, columns=["season", "half", "team", "passer", "dropbacks", "sack", "scramble"])
+    part = pd.DataFrame({"game": ["g1", "g2", "g3"], "home_team": "A", "away_team": ["X", "Y", "Z"]})
+    exp = pd.DataFrame({"game": ["g1", "g2", "g3"], "team": "A", "player": ["usual", "runner", "statue"],
+                        "passer": True})
+    shifts = Ro.passer_shifts(records, exp, part, 2025, 0)
+    assert shifts["scramble"].shape == (2, 3) and (shifts["scramble"][1] == 0).all()   # away: nobody known
+    usual, runner, statue = shifts["scramble"][0]
+    assert statue < -0.5 < usual < 0.5 < runner
+    league = records["scramble"].sum() / records["dropbacks"].sum()
+    prior = 1.0 / (M.ENDING_SD[M.ENDING_HABITS["scramble"]] ** 2 * league * (1 - league))
+    team = (15 + prior * league) / (300 + prior)
+    mine = (90 + Ro.PASSER_PRIOR["scramble"] * league) / (600 + Ro.PASSER_PRIOR["scramble"])
+    assert np.isclose(runner, Ro.PASSER_WEIGHT * (np.log(mine / (1 - mine)) - np.log(team / (1 - team))))
+    assert shifts["sack"][0, 2] > shifts["sack"][0, 1]                # the statue is sacked more
+
+
+def test_replay_adds_each_games_shifts_to_its_habits(monkeypatch):
+    """teams.replay hands the engine each game's habits plus its shifts, for every replay of
+    the game, home and away apart."""
+    from scrimmage import teams as T
+    seen = {}
+
+    def fake_simulate(model, n, rng, **kw):
+        seen.update(kw)
+        return {}, pd.DataFrame()
+
+    def no_quality(ih, ia, habits):
+        return np.zeros((2, len(ih)))
+
+    monkeypatch.setattr(T, "simulate", fake_simulate)
+    games = pd.DataFrame({"game": ["g1", "g2"], "home_team": ["A", "B"], "away_team": ["B", "A"],
+                          "spread_line": [3.0, -2.5], "total_line": [44.0, 47.5]})
+    style = pd.DataFrame({"scramble": [0.4, -0.2]}, index=["A", "B"])
+    T.replay(None, games, style, reps=3, qmap=no_quality, log_games=False)
+    plain = np.asarray(seen["endings"]["scramble"], dtype=float).copy()
+    shift = np.array([[0.5, -1.0], [0.25, 0.0]])
+    T.replay(None, games, style, reps=3, qmap=no_quality, log_games=False, shifts={"scramble": shift})
+    moved = np.asarray(seen["endings"]["scramble"], dtype=float)
+    assert moved.shape == (2, 6) and np.allclose(moved - plain, np.repeat(shift, 3, axis=1))
 
 
 def test_each_games_lifts_come_from_the_other_games():

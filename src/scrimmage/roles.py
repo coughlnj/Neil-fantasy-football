@@ -6,9 +6,10 @@ with the habits of the other half, as `teams` does), and with the players who pl
 season: targets and designed carries a game over the games they played, with PRIOR_GAMES games
 of their position's default (DEFAULT_USAGE) added to steady short records; and their lifts in
 each situation (players.SITUATIONS, phase 3 step 2: depth, field zone, down and distance, the
-state of the game, personnel and shotgun): their role's, from the other games of all the
-seasons, and by depth their own, from the team's other games that season, shrunk toward their
-role's (situational_lifts). The quarterback who throws is the one with the most dropbacks a game.
+state of the game, personnel and shotgun) and in the play's result (step 4: how a target ended,
+what a carry gained): their role's, from the other games of all the seasons, and by depth their
+own, from the team's other games that season, shrunk toward their role's (situational_lifts).
+The quarterback who throws is the one with the most dropbacks a game.
 
 Players are compared by role, ranked by those shares within each team's game: the
 quarterback, running backs 1 and 2 (by touches), wide receivers 1 to 3 and the first tight
@@ -27,7 +28,7 @@ import pandas as pd
 from . import players as P
 from . import teams as T
 from .benchmark import team_points
-from .models import PERSONNEL
+from .models import ENDING_HABITS, ENDING_SD, PERSONNEL
 from .realdata import classify, read_looks
 
 PLAY_COLUMNS = ["game_id", "play_id", "season", "week", "season_type", "posteam", "play_type", "play_type_nfl",
@@ -47,7 +48,20 @@ USAGE = ["targets", "carries"]
 # role's lift (situational_lifts). On 2021-26 only where a player's targets land by depth lasts;
 # in the other dimensions, and for carries, each player gets their role's lifts.
 KAPPA = {"targets": {"depth": 10.0}, "carries": {}}
+# A role's lift at a level is steadied by this many targets or carries at a lift of 1 (phase 3
+# step 4): a role nobody in the fitted games gave the ball at a level would otherwise never get
+# it there.
+ROLE_PRIOR = 2.0
 LIFT_ROUNDS = 3
+# How far a game's sacks and scrambles follow its quarterback's own record (phase 3 step 4). The
+# replays measure each team's habits on the other half of the season; a game's passer moves the
+# team's sack and scramble habits by PASSER_WEIGHT times how far their own rate (their dropbacks
+# outside this half-season, with any team, shrunk toward the league's by PASSER_PRIOR dropbacks)
+# sits from the team's in the other half (shrunk as its habit is, models.ENDING_SD), in log-odds.
+# On 2021-26 a game's rates follow its passer's record over the team's other half; interceptions
+# follow neither.
+PASSER_WEIGHT = 0.75
+PASSER_PRIOR = {"sack": 300.0, "scramble": 100.0}
 ROLES = ("QB", "RB1", "RB2", "WR1", "WR2", "WR3", "TE1", "DST")
 TEAMMATES = [("QB", "RB1"), ("QB", "WR1"), ("QB", "WR2"), ("QB", "WR3"), ("QB", "TE1"), ("RB1", "RB2"),
              ("RB1", "WR1"), ("RB1", "TE1"), ("WR1", "WR2"), ("WR1", "WR3"), ("WR2", "WR3"), ("WR1", "TE1"),
@@ -101,9 +115,12 @@ def read_player_plays(pbp_dir: str = "data/raw/pbp", seasons=None, nflverse_dir:
 
 
 def play_levels(pp: pd.DataFrame) -> dict[str, np.ndarray]:
-    """Each real play's level in each situation (players.situation)."""
-    return P.situation({k: pp[k].to_numpy() for k in ("air_yards", "yl", "down", "togo", "qtr", "half_sec", "diff",
-                                                      "personnel", "shotgun") if k in pp}, len(pp))
+    """Each real play's level in each situation and result (players.situation)."""
+    cols = {k: pp[k].to_numpy() for k in ("air_yards", "yl", "down", "togo", "qtr", "half_sec", "diff", "personnel",
+                                          "shotgun", "complete", "yards") if k in pp}
+    if "td" in pp:
+        cols["scored"] = pp["td"].to_numpy()
+    return P.situation(cols, len(pp))
 
 
 def real_lines(pp: pd.DataFrame) -> pd.DataFrame:
@@ -237,16 +254,18 @@ def _ratio(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def situational_lifts(pp: pd.DataFrame, exp: pd.DataFrame, kappa: dict | None = None,
-                      rounds: int = LIFT_ROUNDS) -> pd.DataFrame:
+                      rounds: int = LIFT_ROUNDS, prior: float = ROLE_PRIOR) -> pd.DataFrame:
     """exp with each player's lifts in each game (players.lift_columns), all from other games. A
     target (or designed carry) goes to one of the players of the game (exp) in proportion to their
     base weight (targets or carries a game, as in exp) times their lifts in the play's levels. In
     each level of a dimension a role's lift (role_class) is H / E over the plays of all the teams
     and seasons in pp: H the targets the players in the role got there, and E what the rest of the
-    model gives them. In the dimensions of kappa (KAPPA) a player has their own lift, from the
-    team's other games that season: (H + k m) / (E + k), with H and E their own, m their role's
-    lift and k the dimension's pseudo-count. The dimensions are fitted in turn, each against the
-    others, over `rounds` rounds; in the last, each game's lifts are counted without its plays."""
+    model gives them, steadied by `prior` (ROLE_PRIOR) at a lift of 1: (H + prior) / (E + prior).
+    In the dimensions of kappa (KAPPA) a player has their own lift, from the team's other games
+    that season: (H + k m) / (E + k), with H and E their own, m their role's lift and k the
+    dimension's pseudo-count. The dimensions are fitted in turn, each against the others, over
+    `rounds` rounds; in the last, each game's lifts are counted without its plays. The play's
+    result (players.situation) is one more dimension, fitted as the situations are."""
     kappa = KAPPA if kappa is None else kappa
     out = exp.reset_index(drop=True).copy()
     cls_names, cls_code = np.unique(role_class(out), return_inverse=True)
@@ -285,7 +304,7 @@ def situational_lifts(pp: pd.DataFrame, exp: pd.DataFrame, kappa: dict | None = 
                     h_own_season = np.bincount(at, weights=hit[ok], minlength=n_stp * n_lv)
                     e_own_season = np.bincount(at, weights=pi[ok], minlength=n_stp * n_lv)
                 if not final:
-                    m = _ratio(h_cls, e_cls)[at_cls]
+                    m = _ratio(h_cls + prior, e_cls + prior)[at_cls]
                     new = np.ones(len(long))
                     new[ok] = m if k is None else (h_own_season[at] + k * m) / (e_own_season[at] + k)
                     lift[d] = new
@@ -296,8 +315,8 @@ def situational_lifts(pp: pd.DataFrame, exp: pd.DataFrame, kappa: dict | None = 
                 size = n_games * n_cls * n_lv
                 h_game = np.bincount(in_game, weights=hit[ok], minlength=size).reshape(n_games, n_cls, n_lv)
                 e_game = np.bincount(in_game, weights=pi[ok], minlength=size).reshape(n_games, n_cls, n_lv)
-                values = _ratio(h_cls.reshape(n_cls, n_lv)[cls_code] - h_game[game, cls_code],
-                                e_cls.reshape(n_cls, n_lv)[cls_code] - e_game[game, cls_code])
+                values = _ratio(h_cls.reshape(n_cls, n_lv)[cls_code] - h_game[game, cls_code] + prior,
+                                e_cls.reshape(n_cls, n_lv)[cls_code] - e_game[game, cls_code] + prior)
                 if k is not None:
                     own = row[ok] * n_lv + level
                     h_own = np.bincount(own, weights=hit[ok], minlength=n_rows * n_lv).reshape(n_rows, n_lv)
@@ -390,6 +409,48 @@ def real_roles(exp: pd.DataFrame, lines: pd.DataFrame, defences: pd.DataFrame,
     return out
 
 
+def dropback_records(pp: pd.DataFrame) -> pd.DataFrame:
+    """Each passer's dropbacks, sacks and scrambles with each team in each half-season (`half`:
+    odd or even weeks, as replay_players splits them): one row per season, half, team and passer."""
+    db = pp[pp["event"].isin(["pass", "sack", "scramble"]) & pp["passer"].notna()]
+    out = pd.DataFrame({"season": db["season"], "half": db["week"] % 2, "team": db["team"], "passer": db["passer"],
+                        "dropbacks": 1.0, "sack": (db["event"] == "sack").astype(float),
+                        "scramble": (db["event"] == "scramble").astype(float)})
+    return out.groupby(["season", "half", "team", "passer"], as_index=False).sum()
+
+
+def _logit(p: np.ndarray) -> np.ndarray:
+    return np.log(p / (1.0 - p))
+
+
+def passer_shifts(records: pd.DataFrame, exp: pd.DataFrame, part: pd.DataFrame, season: int,
+                  half: int) -> dict[str, np.ndarray]:
+    """How far each game's passer (exp's, the quarterback who throws) moves its offence's sack
+    and scramble habits, in log-odds, for the games of one half-season (part, as replay_players
+    plays them; records: dropback_records): PASSER_WEIGHT times the passer's own rate outside
+    this half-season less the team's in the other half, each shrunk toward the league's, the
+    passer's by PASSER_PRIOR dropbacks and the team's as the engine shrinks its habits (the
+    pseudo-count 1 / (sd^2 p (1 - p)), with sd from models.ENDING_SD and p the league's rate).
+    Shape (2, len(part)): home and away."""
+    cols = ["dropbacks", "sack", "scramble"]
+    total = records[cols].sum()
+    here = (records["season"] == season) & (records["half"] == half)
+    own = records[~here].groupby("passer")[cols].sum()
+    other = records[(records["season"] == season) & (records["half"] != half)].groupby("team")[cols].sum()
+    who = exp.loc[exp["passer"].astype(bool)].drop_duplicates(["game", "team"]).set_index(["game", "team"])["player"]
+    out = {k: np.zeros((2, len(part))) for k in ("sack", "scramble")}
+    for i, side in enumerate(("home_team", "away_team")):
+        passer = who.reindex(pd.MultiIndex.from_arrays([part["game"], part[side]])).to_numpy()
+        q, t = own.reindex(passer).fillna(0.0), other.reindex(part[side].to_numpy()).fillna(0.0)
+        for k, shift in out.items():
+            league = total[k] / total["dropbacks"]
+            prior = 1.0 / (ENDING_SD[ENDING_HABITS[k]] ** 2 * league * (1.0 - league))
+            mine = (q[k] + PASSER_PRIOR[k] * league) / (q["dropbacks"] + PASSER_PRIOR[k])
+            team = (t[k] + prior * league) / (t["dropbacks"] + prior)
+            shift[i] = PASSER_WEIGHT * (_logit(mine.to_numpy()) - _logit(team.to_numpy()))
+    return out
+
+
 # ---------------------------------------------------------------------------------- replays
 def roster_frame(exp: pd.DataFrame, part: pd.DataFrame) -> pd.DataFrame:
     """The players of each game of `part` (ordered as teams.replay plays them), for players.Rosters."""
@@ -406,11 +467,12 @@ def roster_frame(exp: pd.DataFrame, part: pd.DataFrame) -> pd.DataFrame:
 
 
 def replay_players(model, real_log: pd.DataFrame, games: pd.DataFrame, exp: pd.DataFrame, seasons, reps: int = 2,
-                   seed: int = 0, qmap=None, log=lambda msg: None) -> pd.DataFrame:
+                   seed: int = 0, qmap=None, log=lambda msg: None, passers: pd.DataFrame | None = None) -> pd.DataFrame:
     """Replay each half of each season with every team's habits measured on the other half (as
-    tendencies.replay_halves does) and each game's players (exp, with roles). Returns one row per
-    replayed game ('<game>#<rep>'), team and role, with the role's line, DraftKings points and
-    counts in each situation (and the team's, as TEAM rows)."""
+    tendencies.replay_halves does) and each game's players (exp, with roles); with passers
+    (dropback_records), each game's sack and scramble habits moved by its passer's own record
+    (passer_shifts). Returns one row per replayed game ('<game>#<rep>'), team and role, with the
+    role's line, DraftKings points and counts in each situation (and the team's, as TEAM rows)."""
     qmap = qmap or T.QualityMap(model, seed=seed)
     out = []
     for season in seasons:
@@ -426,8 +488,9 @@ def replay_players(model, real_log: pd.DataFrame, games: pd.DataFrame, exp: pd.D
             frame = roster_frame(exp, part)
             rosters = P.Rosters.from_frame(frame, len(part)).repeat(reps)
             box = P.Box(rosters, np.random.default_rng([seed, season, half, 7]), track=True)
+            shifts = None if passers is None else passer_shifts(passers, exp, part, season, half)
             stats, _ = T.replay(model, part, style, reps=reps, seed=seed * 10000 + season * 2 + half, qmap=qmap,
-                                log_games=False, on_play=box.on_play, on_try=box.on_try)
+                                log_games=False, on_play=box.on_play, on_try=box.on_try, shifts=shifts)
             out.append(_sim_rows(part, frame, rosters, box, stats, reps))
         log(f"replayed {season}")
     return pd.concat(out, ignore_index=True)
