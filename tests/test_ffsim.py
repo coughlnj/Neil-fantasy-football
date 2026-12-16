@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import numpy as np
 import pandas as pd
@@ -322,6 +324,22 @@ def test_field_lineups_lose_the_rake(players, sim, field):
     adjusted = adjust_roi(results)
     assert adjusted.mean() == pytest.approx(results["roi_pct"].mean(), abs=1e-6)
     assert adjusted.std() < results["roi_pct"].std()
+
+
+def test_adjusted_roi_without_spread_beyond_the_noise():
+    """When the raw ROIs spread no more than their noise, each lineup gets the finish rates'
+    prediction, including one that never cashed (no noise at all), not 0/0."""
+    rng = np.random.default_rng(3)
+    rates = pd.DataFrame({"top01_pct": rng.uniform(0, 0.2, 30), "top1_pct": rng.uniform(0, 2, 30),
+                          "cash_pct": rng.uniform(5, 30, 30)})
+    roi = -100 + 40 * rates["top1_pct"] + 2 * rates["cash_pct"] + rng.normal(0, 1, 30)
+    results = rates.assign(roi_pct=roi, roi_se_pct=50.0)
+    results.loc[0, ["top01_pct", "top1_pct", "cash_pct", "roi_pct", "roi_se_pct"]] = [0, 0, 0, -100, 0]
+    adjusted = adjust_roi(results)
+    assert np.isfinite(adjusted).all()
+    columns = results[["top01_pct", "top1_pct", "cash_pct"]].to_numpy().T
+    x = np.column_stack([np.ones(30)] + [(c - c.mean()) / c.std() for c in columns])
+    assert np.allclose(adjusted, x @ np.linalg.lstsq(x, results["roi_pct"], rcond=None)[0])
 
 
 def test_duplicated_lineup_splits_its_prize(sim, field):
@@ -736,6 +754,189 @@ def test_weekly_command_runs_every_step(tmp_path):
     assert "Calibration:" in (tmp_path / "run2" / "run_log.txt").read_text()
     main(["week", str(second), "--out-dir", str(tmp_path / "run3")] + small)       # the same file again is not kept twice
     assert len(list((tmp_path / "kept").iterdir())) == 2
+
+
+def test_sets_graded_together_meet_one_field(tmp_path, players, sim, settings):
+    """Two sets that share ten lineups, graded together on two simulators' slates: a lineup
+    in both sets gets one grade on each simulator, a set graded alone gets the grades it
+    gets beside the other (only the adjusted ROI's fit is shared), and simulators with the
+    same players share one opponent field."""
+    from ffsim.draftkings import LINEUP_SLOTS
+    from ffsim.grading import SLOT_COLUMNS, compare_sets, grade_lineups, portfolio_lineups, rank_set
+
+    scores, _ = sim
+    settings = {**settings, "field": {**settings["field"], **QUICK_FIELD, "ownership_scenarios": 2}}
+    contest = load_contest("contests/sample_small_gpp.json")
+    slate = players.assign(dk_id=[str(70000 + i) for i in range(len(players))])
+    lineups, realised = sample_field(slate, settings, 30, seed=11)
+    sets = {"first": str(tmp_path / "first.csv"), "second": str(tmp_path / "second.csv")}
+    describe_lineups(lineups[:20], slate, realised).to_csv(sets["first"], index=False)
+    describe_lineups(lineups[10:], slate, realised).to_csv(sets["second"], index=False)
+    sims = {"one": str(tmp_path / "one.npz"), "two": str(tmp_path / "two.npz")}
+    save_simulation(sims["one"], slate, scores[:, :800])
+    save_simulation(sims["two"], slate, scores[:, 800:1600])
+    quiet = {"log": lambda message: None}
+    result = compare_sets(sets, sims, contest, settings, 1200, seed=5, **quiet)
+
+    grades = ["roi_pct", "adj_roi_pct", "top1_pct", "cash_pct", "expected_dupes", "total_ownership_pct"]
+    for one_sim in sims:
+        first, second = result.graded[("first", one_sim)], result.graded[("second", one_sim)]
+        assert len(first) == len(second) == 20
+        both = first.iloc[10:].reset_index(drop=True), second.iloc[:10].reset_index(drop=True)
+        pd.testing.assert_frame_equal(both[0][SLOT_COLUMNS + grades], both[1][SLOT_COLUMNS + grades])
+        for name in sets:
+            mean = result.graded[(name, one_sim)]["adj_roi_pct"].mean()
+            assert result.table.loc[name, one_sim] == pytest.approx(mean)
+    for name in sets:
+        assert result.table.loc[name, "average"] == pytest.approx(result.table.loc[name, ["one", "two"]].mean())
+        # Same players on both simulators, so one field: the same realised ownership on both.
+        ownership = [result.graded[(name, one_sim)]["total_ownership_pct"] for one_sim in sims]
+        assert ownership[0].equals(ownership[1])
+    assert result.table.index.tolist() == ["first", "second"]
+    assert result.table.columns.tolist() == ["one", "two", "average"]
+    assert not np.allclose(result.graded[("first", "one")]["roi_pct"], result.graded[("first", "two")]["roi_pct"])
+
+    first = portfolio_lineups(sets["first"], slate)
+    alone = grade_lineups(first, slate, scores[:, :800], contest, settings, 1200, seed=5, **quiet)
+    assert alone.factor == result.factors["one"]
+    for column in ("roi_pct", "top1_pct", "cash_pct", "expected_dupes"):
+        assert np.allclose(alone.table[column], result.graded[("first", "one")][column], rtol=0, atol=1e-9)
+
+    ranked = rank_set(result, "second")
+    grade_columns = ["adj_roi_one", "adj_roi_two", "avg_adj_roi", "portfolio_row", "QB_name"]
+    assert ranked.columns.tolist() == LINEUP_SLOTS + grade_columns
+    assert len(ranked) == 20 and ranked["avg_adj_roi"].is_monotonic_decreasing
+    assert sorted(ranked["portfolio_row"]) == list(range(1, 21))
+    position = slate.set_index("dk_id")["position"]
+    ids = ranked.iloc[:, :9].to_numpy()
+    held = position.loc[ids.ravel()].to_numpy().reshape(ids.shape)
+    assert (held[:, 0] == "QB").all() and (held[:, 1:3] == "RB").all() and (held[:, 3:6] == "WR").all()
+    assert (held[:, 6] == "TE").all() and np.isin(held[:, 7], ["RB", "WR", "TE"]).all() and (held[:, 8] == "DST").all()
+    own = result.lineup_grades("second")
+    picked = portfolio_lineups(sets["second"], slate)
+    for j, row in ranked.iterrows():
+        k = row["portfolio_row"] - 1
+        assert set(ids[j]) == set(slate["dk_id"].to_numpy()[picked[k]])
+        assert row["avg_adj_roi"] == pytest.approx(own["average"].iloc[k], abs=0.006)
+        assert row["QB_name"] == result.graded[("second", "one")]["QB"].iloc[k]
+
+
+HELD_EXPORT = """Entry ID,Contest Name,Contest ID,Entry Fee,QB,RB,RB,WR,WR,WR,TE,FLEX,DST,,Instructions
+101,"Big Contest [$1 to 1st, 150 max]",900,$5,,,,,,,,,,,1. Column A lists entries
+102,"Big Contest [$1 to 1st, 150 max]",900,$5,Q (1),R (2),R (3),W (4),W (5),W (6),T (7),F (8),D (9),,
+103,"Big Contest [$1 to 1st, 150 max]",900,$5,,,,,,,,,,,
+201,Other,901,$1,,,,,,,,,,,Position,Name + ID,Name,ID,Roster Position,Salary,Game Info,TeamAbbrev,AvgPointsPerGame
+202,Other,901,$1,,,,,,,,,,,RB,Ken Walker (11),Ken Walker,11,RB/FLEX,9200,KC@ATL 11/15/2026 01:00PM ET,KC,26.4
+203,Other,901,$1,,,,,,,,,,,
+"""
+
+
+def test_open_entries_are_filled_best_first(tmp_path):
+    """Every contest's open entries get the best lineups first; an entry that already holds a
+    lineup is left out of the file, so uploading it leaves that entry as it is."""
+    from ffsim.draftkings import fill_open_entries
+
+    export, out = tmp_path / "DKEntries.csv", tmp_path / "upload.csv"
+    export.write_text(HELD_EXPORT)
+    lineups = [[f"{letter}{slot}" for slot in range(9)] for letter in "abcde"]
+    big = "Big Contest [$1 to 1st, 150 max]"
+    report = fill_open_entries(str(export), lineups[:2], str(out))
+    written = pd.read_csv(out, dtype=str)
+    assert written.columns.tolist() == ["Entry ID", "Contest Name", "Contest ID", "Entry Fee",
+                                        "QB", "RB", "RB.1", "WR", "WR.1", "WR.2", "TE", "FLEX", "DST"]
+    assert written["Entry ID"].tolist() == ["101", "103", "201", "202"]         # 102 is held; 203 gets no lineup
+    assert [row[4:].tolist() for _, row in written.iterrows()] == [lineups[0], lineups[1], lineups[0], lineups[1]]
+    assert written.iloc[0, :4].tolist() == ["101", big, "900", "$5"]
+    assert report == [{"contest": big, "contest_id": "900", "entries": 3, "open": 2, "filled": 2},
+                      {"contest": "Other", "contest_id": "901", "entries": 3, "open": 3, "filled": 2}]
+    report = fill_open_entries(str(export), lineups, str(out))
+    written = pd.read_csv(out, dtype=str)
+    assert written["Entry ID"].tolist() == ["101", "103", "201", "202", "203"]
+    assert written.iloc[4, 4:].tolist() == lineups[2] and [row["filled"] for row in report] == [2, 3]
+
+
+def dk_export(slate: pd.DataFrame, entries: list[list[str]]) -> str:
+    """A DraftKings entries export for a sample slate with DraftKings IDs: the entries (ID,
+    contest name, contest ID, fee, then nine players or none for an open entry), then the
+    slate's players, as DraftKings lays them out."""
+    from ffsim.draftkings import LINEUP_SLOTS
+
+    rows = [["Entry ID", "Contest Name", "Contest ID", "Entry Fee"] + LINEUP_SLOTS + ["", "Instructions"]]
+    rows += [entry + [""] * (13 - len(entry)) for entry in entries]
+    header = ["Position", "Name + ID", "Name", "ID", "Roster Position", "Salary", "Game Info", "TeamAbbrev",
+              "AvgPointsPerGame"]
+    rows.append([""] * 14 + header)
+    for p in slate.itertuples():
+        roster = p.position + "/FLEX" if p.position in ("RB", "WR", "TE") else p.position
+        game = "@".join(sorted([p.team, p.opponent])) + " 11/15/2026 01:00PM ET"
+        player = [p.position, f"{p.name} ({p.dk_id})", p.name, p.dk_id, roster, str(p.salary), game, p.team,
+                  f"{p.mean:g}"]
+        rows.append([""] * 14 + player)
+    text = io.StringIO()
+    csv.writer(text, lineterminator="\n").writerows(rows)
+    return text.getvalue()
+
+
+def test_weekly_run_grades_both_sets_against_one_field(tmp_path):
+    """With both simulators, the weekly run grades both portfolios on each simulator's fresh
+    slates against one opponent field (the one its other gradings meet too), reports the
+    table, ranks the better set and fills every open entry in the export with it."""
+    from ffsim.cli import main
+    from ffsim.grading import SLOT_COLUMNS
+
+    slate = sample_slate(4, seed=3)
+    slate["dk_id"] = [str(50000 + i) for i in range(len(slate))]
+    projections, export, out = tmp_path / "projections.csv", tmp_path / "DKEntries.csv", tmp_path / "week"
+    slate.to_csv(projections, index=False)
+    mine = [f"{name} ({dk_id})" for name, dk_id in zip(slate["name"][:9], slate["dk_id"][:9])]
+    big, small = ["Big Contest", "900", "$10"], ["Small Contest", "901", "$1"]
+    export.write_text(dk_export(slate, [["101"] + big, ["102"] + big + mine, ["103"] + big, ["104"] + big,
+                                        ["201"] + small, ["202"] + small]))
+    quick = tmp_path / "quick.json"
+    quick.write_text(json.dumps({"field": {**QUICK_FIELD, "ownership_scenarios": 2}}))
+    main(["week", str(projections), "--entries", str(export), "--contest-id", "900", "--out-dir", str(out),
+          "--archive", "", "--config", str(quick), "--engine", "both", "--sims", "1500", "--sampled", "3000",
+          "--candidates", "200", "--optimizer-lineups", "30", "--finalists", "100", "--portfolio", "8",
+          "--field", "2000", "--contest", "contests/sample_small_gpp.json", "--seed", "1"])
+
+    summary = (out / "summary.txt").read_text()
+    assert "Every set graded on every simulator's fresh slates against one opponent field (seed 2001)" in summary
+    table = pd.read_csv(out / "same_field" / "comparison.csv", index_col="set")
+    assert table.index.tolist() == ["default set", "hybrid set"]
+    assert table.columns.tolist() == ["default simulator", "hybrid simulator", "average"]
+    assert np.allclose(table["average"], table.iloc[:, :2].mean(axis=1), atol=0.006)
+    assert sum(line.lstrip().startswith(("default set", "hybrid set")) for line in summary.splitlines()) == 2
+    sets = {"classic": "default", "hybrid": "hybrid"}
+    for engine, label in sets.items():
+        # Each set's own fresh grading met the same field as the comparison: the same grade.
+        own = pd.read_csv(out / engine / "graded_portfolio_fresh.csv")
+        together = pd.read_csv(out / "same_field" / f"{engine}_set_on_{engine}_fresh.csv")
+        assert own[SLOT_COLUMNS].equals(together[SLOT_COLUMNS])
+        for column in ("roi_pct", "top1_pct", "cash_pct"):
+            assert np.allclose(own[column], together[column], rtol=0, atol=1e-9)
+        for other, other_label in sets.items():
+            graded = pd.read_csv(out / "same_field" / f"{engine}_set_on_{other}_fresh.csv")
+            assert len(graded) == len(own)
+            mean = graded["adj_roi_pct"].mean()
+            assert table.loc[f"{label} set", f"{other_label} simulator"] == pytest.approx(mean, abs=0.006)
+
+    best = {"default set": "classic", "hybrid set": "hybrid"}[table["average"].idxmax()]
+    assert f"Better on average: the {table['average'].idxmax()}" in summary
+    portfolio = pd.read_csv(out / best / "portfolio.csv")
+    ranked = pd.read_csv(out / "ranked_set.csv", dtype=str)
+    assert len(ranked) == len(portfolio) >= 3
+    assert pd.to_numeric(ranked["avg_adj_roi"]).is_monotonic_decreasing
+    ids = ranked.iloc[:, :9].to_numpy()
+    label_id = dict(zip(slate["name"] + " (" + slate["team"] + ")", slate["dk_id"]))
+    for j, k in enumerate(pd.to_numeric(ranked["portfolio_row"]) - 1):
+        assert set(ids[j]) == {label_id[v] for v in portfolio.iloc[k][SLOT_COLUMNS]}
+    assert (slate.set_index("dk_id").loc[ids[:, 0], "position"] == "QB").all()
+
+    upload = pd.read_csv(out / "dk_upload_all_entries.csv", dtype=str)
+    assert upload["Entry ID"].tolist() == ["101", "103", "104", "201", "202"]       # 102 already holds a lineup
+    assert (upload.iloc[:, 4:].to_numpy() == np.vstack([ids[:3], ids[:2]])).all()
+    assert "1 already holding a lineup left as it is" in summary and "Upload file for every open entry" in summary
+    assert (out / "classic" / "dk_upload.csv").exists() and (out / "hybrid" / "dk_upload.csv").exists()
 
 
 QUICK_FIELD = {"calibration_rounds": 1, "calibration_lineups": 1000, "groups": None}

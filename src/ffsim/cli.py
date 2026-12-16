@@ -13,6 +13,7 @@ from .contest import load_contest
 from .draftkings import check_lineup, read_dk_entries, read_lineups, write_upload
 from . import live
 from .field import FieldScenarios, field_report, sample_field, target_ownership
+from .grading import grade_lineups
 from .projections import diff_projections, load_projections
 from .sample import sample_slate
 from .roi import (adjust_roi, calibrate, calibrated_roi, calibration_factor, calibration_lineups, describe_lineups,
@@ -307,28 +308,9 @@ def cmd_grade(args) -> None:
     print(f"{contest.name}: ${contest.entry_fee:g} entry, {contest.entries:,} entries, "
           f"${contest.prize_pool:,.0f} prizes ({100 * contest.rake:.1f}% rake)")
     field_size = min(args.field or contest.entries - 1, contest.entries - 1)
-    pending = FieldScenarios(players, settings, field_size, args.seed, cache_dir=FIELD_CACHE, calibration=True)
-    try:
-        field, realised = sample_field(players, settings, field_size, args.seed)
-        print(f"Grading {len(lineups):,} lineups against {field_size:,} opponent lineups over "
-              f"{scores.shape[1]:,} simulated slates...")
-        graders = pending.fields()
-    except BaseException:
-        pending.cancel()
-        raise
-    if len(graders) > 1:
-        print(f"The slates are shared between {len(graders)} versions of the field's ownership.")
-    calib = calibration_lineups(players, settings, graders, args.seed)
-    graded, payouts = evaluate(lineups if calib is None else np.vstack([lineups, calib]), graders, scores, contest,
-                               keep_payouts=True)
-    factor = calibration_factor(None if calib is None else graded.iloc[len(lineups):], contest)
-    report_calibration(factor, contest)
-    results = calibrate(graded.iloc[: len(lineups)].reset_index(drop=True), factor)
-    payouts = payouts[: len(lineups)] / factor
-    table = describe_lineups(lineups, players, realised)
-    adjusted = adjust_roi(results, table[["projection", "total_ownership_pct"]])
-    table["adj_roi_pct"] = adjusted.round(2)
-    table = pd.concat([table, results.round(3)], axis=1)
+    graded = grade_lineups(lineups, players, scores, contest, settings, field_size, args.seed, cache_dir=FIELD_CACHE)
+    report_calibration(graded.factor, contest)
+    table, results, payouts = graded.table, graded.results, graded.payouts
     summary = portfolio_summary(payouts, results["roi_pct"].to_numpy(), contest.entry_fee)
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     table.to_csv(args.out, index=False)
@@ -611,6 +593,66 @@ def qb_stack_summary(picked: pd.DataFrame, players: pd.DataFrame) -> str:
             + ", ".join(f"{name} {int(r['sum'])} of {int(r['size'])}" for name, r in per_qb.iterrows()) + ".")
 
 
+GRADING_SEED = 2000     # a weekly run grades against the opponent field from this seed (plus --seed, if given)
+
+
+def week_grading_seed(seed: int | None) -> int:
+    """The seed of the one opponent field every grading in a weekly run faces (each set on
+    its fresh slates, your own lineups, and the sets against each other): never the --seed
+    the sets were picked with, so no set is graded against the field it was picked against."""
+    return GRADING_SEED if seed is None else seed + GRADING_SEED
+
+
+def compare_week_sets(args, engines: list[str], names: dict, note, step) -> None:
+    """Grade every portfolio the weekly run built on every simulator's fresh slates, all of
+    them together against one opponent field, so the sets are compared on equal terms; rank
+    the lineups of the set with the better average across the simulators; and with an
+    entries export, fill every open entry in it from that ranking."""
+    from .draftkings import fill_open_entries
+    from .grading import compare_sets, rank_set
+
+    settings, contest = load_settings(args.config), load_contest(args.contest)
+    field_size = min(args.field or contest.entries - 1, contest.entries - 1)
+    seed = week_grading_seed(args.seed)
+    step("Grading every set against one field on each simulator's fresh slates")
+    sets = {engine: os.path.join(args.out_dir, engine, "portfolio.csv") for engine in engines}
+    sims = {engine: os.path.join(args.out_dir, engine, "fresh", "simulation.npz") for engine in engines}
+    result = compare_sets(sets, sims, contest, settings, field_size, seed, cache_dir=FIELD_CACHE)
+    folder = os.path.join(args.out_dir, "same_field")
+    os.makedirs(folder, exist_ok=True)
+    for (name, sim), table in result.graded.items():
+        table.to_csv(os.path.join(folder, f"{name}_set_on_{sim}_fresh.csv"), index=False)
+    set_name = {engine: names[engine].replace("simulator", "set") for engine in engines}
+    shown = result.table.rename(index=set_name, columns={engine: names[engine] for engine in engines})
+    shown.round(2).to_csv(os.path.join(folder, "comparison.csv"), index_label="set")
+    text = shown.apply(lambda column: column.map(lambda value: f"{value:+.0f}%")).to_string()
+    note(f"\nEvery set graded on every simulator's fresh slates against one opponent field (seed {seed}), "
+         f"expected ROI (adjusted):")
+    note("\n".join("  " + line for line in text.splitlines()))
+    average = result.table["average"].sort_values(ascending=False)
+    best, runner_up = average.index[0], average.index[1]
+    note(f"  Better on average: the {set_name[best]} ({average[best]:+.0f}% against {average[runner_up]:+.0f}% for the "
+         f"{set_name[runner_up]}). Detail: {folder}/")
+    players = result.players[engines[0]]
+    ranked = rank_set(result, best)
+    ranked_path = os.path.join(args.out_dir, "ranked_set.csv")
+    ranked.to_csv(ranked_path, index=False)
+    note(f"  The {set_name[best]}'s {len(ranked)} lineups ranked by their average over the simulators "
+         f"({ranked['avg_adj_roi'].iloc[0]:+.0f}% to {ranked['avg_adj_roi'].iloc[-1]:+.0f}%): {ranked_path}")
+    if not args.entries or "dk_id" not in players.columns:
+        return
+    upload = os.path.join(args.out_dir, "dk_upload_all_entries.csv")
+    report = fill_open_entries(args.entries, ranked.iloc[:, :9].astype(str).values.tolist(), upload)
+    for row in report:
+        held, unused = row["entries"] - row["open"], len(ranked) - row["filled"]
+        note(f"  {row['contest']}: {row['filled']} of {row['open']} open entries filled"
+             + (f"; {row['open'] - row['filled']} left open, with only {len(ranked)} lineups in the set"
+                if row["filled"] < row["open"] else "")
+             + (f"; the set's lowest-ranked {unused} not used" if 0 < unused < len(ranked) else "")
+             + (f"; {held} already holding a lineup left as {'they are' if held > 1 else 'it is'}" if held else ""))
+    note(f"  Upload file for every open entry, best lineups first: {upload}")
+
+
 def cmd_week(args) -> None:
     """The whole weekly run for one projections file."""
     import contextlib
@@ -659,6 +701,9 @@ def cmd_week(args) -> None:
             engines.remove("hybrid")
             note(f"Skipping the hybrid simulator: no profile at {args.profile} (run ffsim fit-hybrid).")
         common = (["--config", args.config] if args.config else []) + (["--seed", str(args.seed)] if args.seed is not None else [])
+        # Every grading below meets one opponent field (built once, then reused): each set on its
+        # fresh slates, your own lineups and, at the end, the sets against each other.
+        grading = (["--config", args.config] if args.config else []) + ["--seed", str(week_grading_seed(args.seed))]
         names = {"classic": "default simulator", "pbp": "play-by-play simulator", "hybrid": "hybrid simulator"}
         for engine in engines:
             folder = os.path.join(args.out_dir, engine)
@@ -696,7 +741,7 @@ def cmd_week(args) -> None:
             graded = os.path.join(folder, "graded_portfolio_fresh.csv")
             step(f"Grading the portfolio on the fresh slates ({names[engine]})")
             main(["grade", os.path.join(folder, "portfolio.csv"), fresh, "--contest", args.contest, "--show", "0", "--out", graded]
-                 + (["--field", str(args.field)] if args.field is not None else []) + common)
+                 + (["--field", str(args.field)] if args.field is not None else []) + grading)
             table = pd.read_csv(graded)
             note(f"  On fresh slates: expected ROI {table['adj_roi_pct'].mean():+.0f}% (top 1% {table['top1_pct'].mean():.2f}%, "
                  f"cash {table['cash_pct'].mean():.0f}%). This is the figure to go by.")
@@ -704,11 +749,13 @@ def cmd_week(args) -> None:
                 step(f"Grading {mine} ({names[engine]})")
                 graded = os.path.join(folder, f"graded_my_lineups_{number}.csv")
                 grade = ["grade", mine, fresh, "--contest", args.contest, "--show", "0", "--out", graded]
-                main(grade + (["--field", str(args.field)] if args.field is not None else []) + common)
+                main(grade + (["--field", str(args.field)] if args.field is not None else []) + grading)
                 table = pd.read_csv(graded)
                 note(f"  Your lineups in {os.path.basename(mine)}: {len(table)} graded, expected ROI {table['adj_roi_pct'].mean():+.0f}% on the same fresh slates "
                      f"(top 1% {table['top1_pct'].mean():.2f}%, cash {table['cash_pct'].mean():.0f}%); {int((table['adj_roi_pct'] > 0).sum())} "
                      f"positive. Detail: {graded}")
+        if len(engines) > 1:
+            compare_week_sets(args, engines, names, note, step)
         step("Summary")
         print("\n".join(summary))
     with open(os.path.join(args.out_dir, "summary.txt"), "w") as fh:

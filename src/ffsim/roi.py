@@ -213,6 +213,8 @@ def adjust_roi(results: pd.DataFrame, extra: pd.DataFrame | None = None) -> np.n
     predicted = x @ np.linalg.lstsq(x, raw, rcond=None)[0]
     residual = raw - predicted
     true_spread = max(residual.var() - np.mean(se**2), 0.0)
+    if true_spread == 0:
+        return predicted        # no spread beyond the noise (and a lineup that never cashes has no noise: 0/0)
     return predicted + residual * true_spread / (true_spread + se**2)
 
 

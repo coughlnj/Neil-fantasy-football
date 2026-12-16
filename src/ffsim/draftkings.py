@@ -100,6 +100,30 @@ def write_upload(path: str, entries: pd.DataFrame, lineup_ids: list[list[str]]) 
     return filled
 
 
+def fill_open_entries(export: str, lineup_ids: list[list[str]], out: str) -> list[dict]:
+    """Write a DraftKings upload file that puts lineups (each nine DraftKings IDs in upload
+    order, best lineup first) into the open entries of an entries export: every contest's
+    open entries get the first lineups, in the export's order. Entries that already hold a
+    lineup are left out of the file, so uploading it leaves them as they are. Returns, for
+    each contest, its name and ID, its entries, its open entries and how many were filled."""
+    with open(export, encoding="utf-8-sig", newline="") as fh:
+        rows = [r for r in csv.reader(fh) if r and r[0].strip().isdigit()]
+    contests: dict[str, list[list[str]]] = {}
+    for row in rows:
+        contests.setdefault(row[2].strip(), []).append(row)
+    report = []
+    with open(out, "w", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Entry ID", "Contest Name", "Contest ID", "Entry Fee"] + LINEUP_SLOTS)
+        for contest_id, entries in contests.items():
+            empty = [r for r in entries if not any(c.strip() for c in r[4:13])]
+            for row, ids in zip(empty, lineup_ids):
+                writer.writerow([c.strip() for c in row[:4]] + [str(i) for i in ids])
+            report.append({"contest": entries[0][1].strip(), "contest_id": contest_id, "entries": len(entries),
+                           "open": len(empty), "filled": min(len(empty), len(lineup_ids))})
+    return report
+
+
 def read_lineups(path: str, players: pd.DataFrame) -> tuple[list[list[int]], list[str]]:
     """Read lineups from a CSV: a DraftKings upload or entries file, or any file whose
     rows hold nine players. A player may be a DraftKings ID, "Name (ID)" or a name.
