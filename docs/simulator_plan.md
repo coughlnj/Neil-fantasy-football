@@ -455,42 +455,52 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   centred where it is played so that its share over games stays the habit's, and its seconds
   before huddled snaps by one of 0.78 seconds that goes against it (correlation −0.33),
   plus one of 0.40 seconds that both offences share.
-- **Players** (`scrimmage/players.py`; phase 3 steps 1 to 4). Teams play the games; players
+- **Players** (`scrimmage/players.py`; phase 3 steps 1 to 5). Teams play the games; players
   are credited after each play by a layer with random numbers of its own, so a game plays the
   same with it or without it. Each side of a game has its players, each with a share of the
   team's targets and of its designed carries (what they had a game in the team's other games
-  that season) and lifts in each situation, and one quarterback who throws. A dropback thrown
-  to a receiver goes to a player drawn by their targets times their lifts in the play's
-  situation: its depth (eight bands of air yards), the field zone (inside the 5, 6 to 10, 11
-  to 20, farther out), the down and distance (first, second, or third and fourth with 1–3, 4–6
-  or 7 or more to go), the state of the game (normal; the last two minutes of a half; the
-  fourth quarter 9 to 16 points apart; the third quarter 17 or more apart; the fourth 17 or
-  more apart), the offence's personnel group, whether it is in shotgun, and how the play
-  ended, which the engine has played before the layer picks: not caught; caught, with 0 yards
-  or less after the catch, 1–2, 3–5, 6–9, 10–19 or 20 or more; or a touchdown, from 5 yards
-  out or less or from farther. A designed run goes to one drawn the same way by their carries,
-  in all but the depth, and by its gain (−1 or less, 0, 1–2, 3–4, 5–6, 7–9, 10–14, 15–19, 20
-  or more) or a touchdown from 1–2, 3–5 or 6 or more yards out. The lifts are their role's
-  (`roles.situational_lifts`, over 2021–26, each steadied by two targets or carries at a lift
-  of 1; phase 3 step 4), and by depth their own, shrunk toward their role's (phase 3 step 2).
-  Each game every player's share swings: for the whole game their targets and their designed
-  carries are multiplied by draws of their own, lognormal with an sd by role (in the log, 0.23
-  to 0.64 for targets and 0.34 to 0.91 for carries; receivers' and tight ends' few carries
-  don't swing), each divided by what it adds to the player's share on average, so shares hold
-  over games and when one player gets more of the ball the others get less. A back's two draws
-  go together (a correlation of 0.38 for the first running back, 0.70 for the second and 0.27
-  for the others), and so do the first and second wide receivers' targets, at 0.36 (phase 3
-  step 3). Scrambles and sacks are the quarterback's, and a fumble lost is charged to whoever
-  had the ball. When the games are replayed with their players (`roles.replay_players`), each
+  that season and, in a game a regular missed, a part of what their position is short of;
+  phase 3 step 5) and lifts in each situation, and one quarterback who throws and another who
+  relieves them. A dropback thrown to a receiver goes to a player drawn by their targets times
+  their lifts in the play's situation: its depth (eight bands of air yards), the field zone
+  (inside the 5, 6 to 10, 11 to 20, farther out), the down and distance (first, second, or
+  third and fourth with 1–3, 4–6 or 7 or more to go), the state of the game (normal; the last
+  two minutes of a half; the fourth quarter 9 to 16 points apart; the third quarter 17 or more
+  apart; the fourth 17 or more apart), the offence's personnel group, whether it is in
+  shotgun, and how the play ended, which the engine has played before the layer picks: not
+  caught; caught, with 0 yards or less after the catch, 1–2, 3–5, 6–9, 10–19 or 20 or more; or
+  a touchdown, from 5 yards out or less or from farther. A designed run goes to one drawn the
+  same way by their carries, in all but the depth, and by its gain (−1 or less, 0, 1–2, 3–4,
+  5–6, 7–9, 10–14, 15–19, 20 or more) or a touchdown from 1–2, 3–5 or 6 or more yards out. The
+  lifts are their role's (`roles.situational_lifts`, over 2021–26, each steadied by two
+  targets or carries at a lift of 1; phase 3 step 4), and by depth their own, shrunk toward
+  their role's (phase 3 step 2). Each game every player's share swings: for the whole game
+  their targets and their designed carries are multiplied by draws of their own, lognormal
+  with an sd by role (in the log, 0.21 to 0.67 for targets and 0.19 to 0.94 for carries;
+  receivers' and tight ends' few carries don't swing), each divided by what it adds to the
+  player's share on average, so shares hold over games and when one player gets more of the
+  ball the others get less. A back's two draws go together (a correlation of 0.31 for the
+  first running back, 0.72 for the second and 0.24 for the others), and so do the first and
+  second wide receivers' targets, at 0.39 (phase 3 step 3, sized again at step 5). Scrambles
+  and sacks are those of the quarterback throwing, and a fumble lost is charged to whoever had
+  the ball. When the games are replayed with their players (`roles.replay_players`), each
   offence's sack and scramble habits that game move toward its quarterback's: by
   three-quarters of the gap, in the log-odds, between the quarterback's own rates outside that
   half-season and the team's in the season's other half (phase 3 step 4). Players leave games
-  partway through only when given rates to (none since phase 3 step 3; step 5): one who leaves
-  does so after a team play drawn evenly up to the 70th, and what would have gone to them goes
-  to the first player below the starters at the position (the fourth wide receiver for any of
-  the first three, the second tight end; for the first running back the second 64% of the time
-  and the third 36%), or is drawn again when there is none. A successful two-point try is a
-  pass 66% of the time, as 238 of 358 were in 2021–26 (to the quarterback and a receiver), and
+  partway through (phase 3 step 5). The quarterback who throws leaves for good before a team
+  play with a chance by the period, the margin and whether their side trails: 0.02% a play
+  level or leading by 8 points or less and 0.08% trailing, rising late in wide games to 2% a
+  play trailing by 25 or more in the last 7:30 and 37% leading by as much; from then on the
+  relief (the other quarterback with the most dropbacks a game) throws, scrambles and takes
+  their designed carries. The regular running backs, wide receivers and tight end leave with
+  an injury at real regulars' rates (1.3% to 2.1% of their games, by role), after a team play
+  drawn toward the middle of the game (the 38th at the median). A pick that would have gone to
+  a player who has left goes, 60% of the time, to the first player below the starters at their
+  position if still in (the fourth wide receiver for any of the first three, the second tight
+  end; for the first running back the second 64% of the time and the third 36%), and is
+  otherwise drawn again among those still in. Each player's shares are raised by what leaving
+  takes from them on average, so they hold over games. A successful two-point try is a pass
+  66% of the time, as 238 of 358 were in 2021–26 (to the quarterback and a receiver), and
   otherwise a run, its receiver or runner drawn as on a short third down at the goal line, its
   result unknown. Players score DraftKings points as in the old engine, two-point conversions
   included, and each defence scores from the engine's box score: sacks, takeaways, return
@@ -742,8 +752,11 @@ gap 5; gap 6 from replaying them with their players (`players`).
    yards a game against 234.6, on 21.0 completions against 21.4 and with fewer long gains
    after the catch. The layer hands each role about its real share of the yards, so every
    receiver is short of real ones' yards, the first three wide receivers by 1.6 to 2.6 a game
-   (phase 3 step 4). It matters to stacks of a quarterback with two receivers; if phase 3's
-   later steps leave it, it is the case for a step of its own.
+   (phase 3 step 4). Since phase 3 step 5 the quarterback who throws no longer throws every
+   pass, so the shortfall shows in their yards and points too: 219.0 passing yards a game
+   against real ones' 224.3 (at step 4, throwing every pass, 225.5). It matters to stacks of a
+   quarterback with two receivers; if phase 3's later steps leave it, it is the case for a
+   step of its own.
 
 ## Plan
 
@@ -4477,15 +4490,325 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
      quarterback who doesn't usually throw for the team throws more interceptions (step 5). A
      first wide receiver's points go against their own defence's too much, and against the
      other defence's too little (step 6). The rest is as at step 1.
-5. **Players leaving games.** How often each role leaves a game partway through (injury or
-   benching) and who takes over; who takes over when a regular misses a game, which the shares
-   hand to everyone in proportion; and the quarterback who throws changing with the game. Step
-   3 turned off the rates carried over from the old engine, and each game's swings carry the
-   spread they made; once players leave again, the swings are sized again. Real teams' other
-   quarterbacks throw for about 4% of their yards and make 6% of their scrambles, which the
-   engine's one quarterback gets; and a team whose quarterback that game had thrown under half
-   of its dropbacks in the season's other half throws more interceptions than the team's rate
-   there gives (2.75% of its passes against 2.32%; step 4).
+5. **Players leaving games.** Done. Real players leave games partway through, and the
+   quarterback who throws changes with the game: over 2021–25 regulars were injured and not
+   back in 1.3% to 2.4% of their games, by role, and in the measure's games the usual
+   quarterback threw 95.2% of their team's passes. The layer now has the quarterback who
+   throws leave for good with a chance by the period, the margin and whether their side
+   trails, the relief throwing after them; has the regular running backs, wide receivers and
+   tight end leave with an injury at real regulars' rates; gives most of a player's ball after
+   they leave to the player below the starters at their position; and, in a game a regular
+   missed, gives most of what their position is short of to its players there. The swings were
+   sized again. Quarterbacks' points now spread more (sd 7.96 against 7.81 at step 4; real
+   8.51) and come up short more often (under 5 points in 5.1% of games against 3.2%; real
+   6.0%), and go with the first wide receiver's about as real ones do (+0.390 against +0.407;
+   real +0.376). Their mean fell to 16.67 (real 17.30): they no longer throw every pass, and
+   the engine's teams pass for less than real ones (gap 6), which throwing every pass had
+   hidden.
+   - **Who leaves, and when.** Who was on the field for each play (participation, 2021–25)
+     gives each player's last play in a game, and the play-by-play's notes that a player was
+     injured on a play say why: 4,545 notes, 1,883 of them on the offence, 98.7% of those
+     placed on a player by jersey number (the play's own numbers from 2023, before that the
+     week's roster among those on the field). Of the 1,825 offensive player-games with an
+     injury, 51.2% came back later in the game. A regular was injured and not back in 2.4% of
+     quarterbacks' games, 1.7% and 1.3% of first and second running backs', 2.1%, 1.7% and
+     1.4% of first to third wide receivers' and 1.3% of first tight ends'. They left after the
+     38th team play at the median, a tenth of them by the 10th and a tenth after the 61st, and
+     missed 41% of the game's plays. More regulars stop playing with 10 or more team plays to
+     go: in 7.2% of quarterbacks' games (26% of them injured, 41% in a second half 17 or more
+     points apart, 33% otherwise), 15.4% of first running backs' (10%, 34% and 56%), 26.6% of
+     second running backs' (4%, 14% and 82%), and 6.6% to 8.8% of wide receivers' and first
+     tight ends'. For the backs and third wide receivers the rest is mostly rotation, which
+     the shares and swings already carry, and regulars rested in wide games are in the lifts
+     by state (step 2); so the others leave with injuries only. Leaving matters most to
+     quarterbacks: real ones' points spread with an sd of 8.50 over all their games and 8.16
+     over those they didn't leave with 10 or more plays to go, where first running backs' read
+     8.95 and 8.90 and first wide receivers' 9.45 and 9.36.
+   - **The quarterback who throws.** Real teams' other passers had 4.9% of their dropbacks. A
+     third of those (1.6% of all dropbacks) came while the usual quarterback was still in the
+     game: mostly short spells off the field, in 350 team-games, and about 165 trick plays.
+     The rest came after they had left for good: of all the other passers' dropbacks, 22%
+     after an injury, 18% in a wide game and 28% otherwise, a benching say. Who leaves follows
+     the game. Trailing starters leave more at most margins (injured or benched, and a team
+     that lost its starter falls behind); leading ones are rested in the widest leads, so that
+     in the last 7:30 87% of the dropbacks of teams 25 or more points ahead were someone
+     else's, against 30% of those of teams as far behind. The quarterback who throws now
+     leaves for good before a team play (not the side's first) with a chance by the period,
+     the margin and whether their side trails (`players.QB_EXIT`). The chances were fitted so
+     that, replaying the real plays, each state's share of dropbacks thrown after the usual
+     quarterback had left is real ones' (3.33% of all, as real), as are the team-games without
+     them for 5% of their dropbacks or more (9.5%; real 9.6%) and for half (2.1%, as real).
+     States with few dropbacks share a chance:
+
+     | Chance a team play, trailing / level or leading | 0–8 apart | 9–16 | 17–24 | 25 or more |
+     |-------------------------------------------------|----------:|-----:|------:|-----------:|
+     | First half | 0.08% / 0.02% | 0.14% / 0.06% | 0.16% / 0.06% | 0.16% / 0.06% |
+     | Third quarter | 0.08% / 0.02% | 0.08% / 0.02% | 0.56% / 0.02% | 0.56% / 1.41% |
+     | Fourth, more than 7:30 left | 0.08% / 0.02% | 0.53% / 0.20% | 0.53% / 0.20% | 2.72% / 11.7% |
+     | Fourth, last 7:30, and overtime | 0.08% / 0.02% | 0.67% / 0.07% | 1.17% / 4.34% | 1.92% / 37.4% |
+
+     | Real dropbacks after the usual quarterback left, trailing / level or leading | 0–8 apart | 9–16 | 17–24 | 25 or more |
+     |------------------------------------------------------------------------------|----------:|-----:|------:|-----------:|
+     | First half | 0.9% / 0.5% | 1.9% / 0.8% | 2.8% / 1.3% | 0% / 0% |
+     | Third quarter | 3.2% / 1.6% | 3.2% / 1.2% | 7.0% / 1.1% | 6.0% / 10.3% |
+     | Fourth, more than 7:30 left | 3.2% / 2.0% | 6.8% / 2.5% | 9.7% / 2.2% | 20.3% / 42.5% |
+     | Fourth, last 7:30, and overtime | 4.8% / 2.4% | 11.3% / 3.7% | 17.3% / 19.0% | 30.4% / 86.6% |
+
+     From then on the relief throws: the other quarterback with the most dropbacks a game
+     (`Rosters.relief`), who also scrambles and takes the passer's designed carries. The
+     passer's shares are raised by the 3.3% of the game that leaving takes on average. Chances
+     by the margin alone, the same for both sides, fitted on the same plays, gave the same
+     measure within the seeds' own differences; the sides are kept because real ones differ.
+     Two things about the quarterback are left. A starter who hadn't usually thrown for the
+     team leaves more: in team-games whose quarterback had thrown under half of its dropbacks
+     in the season's other half (22% of them), 5.3% of the dropbacks came after they left,
+     against 2.8% for the usual ones, and the layer, which doesn't know which a passer is,
+     gives both the state's chance. And such passers throw more interceptions (step 4): the
+     engine already gives them some of that through their games' lines, 2.52% of their passes
+     against 2.30% for the usual quarterbacks (real 2.67% and 2.12%). The rest, about 0.1
+     interceptions a game in a fifth of team-games, would take the engine: its interceptions
+     come with the plays it draws, which no habit moves.
+   - **Who takes over.** After a regular left with an injury, most of what their shares would
+     still have given them on the plays after went to the players below them at their
+     position, as the old engine's backups have it: the fourth wide receiver for any of the
+     first three, the second tight end, and for a first running back the second 64% of the
+     time and the third 36% (`players.STARTERS`). A pick that would have gone to a player who
+     has left now goes to their backup 60% of the time if the backup is still in
+     (`players.TAKEOVER`), and is otherwise drawn again among those still in, in proportion.
+     On the real plays after each real exit:
+
+     | Of what a regular who left would still have had, went to | Real | The layer |
+     |--------------------------------------------------------|-----:|----------:|
+     | A first wide receiver's targets: the receivers below the second | 72% | 76% |
+     | – the second | 15% | 14% |
+     | – other positions | 23% | 22% |
+     | A second wide receiver's targets: the receivers below the third | 64% | 78% |
+     | – the third | 11% | 12% |
+     | – the first | −3% | 19% |
+     | – other positions | 41% | 21% |
+     | A third wide receiver's targets: the receivers below them | 94% | 67% |
+     | – the first and second | 1% | 22% |
+     | A first tight end's targets: the tight ends below them | 61% | 66% |
+     | – other positions | 42% | 41% |
+     | A first running back's carries: the second back | 70% | 69% |
+     | – the backs below the second | 27% | 27% |
+     | A first running back's targets: the second back | 69% | 43% |
+     | – the backs below the second | 3% | 25% |
+     | A second running back's carries: the first back | 71% | 40% |
+     | – the backs below them | 39% | 64% |
+
+     The shares measure what each player would have had only roughly, so a row can fall below
+     0 and a regular's rows can add up to more than all of it. Where most of the ball is lost
+     (a first wide receiver's or tight end's targets, a first running back's carries) the
+     layer hands it on about as real teams did. It hands on less well a second wide receiver's
+     targets, a fifth of which it gives the first where real teams give them to other
+     positions, and smaller losses: a third wide receiver's targets, which real teams keep
+     among the receivers below, a first running back's few targets, which they give to the
+     second back, and a second running back's carries, which they give more to the first. Each
+     regular's shares are raised by what leaving takes on average (their rate times 41%), and
+     with them the side's other players' are lowered a little.
+   - **Games missing a regular.** In 30% of real team-games the running backs' shares add up
+     to more than a tenth short of the targets the position usually gets a game, in 29% the
+     wide receivers' and in 24% the tight ends': a regular missed the game. The shares used to
+     hand that to everyone in proportion. Now most of it goes to the position's players in the
+     game, split by the square root of their shares, and the rest to everyone in proportion as
+     before (`roles.FILL_IN`, 60%). By the log-likelihood of who got each of 98,462 targets
+     and 75,508 designed carries in 2021–26, over the shares alone:
+
+     | Shortfall handed to the position's players | Targets | Designed carries (running backs filled in) |
+     |--------------------------------------------|--------:|-------------------------------------------:|
+     | 40%, by the square root of their shares | +695 | +161 |
+     | 60%, by the square root (played) | +778 | +158 |
+     | 80%, by the square root | +780 | +137 |
+     | 60%, evenly | +795 | −142 |
+     | 60%, by their shares | +524 | +136 |
+
+     An even split predicts targets a little better and carries much worse, and one setting
+     serves both. Quarterbacks' carries predict worse with any fill-in (−45 at 60%), so it is
+     for running backs, wide receivers and tight ends. In team-games whose shares add up to
+     under 85% of the team's targets or designed carries a game, first wide receivers now get
+     0.44 targets a game fewer than their shares give (0.61 fewer than the shares alone; step
+     3), second wide receivers 0.14 fewer (0.05), first tight ends 0.04 fewer (0.32), third
+     wide receivers 0.24 more (0.43) and the receivers below them 0.15 more (0.32); first
+     running backs 0.10 carries more (0.00), second running backs 0.08 fewer (0.46 more) and
+     the backs below them 0.21 fewer (0.14 more).
+   - **The swings, sized again.** Step 3 turned the old exits off and sized each game's swings
+     without them. Sized again as at step 3, with players leaving and the fill-in, the spread
+     of each class's count around what the shares give, in team-games with their usual
+     players, is real ones' within 2.2%:
+
+     | A game's swing | sd in the log: step 3 / step 5 | Spread around the shares: step 5 / real |
+     |----------------|-------------------------------:|-----------------------------------------:|
+     | Targets: running back 1 | 0.46 / 0.42 | 1.92 / 1.93 |
+     | – running back 2 | 0.49 / 0.48 | 1.50 / 1.47 |
+     | – other running backs | 0.64 / 0.67 | 1.04 / 1.03 |
+     | – wide receiver 1 | 0.24 / 0.22 | 2.77 / 2.75 |
+     | – wide receiver 2 | 0.35 / 0.34 | 2.57 / 2.56 |
+     | – wide receiver 3 | 0.40 / 0.40 | 2.20 / 2.19 |
+     | – other wide receivers | 0.60 / 0.55 | 1.45 / 1.46 |
+     | – tight end 1 | 0.23 / 0.21 | 2.27 / 2.26 |
+     | – other tight ends | 0.46 / 0.47 | 1.15 / 1.15 |
+     | Designed carries: quarterback | 0.34 / 0.19 | 1.19 / 1.20 |
+     | – running back 1 | 0.40 / 0.38 | 3.84 / 3.82 |
+     | – running back 2 | 0.53 / 0.53 | 3.47 / 3.48 |
+     | – other running backs | 0.91 / 0.94 | 1.98 / 2.00 |
+     | A back's carries with their targets: running back 1 | correlation 0.38 / 0.31 | 0.137 / 0.135 |
+     | – running back 2 | 0.70 / 0.72 | 0.238 / 0.230 |
+     | – other running backs | 0.27 / 0.24 | 0.075 / 0.081 |
+     | The second wide receiver's targets with the first's | correlation 0.36 / 0.39 | −0.226 / −0.231 |
+
+     The quarterback's carries swing much less: leaving, which step 3's swing stood in for,
+     now makes that spread. The swings were fitted with the passer's chances by the margin
+     alone; with them by side the spreads and links read the same (the table).
+   - **The change.**
+     - `players.QB_EXIT` holds the passer's chances by side, period and margin (`QB_MARGINS`,
+       `QB_LATE`), and `qb_exit_cell` places the engine's plays or real ones in it. `Box` has
+       the passer leave before each play with that chance (`qb_exit`; 0 for none) and records
+       the team play they left after in `exit_at`; from then on the relief has their passes,
+       scrambles and designed carries.
+     - `Rosters.relief` is the other quarterback with the most dropbacks a game (from a `db`
+       column; without one, the first other quarterback), or none.
+     - `players.EXIT_RATE` again has rates, by swing class: real regulars' over 0.92, since an
+       exit drawn after the side's last play doesn't happen. `EXIT_PLAYS` and `EXIT_SHAPE`
+       draw the team play they leave after (66 times an even draw to the power 1/1.25).
+     - `Box` raises each player's share of the side's targets and designed carries by what
+       leaving takes on average (`EXIT_LOST`, 41%, of a game at their class's rate;
+       `EXIT_LOSS` for the passer): their weight becomes (1 − p) / (1 − p − loss) times their
+       own, p their share, which raises their share by 1 / (1 − loss) were they the only one
+       raised.
+     - `Box._choose` gives a pick that would have gone to a player who has left to their
+       backup with the chance `takeover` (`TAKEOVER`) when the backup is still in, and
+       otherwise draws it again among those still in.
+     - `players.SWING`, `SWING_BACK` and `SWING_WR` are sized again (above).
+     - `roles.expected_usage` adds the fill-in (`fill_in`, `roles.FILL_IN`; 0 for none) at
+       `FILL_IN_POSITIONS`, from what each position got a game in the team's other games, and
+       `roles.roster_frame` passes each player's dropbacks a game, so the measure's rosters
+       have their relief.
+   - **Results** (as at step 1; real / step 4 / step 5):
+
+     | DraftKings points | Mean | sd | 90th percentile | 99th percentile |
+     |-------------------|-----:|---:|----------------:|----------------:|
+     | Quarterback | 17.30 / 17.21 / 16.67 | 8.51 / 7.81 / 7.96 | 28.6 / 27.8 / 27.4 | 39.6 / 38.6 / 37.8 |
+     | Running back 1 | 14.71 / 14.31 / 14.30 | 9.06 / 8.81 / 8.87 | 27.2 / 26.4 / 26.8 | 41.2 / 40.5 / 40.4 |
+     | Running back 2 | 6.20 / 6.16 / 6.24 | 6.09 / 5.81 / 5.87 | 14.3 / 13.9 / 13.9 | 27.2 / 26.0 / 27.3 |
+     | Wide receiver 1 | 14.54 / 14.11 / 14.13 | 9.50 / 9.37 / 9.36 | 27.9 / 27.6 / 27.6 | 42.5 / 41.8 / 41.3 |
+     | Wide receiver 2 | 9.51 / 9.13 / 9.06 | 7.72 / 7.59 / 7.41 | 20.0 / 19.4 / 18.9 | 34.3 / 34.2 / 33.8 |
+     | Wide receiver 3 | 5.76 / 5.54 / 5.51 | 6.00 / 5.75 / 5.71 | 13.9 / 13.3 / 13.2 | 26.4 / 26.1 / 25.4 |
+     | Tight end 1 | 8.68 / 8.58 / 8.54 | 7.02 / 7.20 / 6.94 | 17.9 / 18.2 / 17.8 | 30.6 / 32.2 / 31.4 |
+     | Defence | 6.33 / 6.36 / 6.36 | 5.61 / 5.37 / 5.37 | 14.0 / 14.0 / 14.0 | 22.0 / 22.5 / 22.5 |
+
+     | A game (sd) | Real | Step 4 | Step 5 |
+     |-------------|-----:|-------:|-------:|
+     | Quarterback: passes | 31.4 (9.4) | 32.9 (7.3) | 31.9 (8.0) |
+     | – passing yards | 224.3 (80.9) | 225.5 (68.0) | 219.0 (71.9) |
+     | – passing touchdowns | 1.408 | 1.417 | 1.367 |
+     | – interceptions | 0.701 | 0.775 | 0.747 |
+     | – carries, scrambles included | 3.13 (2.85) | 3.24 (2.67) | 3.18 (2.61) |
+     | – designed carries | 1.406 | 1.416 | 1.415 |
+     | – scrambles | 1.728 | 1.823 | 1.767 |
+     | – rushing yards | 17.7 (20.7) | 18.1 (17.7) | 17.6 (17.5) |
+     | Running back 1: carries | 14.29 | 14.49 | 14.39 |
+     | – rushing yards | 62.3 | 61.2 | 61.0 |
+     | – receiving yards | 19.1 | 17.9 | 18.0 |
+     | Running back 2: carries | 5.94 | 6.05 | 6.12 |
+     | – rushing touchdowns | 0.167 | 0.177 | 0.182 |
+     | Wide receiver 1: targets | 7.72 (3.52) | 7.76 (3.63) | 7.73 (3.60) |
+     | – receiving yards | 64.2 | 61.6 | 61.5 |
+     | Wide receiver 2: targets | 5.32 (3.06) | 5.28 (3.19) | 5.25 (3.11) |
+     | – receiving yards | 42.6 | 40.0 | 39.7 |
+     | Wide receiver 3: receiving yards | 25.6 | 24.0 | 24.0 |
+     | Tight end 1: targets | 4.84 (2.99) | 4.87 (3.19) | 4.88 (3.04) |
+     | – receiving yards | 36.2 | 35.6 | 35.6 |
+
+     | Correlation of DraftKings points | Real (± sd) | Step 4 | Step 5 |
+     |----------------------------------|------------:|-------:|-------:|
+     | Quarterback with wide receiver 1 | +0.376 ± 0.016 | +0.407 | +0.390 |
+     | – with wide receiver 2 | +0.358 ± 0.018 | +0.337 | +0.322 |
+     | – with wide receiver 3 | +0.228 ± 0.017 | +0.246 | +0.216 |
+     | – with the defence | −0.061 ± 0.021 | −0.064 | −0.044 |
+     | Running back 1 with running back 2 | −0.107 ± 0.017 | −0.116 | −0.133 |
+     | – with tight end 1 | −0.012 ± 0.017 | −0.022 | −0.038 |
+     | Wide receiver 1 with wide receiver 2 | +0.079 ± 0.019 | +0.015 | +0.013 |
+     | – with tight end 1 | −0.019 ± 0.017 | −0.050 | −0.025 |
+     | – with the defence | −0.015 ± 0.019 | −0.060 | −0.055 |
+     | Wide receiver 2 with wide receiver 3 | 0.000 ± 0.017 | +0.002 | −0.023 |
+     | Quarterback with the other team's quarterback | +0.179 ± 0.028 | +0.170 | +0.140 |
+     | – with their tight end 1 | +0.068 ± 0.017 | +0.063 | +0.046 |
+     | Running back 1 with the other team's running back 1 | −0.066 ± 0.024 | −0.073 | −0.054 |
+     | – with their wide receiver 1 | −0.010 ± 0.018 | +0.022 | +0.002 |
+     | Wide receiver 1 with the other team's defence | −0.201 ± 0.017 | −0.161 | −0.157 |
+
+     These are the correlations that moved by 0.01 or more, twelve of them, and those that
+     miss real by more than 2 sd: four, as at step 4. The quarterback with the first wide
+     receiver is now inside (0.9 sd off; step 4 2.0) and with the second just outside (2.04;
+     step 4 1.2); the first wide receiver with the second (3.6) and with both defences (2.1
+     and 2.6) miss as before. The two seeds differ by 0.019 on average (at most 0.054: a first
+     running back with the other team's first wide receiver, −0.025 and +0.029). The other
+     roles' means moved within the seeds' own differences; of their spreads, first tight ends'
+     moved toward real (sd 6.94 against 7.20; real 7.02) and second wide receivers' away (7.41
+     against 7.59; real 7.72), each about as much as the two seeds differ. The roles, which
+     come from the shares, now with the fill-in, are the same players as at step 4 in all but
+     9 of the real games' 21,722.
+   - **Where the misses come from.**
+     - **The quarterback's mean.** Quarterbacks now throw 31.9 passes a game (real 31.4; step
+       4 32.9, every pass) for 219.0 yards (real 224.3; step 4 225.5): 6.87 yards a pass where
+       real ones gain 7.14, as the engine's teams gain 6.86 where real ones gain 7.10 (gap 6).
+       Throwing every pass had made up for it. So their points fell 0.54 (to 16.67; real
+       17.30); phase 4 sets each player's mean from props and projections.
+     - **Their spread.** It is nearer real, and the bottom of it most: under 5 points in 5.1%
+       of games (real 6.0%, step 4 3.2%) and under 10 in 20.8% (20.3%, 18.1%), and their
+       passes spread with an sd of 8.0 (real 9.4, step 4 7.3). The top moved away a little
+       with the mean: 30 points or more in 5.9% of games (real 7.5%, step 4 6.5%). Their
+       rushing yards still spread too narrowly (17.5 against 20.7).
+     - **Correlations.** Replayed with nobody leaving, the same games (the layer's draws
+       differ, the games don't) give the quarterback with the first wide receiver +0.416, the
+       second +0.345, the third +0.247 and the other quarterback +0.168. Leaving takes 0.023
+       to 0.031 off each and puts the first and second running backs 0.016 further apart
+       (−0.133 against −0.118). Real exits pull the same way: over 2021–25 the quarterback
+       goes with the second wide receiver at +0.357, and at +0.377 in team-games whose
+       quarterback didn't leave with 10 or more plays to go; the two quarterbacks at +0.183,
+       and +0.244 where neither left; though games someone leaves are more often wide ones, so
+       these don't measure what leaving does. Where the layer's quarterback leaves, the relief
+       throws the plays the starter would have, and real teams' other passers gain 6.4 yards a
+       pass against their usual quarterback's 7.1; the layer can't change the game.
+     - **Means.** Replayed on the real plays, first running backs get 0.11 carries a game
+       fewer than their shares and lifts give (step 3 0.04 fewer) and the backs below the
+       second 0.08 more (0.04 more): a regular's ball after they leave goes mostly to the
+       players below them, and raising each player's shares by what they themselves lose
+       doesn't take it back from those players. Every other class is within 0.05 of a target
+       or carry a game. Quarterbacks other than the one who throws are on 22.8% of team-games'
+       rosters, with shares from games that include ones they started: those give them 1.08
+       designed carries a game where they had 0.48. That was there before, and now the relief
+       also takes the passer's designed carries after they leave.
+   - **Speed and tests.**
+     - Leaving costs little: timed in turn four times each, 2,000 games took 6.69 to 7.07
+       seconds with step 5's layer (6.88 on average), 6.48 to 6.87 with step 4's (6.76) and
+       5.91 to 6.16 without (6.05). The layer costs about 14% on this machine (step 4's 12%;
+       timed at step 4, 6%). A profile puts the passer's exits and the backups at about 0.1
+       seconds of 2,000 games; the lifts take the most of the layer's time. The measure takes
+       about 4 minutes (237 and 236 seconds for two seeds side by side).
+     - `tests/test_players.py`, as at step 4 and also: a position short of what it usually
+       gets hands the shortfall to its players by the square root of their shares, and nobody
+       else's shares move; regulars leave at their class's rates, after a team play drawn as
+       `EXIT_PLAYS` and `EXIT_SHAPE` have it, with their shares raised as the formula has it,
+       and nobody leaves without rates; a pick that would have gone to a player who left goes
+       to their backup as `TAKEOVER` has it; the passer leaves only in the states and on the
+       side the chances give, never before the side's first play, after which the relief
+       throws, scrambles and takes their designed carries and another quarterback throws
+       nothing; and simulated lines add up with a relief on the roster, who throws some of the
+       passes in some games. The engine's tests pass as before.
+   - **What's left.** The game doesn't change when a player leaves: the relief throws the
+     plays the starter would have, and the quarterback's points go with their receivers' and
+     the other quarterback's less than without exits, with the second wide receiver's just
+     over 2 sd below real. The layer doesn't know which passers are new to the team, who leave
+     nearly twice as often and throw more interceptions (the lines give about two-fifths of
+     the extra); short spells off the field and trick plays (1.6% of dropbacks) are the
+     passer's. When a second running back leaves, the layer gives the first less of their
+     carries than real teams did, and when a second wide receiver leaves, the first more of
+     their targets; and the quarterbacks who don't throw have too many designed carries. The
+     engine's teams pass for less than real ones, which now shows in the quarterback's points
+     (gap 6). A first wide receiver's points go against their own defence's too much, and
+     against the other defence's too little (step 6). The rest is as at step 4.
 6. **Defences.** Each defence's DraftKings points (sacks, takeaways, return touchdowns and
    points allowed) by its line, real against simulated; and whether a defence's record against
    a position (running backs, wide receivers or tight ends) lasts from one half of a season to

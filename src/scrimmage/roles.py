@@ -43,6 +43,16 @@ DEFAULT_USAGE = {"WR": (2.8, 0.05), "TE": (2.0, 0.0), "RB": (1.65, 5.6), "FB": (
 DEFAULT_SCALE = {"QB": 1.0}
 PRIOR_GAMES = 1.0
 USAGE = ["targets", "carries"]
+# Who takes over when a regular misses a game (phase 3 step 5). The pick hands an absent player's
+# share to all the players of the game in proportion; real teams keep most of it at the absent
+# player's position. So where the shares of a position's players in a game add up to less than the
+# team's targets (or designed carries) a game to that position in its other games that season,
+# FILL_IN of the shortfall goes to them, split by the square root of their shares, at the running
+# back, wide receiver and tight end positions (a fullback counts as a back). Fitted on 2021-26 by
+# the likelihood of who got each real target and designed carry, the step 2 pick with lifts; a
+# backup quarterback's own carries say more than the starter's (none at quarterback).
+FILL_IN = 0.6
+FILL_IN_POSITIONS = ("RB", "WR", "TE")
 # The dimensions where a player's own lifts last from one half of a season to the other, and how
 # far they are trusted: a pseudo-count of the targets their base weight gives them there, at their
 # role's lift (situational_lifts). On 2021-26 only where a player's targets land by depth lasts;
@@ -197,10 +207,12 @@ def usage_counts(pp: pd.DataFrame) -> pd.DataFrame:
     return counts
 
 
-def expected_usage(roster: pd.DataFrame, counts: pd.DataFrame, prior_games: float = PRIOR_GAMES) -> pd.DataFrame:
+def expected_usage(roster: pd.DataFrame, counts: pd.DataFrame, prior_games: float = PRIOR_GAMES,
+                   fill_in: float = FILL_IN) -> pd.DataFrame:
     """Each player in each game they played (roster: who_played), with what they had a game in
     the team's other games that season (counts: usage_counts), PRIOR_GAMES games of their
-    position's default added; and `games`, how many other games that was."""
+    position's default added, and the fill-in for a position short of its usual (FILL_IN); and
+    `games`, how many other games that was."""
     r = roster.merge(counts, on=["game", "team", "player"], how="left")
     cols = USAGE + ["db"]
     r[cols] = r[cols].fillna(0.0)
@@ -212,8 +224,29 @@ def expected_usage(roster: pd.DataFrame, counts: pd.DataFrame, prior_games: floa
         m = (r["position"] == position).to_numpy()
         prior[m, :len(USAGE)] = np.asarray(usage) * DEFAULT_SCALE.get(position, 0.25)
     out = (total.to_numpy() - r[cols].to_numpy() + prior_games * prior) / (games.to_numpy()[:, None] + prior_games)
-    return r[["game", "season", "week", "team", "player", "position", "snaps"]].assign(
+    exp = r[["game", "season", "week", "team", "player", "position", "snaps"]].assign(
         **{c: out[:, i] for i, c in enumerate(cols)}, games=games.to_numpy())
+    if fill_in:
+        for col in USAGE:
+            exp[col] = exp[col] + _fill_in(r, exp[col], col, fill_in)
+    return exp
+
+
+def _fill_in(r: pd.DataFrame, share: pd.Series, col: str, lam: float) -> np.ndarray:
+    """What each player of r (players and their counts in each game) gains from FILL_IN: lam of
+    their position's shortfall in the game (the team's count a game to the position in its other
+    games that season, less the shares there), split by the square root of the shares."""
+    pos = r["position"].replace({"FB": "RB", "HB": "RB"})
+    game_key = [r["season"], r["team"], r["game"], pos]
+    in_game = r[col].groupby(game_key).transform("sum")
+    in_season = r[col].groupby([r["season"], r["team"], pos]).transform("sum")
+    n_games = r["game"].groupby([r["season"], r["team"]]).transform("nunique")
+    usual = (in_season - in_game) / (n_games - 1).where(n_games > 1)
+    short = np.clip(usual - share.groupby(game_key).transform("sum"), 0.0, None).fillna(0.0)
+    root = np.sqrt(np.clip(share, 0.0, None))
+    denom = root.groupby(game_key).transform("sum")
+    add = np.where(denom > 0, lam * short * root / denom.where(denom > 0, 1.0), 0.0)
+    return np.where(pos.isin(FILL_IN_POSITIONS), add, 0.0)
 
 
 def assign_roles(exp: pd.DataFrame) -> pd.DataFrame:
@@ -462,7 +495,7 @@ def roster_frame(exp: pd.DataFrame, part: pd.DataFrame) -> pd.DataFrame:
     lifts = [c for c in P.lift_columns("targets") + P.lift_columns("carries") if c in e]
     return pd.DataFrame({"game": e["game"].map(order).to_numpy(), "side": side.reindex(key).to_numpy(),
                          "player": e["player"].to_numpy(), "position": e["position"].to_numpy(),
-                         "passer": e["passer"].to_numpy(), **{c: e[c].to_numpy() for c in USAGE + lifts},
+                         "passer": e["passer"].to_numpy(), **{c: e[c].to_numpy() for c in USAGE + ["db"] + lifts},
                          "role": e["role"].to_numpy()}).dropna(subset=["side"]).astype({"side": int})
 
 

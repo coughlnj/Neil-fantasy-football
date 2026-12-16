@@ -22,10 +22,14 @@ A two-point try that succeeds (Box.on_try) is a pass (to the quarterback and a r
 a run, as real ones were (TRY_PASS), with the ball picked as at the goal line on a short third
 down. Each game every player's share swings (SWING): their targets and their carries a game
 are multiplied, for the whole game, by draws of their own, so when one gets more of the ball
-the others get less. A running back, wide receiver or tight end may leave a game partway
-through (injury or benching) when given rates to (EXIT_RATE, none by default): their later
-targets and carries go to the player below the regular starters at their position (STARTERS,
-FIRST_BACKUP).
+the others get less. Players leave games partway through (phase 3 step 5). The quarterback who
+throws leaves for good with a chance at each team play that grows with the margin late in the
+game, more when trailing except in the widest leads (QB_EXIT: injuries, benchings and resting a
+starter), and the relief (Rosters.relief) throws from then on. The regular running backs, wide
+receivers and tight end leave with an injury at their role's rate (EXIT_RATE). Most of a
+player's ball after they leave goes to the player below the regular starters at their position
+(TAKEOVER, STARTERS, FIRST_BACKUP), the rest to all in proportion; and their shares are raised
+by what leaving takes on average (EXIT_LOSS), so they hold over games.
 """
 from __future__ import annotations
 
@@ -68,13 +72,40 @@ TARGET_DIMS = ("depth", "zone", "down", "state", "personnel", "shotgun", "catch"
 CARRY_DIMS = ("zone", "down", "state", "personnel", "shotgun", "gain")
 # A two-point try's ball is picked as at the goal line on third or fourth and short.
 TRY_LEVELS = {"zone": 0, "down": 2}
-# Share of games a player at each position leaves partway through, after a team play drawn
-# evenly up to EXIT_PLAYS. The old engine's rates (ffsim.settings, "pbp": running backs 0.13,
-# wide receivers 0.11, tight ends 0.09) came on top of shares that already include the games
-# players left early; phase 3 step 3 turned them off, and each game's swing (SWING) carries that
-# spread. Step 5 measures how often players leave and who takes over.
-EXIT_RATE: dict[str, float] = {}
-EXIT_PLAYS = 70.0
+# Players leaving games (phase 3 step 5), measured on 2021-25 with who was on the field for each
+# play (participation) and the play-by-play's injury notes.
+# The quarterback who throws leaves for good before a team play (not the side's first) with the
+# chance QB_EXIT[side][period][margin]: sides trailing (0) and level or leading (1); periods the
+# first half, the third quarter, the fourth with more than QB_LATE seconds left, and its last
+# QB_LATE seconds with overtime; margins 0-8, 9-16, 17-24 and 25+ (QB_MARGINS, the top of each
+# band). Fitted so that, on the real plays, the share of each state's dropbacks after the usual
+# quarterback had left for good is real ones' (3.3% of all), as is the share of team-games without
+# them for 5% of dropbacks or more (9.6%) and for half (2.1%); sparse states share a chance.
+# Trailing starters leave more at most margins (injured or benched, and a team that lost its
+# starter falls behind); leading ones are rested in the widest leads (87% of the dropbacks 25 or
+# more ahead in the last 7:30 are someone else's).
+QB_EXIT = (((0.0008, 0.0014, 0.0016, 0.0016),
+            (0.0008, 0.0008, 0.0056, 0.0056),
+            (0.0008, 0.0053, 0.0053, 0.0272),
+            (0.0008, 0.0067, 0.0117, 0.0192)),
+           ((0.0002, 0.0006, 0.0006, 0.0006),
+            (0.0002, 0.0002, 0.0002, 0.0141),
+            (0.0002, 0.0020, 0.0020, 0.1174),
+            (0.0002, 0.0007, 0.0434, 0.3736)))
+QB_MARGINS = (8, 16, 24)
+QB_LATE = 450.0
+# Share of games each regular leaves for good with an injury (a play-by-play note, no later snap),
+# after a team play drawn as EXIT_PLAYS * u ** (1 / EXIT_SHAPE) (u even on 0-1): the real exits'
+# timing. Exits drawn after a side's last play don't happen, so the rates are real ones over 0.92.
+EXIT_RATE = {"RB1": 0.018, "RB2": 0.015, "WR1": 0.023, "WR2": 0.019, "WR3": 0.015, "TE1": 0.014}
+EXIT_PLAYS = 66.0
+EXIT_SHAPE = 1.25
+# A player's shares come from games that include the ones they left early, so each class's are
+# raised to make up for the share of the ball that leaving takes on average (the loss): real usual
+# quarterbacks missed 3.3% of their teams' dropbacks after leaving for good; a regular's injury
+# takes 41% of the game they leave (EXIT_LOST).
+EXIT_LOSS = {"QB": 0.033}
+EXIT_LOST = 0.41
 # Each game's swing of each player's share (phase 3 step 3): for the whole game a factor on their
 # targets a game and one on their designed carries, lognormal with the sd of their class. The
 # classes rank players as the players measure ranks its roles: the quarterback who throws (QB)
@@ -86,19 +117,27 @@ EXIT_PLAYS = 70.0
 # picking the ball on real plays, the layer spreads each player's targets and carries in a game
 # around what their shares give as far as real players' spread, in team-games with their usual
 # players; and a back's targets and carries, and the first two wide receivers' targets, go
-# together as real ones' do there. Receivers' and tight ends' few carries don't swing.
+# together as real ones' do there. Receivers' and tight ends' few carries don't swing. Fitted
+# again at step 5 with players leaving games, which make some of that spread.
 SWING_CLASSES = ("QB", "QBx", "RB1", "RB2", "RBx", "WR1", "WR2", "WR3", "WRx", "TE1", "TEx", "OTH")
-SWING = {"targets": {"RB1": 0.46, "RB2": 0.49, "RBx": 0.64, "WR1": 0.24, "WR2": 0.35, "WR3": 0.40, "WRx": 0.60,
-                     "TE1": 0.23, "TEx": 0.46},
-         "carries": {"QB": 0.34, "RB1": 0.40, "RB2": 0.53, "RBx": 0.91}}
-SWING_BACK = {"RB1": 0.38, "RB2": 0.70, "RBx": 0.27}
-SWING_WR = 0.36
+SWING = {"targets": {"RB1": 0.42, "RB2": 0.48, "RBx": 0.67, "WR1": 0.22, "WR2": 0.34, "WR3": 0.40, "WRx": 0.55,
+                     "TE1": 0.21, "TEx": 0.47},
+         "carries": {"QB": 0.19, "RB1": 0.38, "RB2": 0.53, "RBx": 0.94}}
+SWING_BACK = {"RB1": 0.31, "RB2": 0.72, "RBx": 0.24}
+SWING_WR = 0.39
 # Regular starters at each position; a starter who leaves is replaced by the next player below
 # them. In real games (2019-2025) a lead running back who left early lost about 10.7 touches:
 # the second back gained 5.1 and the other backs 2.9 (64% / 36%). A lead pass catcher's
-# targets went to the backups as a group, so they go to one player.
+# targets went to the backups as a group, so they go to one player. A pick that would have gone
+# to a player who left goes to their backup with the chance TAKEOVER (when the backup is still
+# in), and otherwise to all who are left in proportion. On the real plays after a real regular
+# left with an injury (2021-25) that hands on about what real teams did: of what the shares would
+# still have given a first wide receiver, 76% to the receivers below the second (real 72%); a
+# first tight end's, 66% to those below (61%); a first running back's carries, 69% to the second
+# back and 27% to those below (70% and 27%). The passer's designed carries go to the relief.
 STARTERS = {"WR": 3, "TE": 1, "RB": 1}
 FIRST_BACKUP = {"RB": 0.64}
+TAKEOVER = 0.6
 TRY_PASS = 0.66                  # successful two-point tries that were passes, 2021-26 (238 of 358)
 PASS, SACK, SCRAMBLE, RUN = CODE["pass"], CODE["sack"], CODE["scramble"], CODE["run"]
 
@@ -185,13 +224,15 @@ class Rosters:
     passer: np.ndarray           # (n, 2) slot of the quarterback who throws (-1: none)
     target_lift: np.ndarray      # (n, 2, P, N_TARGET_LEVELS) lifts in each level of TARGET_DIMS, in order
     carry_lift: np.ndarray       # (n, 2, P, N_CARRY_LEVELS) lifts in each level of CARRY_DIMS
+    relief: np.ndarray           # (n, 2) slot of the quarterback who throws once the passer leaves (-1: none)
 
     @classmethod
     def from_frame(cls, frame: pd.DataFrame, n: int, slots: int | None = None) -> "Rosters":
         """frame: one row per player in a game, with columns game (0 to n-1), side (0 home, 1 away),
         player, position, targets and carries (a game), passer (bool: the one who throws) and,
-        where known, the lifts (lift_columns; 1 where missing). Slots are filled in order of the
-        player's targets and carries, most first."""
+        where known, the lifts (lift_columns; 1 where missing) and db (dropbacks a game). Slots are
+        filled in order of the player's targets and carries, most first. The relief is the other
+        quarterback with the most dropbacks a game (with no db, the first in slot order)."""
         f = frame.assign(_w=frame["targets"] + frame["carries"])
         f = f.sort_values(["game", "side", "passer", "_w"], ascending=[True, True, False, False], kind="stable")
         slot = f.groupby(["game", "side"]).cumcount().to_numpy()
@@ -215,17 +256,25 @@ class Rosters:
                     lift[g, s, slot, i] = f[col].fillna(1.0).to_numpy(float)
         throws = f["passer"].to_numpy(bool)
         passer[g[throws], s[throws]] = slot[throws]
-        return cls(player, position, targets, carries, passer, target_lift, carry_lift)
+        relief = np.full((n, 2), -1)
+        db = f["db"].fillna(0.0).to_numpy(float) if "db" in f else np.zeros(len(f))
+        others = ((position[g, s, slot] == "QB") & ~throws).nonzero()[0]
+        # most dropbacks first, then the earlier slot; the first of each side's game is the relief
+        others = others[np.lexsort((slot[others], -db[others], s[others], g[others]))]
+        first = np.unique(g[others] * 2 + s[others], return_index=True)[1]
+        relief[g[others[first]], s[others[first]]] = slot[others[first]]
+        return cls(player, position, targets, carries, passer, target_lift, carry_lift, relief)
 
     def repeat(self, reps: int) -> "Rosters":
         """Each game `reps` times in a row (game i becomes i * reps to i * reps + reps - 1)."""
         return Rosters(*(np.repeat(a, reps, axis=0) for a in (self.player, self.position, self.targets, self.carries,
-                                                              self.passer, self.target_lift, self.carry_lift)))
+                                                              self.passer, self.target_lift, self.carry_lift,
+                                                              self.relief)))
 
 
 def _backups(rosters: Rosters) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """For each slot: the first and second players who take over when it leaves (-1: none), and
-    the first one's share of the work (STARTERS, FIRST_BACKUP)."""
+    the first one's share of the work (STARTERS, FIRST_BACKUP); the passer's is the relief."""
     n, _, P = rosters.player.shape
     first, second, share = np.full((n, 2, P), -1), np.full((n, 2, P), -1), np.ones((n, 2, P))
     usage = rosters.targets + rosters.carries
@@ -245,7 +294,24 @@ def _backups(rosters: Rosters) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
                     second[g, s, i] = group[nxt + 1] if nxt + 1 < len(group) else -1
                     share[g, s, i] = FIRST_BACKUP.get(position, 1.0)
             seen[key] = (first[g, s].copy(), second[g, s].copy(), share[g, s].copy())
+    g, s = np.nonzero(rosters.passer >= 0)
+    p = rosters.passer[g, s]
+    first[g, s, p], second[g, s, p], share[g, s, p] = rosters.relief[g, s], -1, 1.0
     return first, second, share
+
+
+def qb_exit_cell(play, n: int) -> np.ndarray:
+    """Each of n plays' cell of QB_EXIT, flattened (side * 16 + period * 4 + margin band, side 1
+    when the offence is level or leading), from the engine's play record or real plays' columns
+    (qtr, half_sec, diff); -1 where unknown."""
+    qtr, hs, diff = (play.get(k) for k in ("qtr", "half_sec", "diff"))
+    if qtr is None or hs is None or diff is None:
+        return np.full(n, -1)
+    qtr, hs, diff = (np.asarray(v, dtype=float) for v in (qtr, hs, diff))
+    period = np.select([qtr <= 2, qtr == 3, (qtr == 4) & (hs > QB_LATE)], [0, 1, 2], 3)
+    band = np.searchsorted(QB_MARGINS, np.abs(np.nan_to_num(diff)), side="left")
+    ahead = np.nan_to_num(diff) >= 0
+    return np.where(np.isnan(qtr) | np.isnan(hs) | np.isnan(diff), -1, ahead * 16 + period * 4 + band)
 
 
 def swing_classes(rosters: Rosters) -> np.ndarray:
@@ -314,20 +380,36 @@ class Box:
     engine.simulate; stats[name] then has shape (n, 2, P), slot by slot as in the Rosters.
     With track, situations[kind] counts each slot's targets and carries in each level of
     TARGET_DIMS and CARRY_DIMS: shape (n, 2, P, levels). swing, swing_back and swing_wr size
-    each game's swings (draw_swings; swing={} for none); swings[kind] holds the factors."""
+    each game's swings (draw_swings; swing={} for none); swings[kind] holds the factors.
+    exit_rate (by swing class; EXIT_RATE by default, {} for none), qb_exit (QB_EXIT by default,
+    0 for none) and takeover (TAKEOVER) set who leaves and who takes over; exit_at holds the team
+    play after which each slot has left (inf: never)."""
 
     def __init__(self, rosters: Rosters, rng: np.random.Generator, exit_rate: dict | None = None,
                  try_pass: float = TRY_PASS, track: bool = False, swing: dict | None = None,
-                 swing_back: dict | None = None, swing_wr: float | None = None):
-        self.rosters, self.rng, self.try_pass = rosters, rng, try_pass
+                 swing_back: dict | None = None, swing_wr: float | None = None, qb_exit=None,
+                 takeover: float = TAKEOVER):
+        self.rosters, self.rng, self.try_pass, self.takeover = rosters, rng, try_pass, takeover
         n, _, P = rosters.player.shape
         self.stats = {name: np.zeros((n, 2, P), dtype=np.float32) for name in STATS}
         self.passer = rosters.passer
-        rate = np.zeros((n, 2, P))
-        for position, r in (EXIT_RATE if exit_rate is None else exit_rate).items():
-            rate[rosters.position == position] = r
+        self.qb_exit = np.broadcast_to(np.asarray(QB_EXIT if qb_exit is None else qb_exit, dtype=float),
+                                       (2, 4, 4)).ravel()
+        exit_rate = EXIT_RATE if exit_rate is None else exit_rate
+        cls = swing_classes(rosters)
+        rate = np.array([exit_rate.get(c, 0.0) for c in SWING_CLASSES])[cls]
         leaves = rng.random((n, 2, P)) < rate
-        self.exit_at = np.where(leaves, rng.uniform(0.0, EXIT_PLAYS, (n, 2, P)), np.inf)
+        self.exit_at = np.where(leaves, EXIT_PLAYS * rng.random((n, 2, P)) ** (1.0 / EXIT_SHAPE), np.inf)
+        loss = rate * EXIT_LOST
+        if self.qb_exit.any():
+            loss = np.where(cls == SWING_CLASSES.index("QB"), EXIT_LOSS["QB"], loss)
+        self.base = {}
+        for kind, base in (("targets", rosters.targets), ("carries", rosters.carries)):
+            # The weight that gives the player 1 / (1 - loss) times their pick share p of the side's
+            # ball: (1 - p) / (1 - p - loss) times their own.
+            total = base.sum(axis=2, keepdims=True)
+            p = np.minimum(np.where(total > 0, base / np.where(total > 0, total, 1.0), 0.0), 0.9)
+            self.base[kind] = base * (1.0 - p) / (1.0 - p - loss)
         self.team_plays = np.zeros((n, 2))
         self.first, self.second, self.first_share = _backups(rosters)
         self.swings = draw_swings(rosters, rng, swing, swing_back, swing_wr)
@@ -343,9 +425,8 @@ class Box:
         """Each play's weight for each slot: targets (or carries) a game times the game's swing
         and the slot's lift in each of the play's known levels."""
         r = self.rosters
-        base, lift, at = ((r.targets, r.target_lift, TARGET_AT) if kind == "targets"
-                          else (r.carries, r.carry_lift, CARRY_AT))
-        w = base[games, side] * self.swings[kind][games, side]
+        lift, at = (r.target_lift, TARGET_AT) if kind == "targets" else (r.carry_lift, CARRY_AT)
+        w = self.base[kind][games, side] * self.swings[kind][games, side]
         for dim, start in at.items():
             level = levels[dim]
             known = level >= 0
@@ -362,27 +443,50 @@ class Box:
             np.add.at(self.situations[kind], (games[m], side[m], who[m], start + levels[dim][m]), 1.0)
 
     def _choose(self, weights, games, side):
-        """A player for each play, picked in proportion to its weights (m, P); one who has left
-        the game is replaced by a backup, or drawn again when there is none."""
+        """A player for each play, picked in proportion to its weights (m, P). One who has left
+        the game is replaced, with the chance `takeover`, by a backup still in it; otherwise the
+        pick is drawn again among the players still in, in proportion."""
         who = _pick(weights, self.rng.random(len(games)))
-        for _ in range(4):
-            on = who >= 0
-            gone = np.zeros(len(who), dtype=bool)
-            gone[on] = self.team_plays[games[on], side[on]] > self.exit_at[games[on], side[on], who[on]]
-            if not gone.any():
-                break
-            g, s, w = games[gone], side[gone], who[gone]
-            backup = np.where(self.rng.random(len(w)) < self.first_share[g, s, w], self.first[g, s, w],
-                              self.second[g, s, w])
-            again = _pick(weights[gone], self.rng.random(len(w)))
-            who[gone] = np.where(backup >= 0, backup, again)
+        on = who >= 0
+        gone = np.zeros(len(who), dtype=bool)
+        gone[on] = self.team_plays[games[on], side[on]] > self.exit_at[games[on], side[on], who[on]]
+        if not gone.any():
+            return who
+        i = np.flatnonzero(gone)
+        g, s, w = games[i], side[i], who[i]
+        out = self.team_plays[g, s][:, None] > self.exit_at[g, s]
+        backup = np.where(self.rng.random(len(i)) < self.first_share[g, s, w], self.first[g, s, w],
+                          self.second[g, s, w])
+        ok = backup >= 0
+        ok[ok] = ~out[ok, backup[ok]]
+        take = ok & (self.rng.random(len(i)) < self.takeover)
+        again = _pick(np.where(out, 0.0, weights[i]), self.rng.random(len(i)))
+        who[i] = np.where(take, backup, again)
         return who
+
+    def _throws(self, games, side, cell=None):
+        """Who throws for each play: the passer, or the relief once the passer has left. With
+        `cell` (qb_exit_cell), the passer first leaves before this play with QB_EXIT's chance
+        there (not before the side's first play)."""
+        qb = self.passer[games, side]
+        if cell is not None:
+            plays = self.team_plays[games, side]
+            h = np.where((cell >= 0) & (qb >= 0) & (plays > 1), self.qb_exit[np.maximum(cell, 0)], 0.0)
+            if h.any():
+                at = np.maximum(qb, 0)
+                still = np.isinf(self.exit_at[games, side, at])
+                leave = still & (self.rng.random(len(games)) < h)
+                self.exit_at[games[leave], side[leave], at[leave]] = plays[leave] - 1
+        gone = np.zeros(len(qb), dtype=bool)
+        have = qb >= 0
+        gone[have] = self.team_plays[games[have], side[have]] > self.exit_at[games[have], side[have], qb[have]]
+        return np.where(gone, self.rosters.relief[games, side], qb)
 
     def on_play(self, games, side, play):
         self.team_plays[games, side] += 1
         event = np.asarray(play["event"])
         levels = situation(play, len(games))
-        qb = self.passer[games, side]
+        qb = self._throws(games, side, qb_exit_cell(play, len(games)))
         is_pass = event == PASS
         complete = is_pass & (np.asarray(play["complete"]) == 1)
         target = np.asarray(play["target"], dtype=float)
@@ -426,7 +530,7 @@ class Box:
         m = len(games)
         levels = {d: np.full(m, TRY_LEVELS.get(d, -1)) for d in SITUATIONS}
         passed = self.rng.random(m) < self.try_pass
-        qb = self.passer[games, side]
+        qb = self._throws(games, side)
         catcher = self._choose(self._weights("targets", games, side, levels), games, side)
         runner = self._choose(self._weights("carries", games, side, levels), games, side)
         self._add("two_pt", games, side, qb, passed)

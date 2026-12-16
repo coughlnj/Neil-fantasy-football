@@ -12,6 +12,7 @@ from scrimmage import roles as Ro
 from scrimmage.engine import CODE, simulate
 
 REAL_DATA = "data/raw/pbp"
+USAGE_COLS = ["targets", "carries"]
 needs_data = pytest.mark.skipif(not os.path.exists(os.path.join(REAL_DATA, "play_by_play_2025.csv.gz")),
                                 reason="needs downloaded play-by-play")
 
@@ -124,7 +125,7 @@ def test_pick_follows_the_weights():
 def test_weights_multiply_the_lifts_in_the_plays_levels():
     r = one_game(lifts={"WR": {"t_depth7": 2.0, "t_zone0": 0.5}, "TE": {"t_personnel3": 3.0},
                         "RB": {"c_down2": 0.25}})
-    box = P.Box(r, np.random.default_rng(0), exit_rate={}, swing={})
+    box = P.Box(r, np.random.default_rng(0), exit_rate={}, swing={}, qb_exit=0)
     g, s = np.zeros(3, dtype=int), np.zeros(3, dtype=int)
     levels = unknown_levels(3)
     levels["depth"] = np.array([7, 7, -1])
@@ -241,8 +242,8 @@ def test_a_player_who_leaves_hands_on_to_the_one_below_the_starters():
     """A wide receiver who leaves (here every one of them, after the first team play) hands their
     later targets to the fourth receiver; a lead back hands carries mostly to the second."""
     r = one_game()
-    assert np.isinf(P.Box(r, np.random.default_rng(3)).exit_at).all()       # nobody leaves unless told to
-    box = P.Box(r, np.random.default_rng(3), exit_rate={}, swing={})
+    assert np.isinf(P.Box(r, np.random.default_rng(3), exit_rate={}).exit_at).all()     # nobody leaves
+    box = P.Box(r, np.random.default_rng(3), exit_rate={}, swing={}, takeover=1.0)
     slots = list(r.player[0, 0])
     box.exit_at[0, 0, [slots.index(p) for p in ("wr01", "wr02", "wr03", "rb01")]] = 0.5   # gone after the first play
     m = 6000
@@ -254,6 +255,115 @@ def test_a_player_who_leaves_hands_on_to_the_one_below_the_starters():
     box.on_play(g, s, plays(m, event=np.full(m, CODE["run"])))
     carries = box.stats["carries"][0, 0]
     assert carries[slots.index("rb01")] < 0.01 * m and carries[slots.index("rb02")] > 0.7 * m
+
+
+def test_regulars_leave_at_their_rates_and_their_shares_make_up_for_it():
+    """By default the regular backs, receivers and tight end leave at their role's rate (EXIT_RATE),
+    after a team play drawn as real exits came; nobody else does. Shares are raised by what
+    leaving takes on average, the passer's by EXIT_LOSS."""
+    n = 6000
+    r = P.Rosters.from_frame(pd.concat([roster_rows(g, s) for g in range(n) for s in (0, 1)]), n)
+    box = P.Box(r, np.random.default_rng(21), swing={})
+    names = np.asarray(P.SWING_CLASSES)[P.swing_classes(r)]
+    left = np.isfinite(box.exit_at)
+    for c, rate in P.EXIT_RATE.items():
+        m = names == c
+        assert abs(left[m].mean() - rate) < 4 * np.sqrt(rate / m.sum()), c
+        for kind in ("targets", "carries"):
+            base = getattr(r, kind)
+            p = base / base.sum(axis=2, keepdims=True)
+            raised = box.base[kind][m] / np.where(base[m] > 0, base[m], 1.0)
+            assert np.allclose(raised[base[m] > 0], ((1 - p[m]) / (1 - p[m] - rate * P.EXIT_LOST))[base[m] > 0])
+            # raised alone, the player's pick share is 1 / (1 - loss) times their own
+            alone = np.where(m, box.base[kind], base)
+            alone = alone / alone.sum(axis=2, keepdims=True)
+            sel = m & (base > 0)
+            assert np.allclose(alone[sel] / p[sel], 1 / (1 - rate * P.EXIT_LOST)), (c, kind)
+    assert not left[~np.isin(names, list(P.EXIT_RATE))].any()
+    at = box.exit_at[left]
+    assert abs(np.median(at) - P.EXIT_PLAYS * 0.5 ** (1 / P.EXIT_SHAPE)) < 2.0 and at.max() < P.EXIT_PLAYS
+    qb = names == "QB"
+    p = r.carries / r.carries.sum(axis=2, keepdims=True)
+    assert np.allclose(box.base["carries"][qb], r.carries[qb] * (1 - p[qb]) / (1 - p[qb] - P.EXIT_LOSS["QB"]))
+    off = P.Box(r, np.random.default_rng(21), swing={}, exit_rate={}, qb_exit=0)
+    assert np.isinf(off.exit_at).all() and np.allclose(off.base["carries"], r.carries)
+
+
+def test_who_takes_over_from_a_player_who_left():
+    """A pick that falls to a player who has left goes to their backup with the chance TAKEOVER,
+    and otherwise to the players still in, in proportion."""
+    r = one_game()
+    box = P.Box(r, np.random.default_rng(22), exit_rate={}, swing={}, qb_exit=0)
+    slots = list(r.player[0, 0])
+    w1, w4 = slots.index("wr01"), slots.index("wr04")
+    box.exit_at[0, 0, w1] = 0.5
+    m = 60000
+    g, s = np.zeros(m, dtype=int), np.zeros(m, dtype=int)
+    box.on_play(g, s, plays(m))
+    got = box.stats["targets"][0, 0] / m
+    w = r.targets[0, 0]
+    total, gone = w.sum(), w[w1] / w.sum()
+    rest = w / (total - w[w1])
+    expect = w / total + gone * (1 - P.TAKEOVER) * rest
+    expect[w4] += gone * P.TAKEOVER
+    expect[w1] = 0.0
+    assert np.abs(got - expect).max() < 0.008
+
+
+def test_the_passer_leaves_by_the_state_and_the_relief_throws():
+    """The passer leaves with QB_EXIT's chance in the play's quarter and margin, by whether their
+    side trails, never before the side's first play; from then on the relief (the other
+    quarterback with the most dropbacks a game) throws, scrambles and takes the passer's carries."""
+    cell = P.qb_exit_cell({"qtr": [1, 2, 3, 4, 4, 4, 5, 3], "half_sec": [900, 100, 700, 600, 400, 100, 300, np.nan],
+                           "diff": [0, -9, 17, -25, 16, 24, 3, 0]}, 8)
+    assert list(cell) == [16, 1, 22, 11, 29, 30, 28, -1]   # trailing 0-15, level or leading 16-31
+    assert (P.qb_exit_cell({"qtr": [1]}, 1) == -1).all()
+    rows = roster_rows()
+    extra = pd.DataFrame({"player": ["qb2", "qb3"], "position": "QB", "targets": 0.0, "carries": [0.9, 0.0],
+                          "passer": False, "db": [2.0, 6.0]})
+    n = 4000
+    frame = pd.concat([rows.assign(db=30.0)] + [extra.assign(game=0, side=0)])
+    r = P.Rosters.from_frame(frame, 1).repeat(n)
+    slots = list(r.player[0, 0])
+    assert r.relief[0, 0] == slots.index("qb3") and r.relief[0, 1] == -1
+    hazard = np.zeros((2, 4, 4))
+    hazard[1, 3, 3] = 0.2                                # only in the last minutes, 25 or more ahead
+    box = P.Box(r, np.random.default_rng(23), exit_rate={}, swing={}, qb_exit=hazard, takeover=1.0)
+    g, s = np.arange(n), np.zeros(n, dtype=int)
+    late = {"qtr": np.full(n, 4.0), "half_sec": np.full(n, 200.0), "diff": np.full(n, 28.0)}
+    box.on_play(g, s, plays(n, **late))                  # the side's first play: nobody leaves
+    assert np.isinf(box.exit_at).all()
+    close = {"qtr": np.full(n, 4.0), "half_sec": np.full(n, 200.0), "diff": np.full(n, 3.0)}
+    behind = {"qtr": np.full(n, 4.0), "half_sec": np.full(n, 200.0), "diff": np.full(n, -28.0)}
+    box.on_play(g, s, plays(n, **close))
+    box.on_play(g, s, plays(n, **behind))                # as far apart, but trailing
+    assert np.isinf(box.exit_at).all()
+    for _ in range(3):
+        box.on_play(g, s, plays(n, **late))
+    qb, relief = r.passer[0, 0], r.relief[0, 0]
+    gone = np.isfinite(box.exit_at[:, 0, qb])
+    assert abs(gone.mean() - (1 - 0.8 ** 3)) < 0.03
+    att = box.stats["pass_att"][:, 0]
+    assert np.array_equal(att[:, qb] + att[:, relief], np.full(n, 6.0))
+    left_at = np.where(gone, box.exit_at[:, 0, qb], 6.0)
+    assert np.array_equal(att[:, qb], left_at)            # each pass until they left is theirs
+    box.on_play(g, s, plays(n, event=np.full(n, CODE["scramble"]), **close))
+    for _ in range(4):
+        box.on_play(g, s, plays(n, event=np.full(n, CODE["run"]), **close))
+    assert np.array_equal(np.isfinite(box.exit_at[:, 0, qb]), gone)        # nobody leaves in a close game here
+    car = box.stats["carries"][:, 0]
+    assert (car[gone, qb] == 0).all() and (car[gone, relief] >= 1).all() and (car[~gone, relief] == 0).all()
+    runs = car[:, relief] - gone                          # the passer's designed carries after they left
+    base = box.base["carries"][0, 0]
+    p = r.carries[0, 0, qb] / r.carries[0, 0].sum()
+    assert np.isclose(base[qb], r.carries[0, 0, qb] * (1 - p) / (1 - p - P.EXIT_LOSS["QB"]))
+    assert abs(runs[gone].mean() / 4 - base[qb] / base.sum()) < 0.02
+    q2 = slots.index("qb2")
+    assert box.stats["pass_att"][:, 0, q2].sum() == 0
+    still = P.Box(r, np.random.default_rng(23), exit_rate={}, swing={}, qb_exit=0)
+    for _ in range(5):
+        still.on_play(g, s, plays(n, **late))
+    assert np.isinf(still.exit_at).all() and (still.stats["pass_att"][:, 0, qb] == 5).all()
 
 
 def test_swing_classes_rank_players_as_the_roles_do():
@@ -376,17 +486,25 @@ def fitted():
 @needs_data
 def test_simulated_lines_add_up(fitted):
     """Over simulated games the players' lines add up to the team's: every completion is a
-    reception, the quarterback's yards are the receivers', touchdowns and carries match; and
-    every target is counted in its situation."""
+    reception, the quarterbacks' yards are the receivers', touchdowns and carries match; and
+    every target is counted in its situation. Passers leave some games, and their relief
+    throws the rest of those."""
     events, model = fitted
     assert events.loc[events["event"] == "pass", "target"].mean() > 0.9
     n = 300
     lifts = {"RB": {"t_depth6": 0.0, "t_depth7": 0.0, "c_down2": 0.5}, "WR": {"t_zone0": 1.5},
              "TE": {"t_personnel3": 2.0}}
-    r = P.Rosters.from_frame(pd.concat([roster_rows(g, s, lifts=lifts) for g in range(n) for s in (0, 1)]), n)
+    relief = [{"player": f"qbr{s}", "position": "QB", "targets": 0.0, "carries": 0.3, "passer": False, "db": 1.0,
+               "game": g, "side": s} for g in range(n) for s in (0, 1)]
+    r = P.Rosters.from_frame(pd.concat([roster_rows(g, s, lifts=lifts) for g in range(n) for s in (0, 1)]
+                                       + [pd.DataFrame(relief)]), n)
+    assert (r.relief >= 0).all() and (r.position[0, 0][r.relief[0, 0]] == "QB")
     box = P.Box(r, np.random.default_rng(5), track=True)
     stats, _ = simulate(model, n, np.random.default_rng(6), on_play=box.on_play, on_try=box.on_try)
     b = box.stats
+    g, s = np.nonzero(np.ones((n, 2), dtype=bool))
+    by_relief = b["pass_att"][g, s, r.relief[g, s]]
+    assert 0 < by_relief.sum() < 0.1 * b["pass_att"].sum() and (by_relief > 0).mean() > 0.01
     assert np.array_equal(b["completions"].sum(axis=2).T, stats["completions"])
     assert np.array_equal(b["pass_att"].sum(axis=2).T, stats["pass_att"])
     assert np.array_equal(b["receptions"].sum(axis=2).T, stats["completions"])
@@ -451,13 +569,38 @@ def test_each_game_gets_the_players_share_from_their_other_games():
                            "team": "A", "player": ["w", "w", "w", "x", "x"], "position": "WR", "snaps": 30})
     counts = pd.DataFrame({"game": ["g1", "g2", "g3", "g1"], "team": "A", "player": ["w", "w", "w", "x"],
                            "targets": [6, 3, 0, 2], "carries": 0, "db": 0})
-    exp = Ro.expected_usage(roster, counts, prior_games=1.0).set_index(["game", "player"])
+    exp = Ro.expected_usage(roster, counts, prior_games=1.0, fill_in=0.0).set_index(["game", "player"])
     prior = 0.25 * 2.8                       # a wide receiver's targets a game before any record
     assert np.isclose(exp.loc[("g1", "w"), "targets"], (3 + 0 + prior) / 3)
     assert np.isclose(exp.loc[("g3", "w"), "targets"], (6 + 3 + prior) / 3)
     assert np.isclose(exp.loc[("g1", "x"), "targets"], (0 + prior) / 2)
     assert np.isclose(exp.loc[("g1", "x"), "carries"], 0.25 * 0.05 / 2)
     assert exp.loc[("g1", "w"), "games"] == 2
+
+
+def test_a_position_short_of_its_usual_fills_in():
+    """When a regular misses a game, FILL_IN of what their position's players fall short of the
+    team's count a game there in its other games goes to those players, by the square root of
+    their shares; other positions, and quarterbacks, keep their own shares."""
+    rows, counts = [], []
+    for i, g in enumerate(["g1", "g2", "g3", "g4", "g5"]):
+        for player, position, t, c in (("w1", "WR", 8, 0), ("w2", "WR", 5, 0), ("w3", "WR", 1, 0), ("t", "TE", 4, 0),
+                                       ("q", "QB", 0, 3), ("q2", "QB", 0, 1)):
+            if (player == "w1" and g == "g5") or (player == "q2" and g not in ("g4", "g5")):
+                continue                                   # w1 misses the last game; q2 plays the last two
+            rows.append((g, 2025, i + 1, "A", player, position, 50))
+            counts.append((g, "A", player, t, c, 0.0))
+    roster = pd.DataFrame(rows, columns=["game", "season", "week", "team", "player", "position", "snaps"])
+    counts = pd.DataFrame(counts, columns=["game", "team", "player", "targets", "carries", "db"])
+    own = Ro.expected_usage(roster, counts, prior_games=0.0, fill_in=0.0).set_index(["game", "player"])
+    got = Ro.expected_usage(roster, counts, prior_games=0.0).set_index(["game", "player"])
+    assert np.allclose(got.loc["g1", USAGE_COLS], own.loc["g1", USAGE_COLS])    # nobody missing
+    short = (8 + 5 + 1) - (5 + 1)
+    roots = np.sqrt([5.0, 1.0])
+    gained = got.loc[[("g5", "w2"), ("g5", "w3")], "targets"].to_numpy() - np.array([5.0, 1.0])
+    assert np.allclose(gained, Ro.FILL_IN * short * roots / roots.sum())
+    assert np.isclose(got.loc[("g5", "t"), "targets"], 4.0) and np.isclose(got.loc[("g5", "q"), "carries"], 3.0)
+    assert np.isclose(got.loc[("g5", "q2"), "carries"], 1.0)
 
 
 def test_roles_follow_the_shares():
