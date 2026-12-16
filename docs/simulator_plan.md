@@ -5064,19 +5064,73 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
 
 ### Phase 4: markets and projections
 
-- Lines: the spread and total set team strength already. The moneyline serves as a
-  check.
-- Player props (passing, rushing and receiving yards; receptions; attempts;
-  touchdowns): the line and its over/under prices give a median and a probability
-  for each player. These become targets for that player's simulated distribution.
-  This needs an odds feed that carries player props (for example The Odds API, which
-  needs an API key).
-- ETR mean, floor and ceiling: calibrate each player's simulated distribution to all
-  three, not just the mean as the old engine does.
-- Method: adjust usage and efficiency until simulated medians and percentiles match
-  the props and projections, keeping team totals on the line.
-- Measure: over a season, how often players went over their simulated median (it
-  should be 50%), and coverage of ETR's floor and ceiling.
+Phase 3 made players' points spread and move together as real ones' do; this phase sets where
+each player's points are centred. A slate gives every player a projection (ETR's mean, floor
+and ceiling) and every game a line. Scrimmage has to play a slate's games with its players,
+centre each player's points on their projection and spread them to their floor and ceiling,
+with each team's points kept on its line (the spread and total set team strength already).
+
+Measured with the walk-forward test (`ffsim walkforward`) that the other simulators are judged
+by, with Scrimmage added as an engine (step 1). Only one week of ETR's projections is on hand
+(13 December 2026), so past weeks are rebuilt as slates from earlier games only (`history.py`):
+each player's projection is their recency-weighted average, pulled toward their position's
+usual game when they have few games behind them and moved with their team's implied total;
+their floor and ceiling are how far such projections missed in the three seasons before. Every
+regular-season week from 2022 to the last one played is simulated by each engine, Scrimmage
+with each team's habits and each player's shares from games before the week and a game model
+fitted on earlier seasons, and compared with what happened:
+
+- each player's real points against their simulated range: how often they land below the 10th
+  percentile, below the median, above the 90th and above the 99th (ideally 10%, 50%, 10% and
+  1%), and the CRPS (an average miss that also rewards a sharp range), by position;
+- how 17 pairs of roles move together (a quarterback and his receivers, the two quarterbacks, a
+  back and the other defence...), simulated against real across games;
+- stacks of a quarterback and his receivers, with and without a bring-back, against their
+  simulated ranges;
+- each game's simulated chance of a win against its moneyline's, the bookmaker's margin taken
+  out: a check on how widely margins spread around the spread.
+
+The default and hybrid simulators centre every player on their projection by construction, so
+until step 2 Scrimmage's misses include its own averages; from step 2 all three are centred
+alike and differ in spread and links.
+
+The phase has five steps, fixed now. A step is added only if the measure shows a miss that
+clearly changes players' DraftKings points; anything else goes to the known gaps.
+
+1. **Past weeks as slates, and the measure.** Scrimmage plays a slate: each game with its line;
+   each team's habits from its games before the week (early in a season, last season's too);
+   each slate player's targets and carries a game, and their lifts, from their games before the
+   week; the starting quarterback throws; and the rest of each team's ball goes to its players
+   below the slate's. It joins the walk-forward test as an engine, each season played by a game
+   model fitted on the seasons before it. Each player's points are left where their shares and
+   the line put them, so this first run is the baseline, and also says how good a projection
+   the engine makes on its own. The 2016–2020 play-by-play is fetched again (nflverse), so the
+   other simulators' projections and profiles are fitted on the seasons they were before.
+2. **Each player's average on their projection.** Each slate player's targets and carries a
+   game are scaled, over rounds of simulated games, until their simulated average meets their
+   projection, as the old engine's fit did, with each team's points left on its line. What
+   shares can't close (a team projected for more than its line gives it) is closed by scaling
+   the player's points. Measured: how far shares get on their own, and the walk-forward with
+   every engine centred on the same projections.
+3. **Floor and ceiling.** ETR's floor and ceiling behave like the 10th and 90th percentiles (on
+   the 15–29 November 2026 slates, 11% of real scores fell below the floor and 8% above the
+   ceiling). Each player's spread is fitted to them, either in the engine (the size of their
+   game-to-game swing in shares, `SWING`) or after it (their points mapped so their 10th and
+   90th percentiles land on the floor and ceiling, each simulated game keeping its order, so
+   links between players hold). The measure chooses between the two and leaving the spread as
+   the engine makes it.
+4. **Real slates.** ETR's projections for real weeks through Scrimmage: the slate's players
+   matched to their NFL IDs by name, team and position (as the old engine's `attach_ids`
+   does); the week's lines from the nflverse schedule; a player with no games behind them (a
+   rookie, a new signing) given their position's usual shares for their projection. Compared
+   with the default and hybrid simulators on the same slates (averages, floors, ceilings, 99th
+   percentiles, links) and, once each week is played, where real scores fell in each. Phase 7
+   wires this into `ffsim simulate`.
+5. **Player props.** A prop's line and its over and under prices give a player's median and
+   their chance of going over (passing, rushing and receiving yards; receptions; attempts;
+   touchdowns). They become targets for the lines behind the player's points, as step 2's
+   projection is for the points. Needs an odds feed with props: The Odds API's needs an API
+   key, and nflverse has none. Without one this step waits, and the phase closes without it.
 
 ### Phase 5: a play-by-play that reads like the real one
 
@@ -5094,8 +5148,9 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
 ### Phase 7: use it for the slate
 
 - `ffsim simulate --engine scrimmage`, writing the same output file as the other engines.
-- Walk-forward test against the current engines on past weeks before it becomes a
-  default.
+- The walk-forward test (phase 4) and the contest replays (grading the real lineups of past
+  Flea Flickers, as the hybrid simulator was) against the current simulators before it
+  becomes a default.
 
 ## Data
 
@@ -5105,5 +5160,6 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
 | nflverse rosters | Player IDs | Have (weekly rosters) |
 | nflverse snap counts and player IDs | Who took an offensive snap in each game; NFL player IDs through `players.csv` | Have: 2021–2026 (phase 3) |
 | nflverse participation and FTN charting | Who was on the field, personnel, play-action | Have: participation 2021–2025 (published after each season; from 2016 upstream), FTN charting 2022–2026 (play-action from step 4) |
-| ETR projections | Mean, floor, ceiling, ownership | Have, weekly |
+| nflverse schedule | Every game's spread, total and moneylines, the coming week's included | Have (phase 4) |
+| ETR projections | Mean, floor, ceiling, ownership | Have: one week on hand (13 December 2026), each new week as it's uploaded |
 | Odds feed with player props | Prop lines and prices | Needs an API key |
