@@ -25,7 +25,7 @@ from . import teamspread
 from .history import History
 from .simulate import simulate_slate
 
-ENGINES = ("default", "pbp", "hybrid")
+ENGINES = ("default", "pbp", "hybrid", "scrimmage")
 FIRST_TRAINING_SEASON = 2017     # the first season with an earlier one to calibrate its projections
 # Pairs of roles in one game; a leading "o" means the opposing team.
 PAIRS = [("QB", "WR1"), ("QB", "WR2"), ("QB", "TE1"), ("QB", "RB1"), ("WR1", "WR2"), ("WR1", "TE1"),
@@ -78,7 +78,8 @@ def score_week(slate: pd.DataFrame, actual: pd.Series, scores: np.ndarray, engin
     p = pit(scores, y)
     extra = ["qb_link"] if "qb_link" in slate else []
     players = slate[["gsis_id", "name", "position", "team", "mean", *extra]].assign(
-        role=role, actual=y, crps=crps(scores, y), pit=p, **base)[played]
+        role=role, actual=y, crps=crps(scores, y), pit=p, sim_mean=scores.mean(axis=1), sim_sd=scores.std(axis=1),
+        **base)[played]
 
     z = normal_scores(scores)
     z_actual = ndtri(np.clip(p, 0.5 / n, 1 - 0.5 / n))
@@ -131,7 +132,10 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
     before the week being simulated. With qb_links, each quarterback's links to his pass
     catchers are his own (qblinks.py), measured from his starts before the week. With
     team_spread, each team's total in the default and hybrid simulators gets the spread past
-    teams showed (teamspread.py), fitted on seasons before the one simulated."""
+    teams showed (teamspread.py), fitted on seasons before the one simulated. The scrimmage
+    engine plays each week's games snap by snap (scrimmage.slates), with a game model fitted on
+    the seasons before and habits and shares from earlier games; it also writes games.csv, each
+    game's simulated points and chance of a home win beside the moneyline's."""
     from .pbp.data import load_pbp
     from .pbp.models import fit_game_model
     from .pbp.slate import simulate_slate_pbp
@@ -140,9 +144,9 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
     done_path = os.path.join(out_dir, "weeks_done.csv")
     done = set(map(tuple, pd.read_csv(done_path)[["season", "week"]].to_numpy())) if os.path.exists(done_path) else set()
     first = min(seasons) - 1 - 8          # the play-by-play model learns from up to eight earlier seasons
-    plays = load_pbp(pbp_dir, list(range(first, max(seasons) + 1)))
-    available = sorted(plays["season"].unique())
     earliest = min(seasons) - 4 if "hybrid" not in engines else min(FIRST_TRAINING_SEASON - 1, min(seasons) - 4)
+    plays = load_pbp(pbp_dir, list(range(min(first, earliest), max(seasons) + 1)))
+    available = sorted(plays["season"].unique())
     history = History(nflverse_dir, plays, [s for s in available if s >= earliest])
     training = None
     if "hybrid" in engines:
@@ -152,8 +156,11 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
         calib = history.calibration(season)
         log(f"{season}: projections follow the implied total with elasticity {calib['elasticity']:.1f}, "
             f"level {calib['level']:.2f}.")
-        model, profile = None, None
+        model, profile, season_sim = None, None, None
         spread = teamspread.from_nflverse(nflverse_dir, before_season=season, log=log) if team_spread else None
+        if "scrimmage" in engines:
+            from scrimmage.slates import Season
+            season_sim = Season(season, pbp_dir, nflverse_dir, seed=seed, log=log)
         if training is not None:
             profile = fit_profile(training[training["season"] < season], source=f"seasons before {season}")
             log(f"{season}: hybrid profile fitted on {training[training['season'] < season]['game'].nunique()} earlier games.")
@@ -177,6 +184,10 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
                 before = plays[(plays["season"] < season) | ((plays["season"] == season) & (plays["week"] < week))]
                 scores, _ = simulate_slate_pbp(slate, before, settings, n_sims, seed=seed + week, model=model)
                 results["pbp"] = scores
+            if season_sim is not None:
+                results["scrimmage"], games = season_sim.play(week, slate, n_sims, seed=seed + week)
+                path = os.path.join(out_dir, "games.csv")
+                games.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
             for engine, scores in results.items():
                 for name, frame in zip(("players", "pairs", "stacks"), score_week(slate, actual, scores, engine, season, week)):
                     path = os.path.join(out_dir, f"{name}.csv")
@@ -212,4 +223,33 @@ def report(out_dirs) -> dict:
     corr = pairs.groupby(["pair", "engine"]).apply(together).unstack("engine")
     corr = corr.iloc[np.argsort([order.get(p, 99) for p in corr.index])]
     stack = stacks.groupby(["stack", "engine"]).apply(coverage).unstack("engine")
-    return {"overall": overall, "by_position": by_position, "pairs": corr, "stacks": stack}
+    out = {"overall": overall, "by_position": by_position, "pairs": corr, "stacks": stack}
+    games = [os.path.join(d, "games.csv") for d in out_dirs if os.path.exists(os.path.join(d, "games.csv"))]
+    if games:
+        out["games"] = moneyline_check(pd.concat([pd.read_csv(p) for p in games], ignore_index=True))
+    return out
+
+
+def moneyline_check(games: pd.DataFrame) -> pd.DataFrame:
+    """Scrimmage's chance of a home win against the moneyline's (the bookmaker's margin taken
+    out), by the moneyline's chance: how many games, the two chances, how often the home side
+    won (a tie counts half), and each side's points over what the line implied."""
+    g = games.dropna(subset=["ml_home_win", "home_score"])
+    won = (g["home_score"] > g["away_score"]) + 0.5 * (g["home_score"] == g["away_score"])
+    edges = [0.0, 0.25, 0.4, 0.5, 0.6, 0.75, 1.0]
+    band = pd.cut(g["ml_home_win"], edges, include_lowest=True)
+    implied_home = g["total_line"] / 2 + g["spread_line"] / 2
+    implied_away = g["total_line"] / 2 - g["spread_line"] / 2
+
+    def row(part: pd.DataFrame) -> pd.Series:
+        i = part.index
+        return pd.Series({"games": len(part), "moneyline": part["ml_home_win"].mean(),
+                          "simulated": part["sim_home_win"].mean(), "home won": won[i].mean(),
+                          "sim home pts over line": (part["sim_home_pts"] - implied_home[i]).mean(),
+                          "sim away pts over line": (part["sim_away_pts"] - implied_away[i]).mean(),
+                          "brier, moneyline": ((part["ml_home_win"] - won[i]) ** 2).mean(),
+                          "brier, simulated": ((part["sim_home_win"] - won[i]) ** 2).mean()})
+
+    table = g.groupby(band, observed=True).apply(row)
+    table.loc["all"] = row(g)
+    return table

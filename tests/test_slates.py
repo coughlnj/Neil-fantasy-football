@@ -1,0 +1,145 @@
+"""Slates in Scrimmage (scrimmage.slates): a week's games played with a slate's players, from
+earlier games only."""
+import os
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from scrimmage import slates as S
+
+REAL_DATA = "data/raw/pbp"
+needs_data = pytest.mark.skipif(
+    not all(os.path.exists(os.path.join(REAL_DATA, f"play_by_play_{s}.csv.gz")) for s in (2023, 2024, 2025)),
+    reason="needs downloaded play-by-play")
+WEEK = 10
+
+
+def test_moneylines_without_the_margin():
+    assert S.no_vig(-110, -110) == pytest.approx(0.5)
+    p = S.no_vig(-150, 130)
+    assert p == pytest.approx(0.6 / (0.6 + 100 / 230))
+    assert S.no_vig(130, -150) == pytest.approx(1 - p)
+
+
+def test_recent_games_count_more():
+    h = pd.DataFrame({"player": "a", "t": [202301, 202302, 202303, 202305],
+                      "targets": [1.0, 2.0, 3.0, 50.0], "carries": 0.0, "db": 0.0})
+    u = S.recent_usage(h, 202305, half_life=4.0).loc["a"]
+    w = 0.5 ** (np.arange(3) / 4.0)                  # the latest game first
+    assert u["weight"] == pytest.approx(w.sum())
+    assert u["targets"] == pytest.approx((w * [3.0, 2.0, 1.0]).sum())    # the week's own game left out
+    assert u["n"] == 3 and u["older"] == pytest.approx(0.5 ** 0.75)
+
+
+def test_chance_to_play_from_healthy_active_weeks():
+    weeks = pd.DataFrame({"player": ["a"] * 4 + ["b"], "t": [202301, 202302, 202303, 202304, 202302],
+                          "played": [1.0, 1.0, 0.0, 1.0, 1.0]})
+    p = S.chance_to_play(weeks, 202304, half_life=4.0)
+    w = 0.5 ** (np.arange(3) / 4.0)
+    assert p["a"] == pytest.approx((w * [0.0, 1.0, 1.0]).sum() / w.sum())
+    assert p["b"] == 1.0
+
+
+@pytest.fixture(scope="module")
+def season():
+    from scrimmage import models as M
+    from scrimmage import teams as T
+    from scrimmage.realdata import load_events
+    events, games = load_events(REAL_DATA, [2024])
+    events = events[events["season_type"] == "REG"].reset_index(drop=True)
+    model = M.fit(T.with_line_offsets(events, games[games["season_type"] == "REG"]), recent_seasons=[2024])
+    return S.Season(2025, REAL_DATA, model=model, qmap=T.QualityMap(model, n=4000, seed=0), fit_seasons=1)
+
+
+@needs_data
+def test_a_weeks_players(season):
+    frame = season.players(WEEK)
+    passers = frame[frame["passer"]]
+    assert (passers["position"] == "QB").all()
+    assert len(passers) == frame.groupby(["game", "team"]).ngroups == 2 * len(season.week_games(WEEK))
+    assert frame["plays"].between(0.0, 1.0).all()
+    unseen_qb = (frame["position"] == "QB") & (frame["games"] == 0)
+    assert (frame.loc[unseen_qb, ["targets", "carries"]] == 0).all().all()
+    # The lead back of each team gets more designed carries than anyone else on it.
+    lead = frame[frame["role"] == "RB1"].set_index(["game", "team"])["carries"]
+    most = frame.groupby(["game", "team"])["carries"].max()
+    assert (lead.reindex(most.index) == most).mean() > 0.9
+
+
+@needs_data
+def test_nothing_from_the_week_or_after(season):
+    before = season.players(WEEK)
+    t = 2025 * 100 + WEEK
+    history, weeks, out = season.history, season.weeks, season.out
+    later = history["t"] >= t
+    season.history = history.assign(targets=np.where(later, 40.0, history["targets"]),
+                                    carries=np.where(later, 0.0, history["carries"]))
+    season.weeks = weeks.assign(played=np.where(weeks["t"] >= t, 0.0, weeks["played"]))
+    try:
+        after = season.players(WEEK)
+    finally:
+        season.history, season.weeks, season.out = history, weeks, out
+    cols = ["player", "targets", "carries", "db", "plays", "role", "passer"]
+    pd.testing.assert_frame_equal(before[cols].reset_index(drop=True), after[cols].reset_index(drop=True))
+
+
+@needs_data
+def test_the_slates_starter_throws(season):
+    frame = season.players(WEEK)
+    qbs = frame[frame["position"] == "QB"]
+    team = qbs.groupby(["game", "team"]).size().idxmax()           # a side with more than one quarterback
+    backup = qbs[(qbs["game"] == team[0]) & (qbs["team"] == team[1]) & ~qbs["passer"]].iloc[0]
+    slate = pd.DataFrame({"gsis_id": [backup["player"]], "position": ["QB"], "team": [backup["team"]]})
+    again = season.players(WEEK, slate)
+    thrower = again[(again["game"] == team[0]) & (again["team"] == team[1]) & again["passer"]]
+    assert list(thrower["player"]) == [backup["player"]]
+
+
+@needs_data
+def test_a_regular_out_leaves_his_ball_to_his_position(season):
+    frame = season.players(WEEK)
+    wr1 = frame[frame["role"] == "WR1"].sort_values("targets").iloc[-1]       # the busiest
+    out = season.out
+    season.out = pd.concat([out, pd.DataFrame({"season": [2025], "week": [WEEK], "gsis_id": [wr1["player"]],
+                                               "report_status": ["Out"]})], ignore_index=True)
+    try:
+        without = season.players(WEEK)
+    finally:
+        season.out = out
+
+    def side(f):
+        return f[(f["game"] == wr1["game"]) & (f["team"] == wr1["team"])].set_index("player")
+
+    a, b = side(frame), side(without)
+    assert wr1["player"] not in b.index
+    wrs = b.index[b["position"] == "WR"]
+    assert (b.loc[wrs, "targets"] > a.loc[wrs, "targets"]).all()
+    others = b.index[b["position"].isin(["RB", "TE"])]
+    assert len(others) and np.allclose(b.loc[others, "targets"], a.loc[others, "targets"])
+
+
+@needs_data
+def test_a_week_played_with_its_slate(season):
+    frame = season.players(WEEK)
+    keep = frame[frame["role"].isin(["QB", "RB1", "WR1", "TE1"])]
+    slate = pd.concat([keep[["player", "position", "team"]].rename(columns={"player": "gsis_id"}),
+                       pd.DataFrame({"gsis_id": "", "position": "DST", "team": frame["team"].unique()})],
+                      ignore_index=True)
+    n = 200
+    scores, games = season.play(WEEK, slate, n, seed=3)
+    assert scores.shape == (len(slate), n) and np.isfinite(scores).all()
+    assert len(games) == len(season.week_games(WEEK))
+    assert games["sim_home_win"].between(0, 1).all() and games["ml_home_win"].between(0.02, 0.98).all()
+    # The draws of one game go together: a quarterback against the other side's defence.
+    qb = slate.index[slate["position"] == "QB"]
+    opp = {}
+    for _, g in season.week_games(WEEK).iterrows():
+        opp[S.canon([g["home_team"]])[0]] = S.canon([g["away_team"]])[0]
+        opp[S.canon([g["away_team"]])[0]] = S.canon([g["home_team"]])[0]
+    dst = {S.canon([t])[0]: i for i, t in zip(slate.index, slate["team"]) if slate.loc[i, "position"] == "DST"}
+    corr = [np.corrcoef(scores[i], scores[dst[opp[S.canon([slate.loc[i, "team"]])[0]]]])[0, 1] for i in qb]
+    assert np.mean(corr) < -0.2
+    # Each side's points sit near what its line implies.
+    implied = games["total_line"] / 2 + games["spread_line"] / 2
+    assert abs((games["sim_home_pts"] - implied).mean()) < 1.5

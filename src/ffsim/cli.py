@@ -876,6 +876,7 @@ def cmd_walkforward(args) -> None:
         "pairs": "How pairs of players move together: simulated correlation against the real one across games "
                  "(on a normal scale; a leading o = the opponent)",
         "stacks": "Stacks: the combined score against its simulated range",
+        "games": "Scrimmage's chance of a home win against the moneyline's, by the moneyline's",
     }
     with pd.option_context("display.width", 250, "display.max_columns", None):
         for name, table in tables.items():
@@ -1047,7 +1048,8 @@ def main(argv=None) -> None:
     p.add_argument("--seasons", type=int, nargs="+", default=[2023, 2025], help="first and last season to test")
     p.add_argument("--weeks", type=int, nargs="+", default=[1, 18], help="first and last week of each season")
     p.add_argument("--sims", type=int, default=3000)
-    p.add_argument("--engines", nargs="+", default=["default", "hybrid"], choices=["default", "pbp", "hybrid"])
+    p.add_argument("--engines", nargs="+", default=["default", "hybrid"],
+                   choices=["default", "pbp", "hybrid", "scrimmage"])
     p.add_argument("--out", default="out/walkforward")
     p.add_argument("--also", nargs="*", help="other output folders to include in the report")
     p.add_argument("--report-only", action="store_true", help="summarise what is already in --out")

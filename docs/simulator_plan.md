@@ -27,8 +27,11 @@ pip install -e ".[dev,sim]"
 python -m scrimmage check                    # fit, replay 2025-26, report (several minutes)
 python -m scrimmage teams                    # team habits, real against simulated (about 3 minutes)
 python -m scrimmage players                  # players by role (about 4 minutes)
+ffsim walkforward --seasons 2023 2025 --engines default hybrid scrimmage --out out/wf
+                                             # slates on past weeks (phase 4; about 50 minutes a season)
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
+pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
 ```
 
 `check` fits the models and replays every 2025–26 regular-season game twice, each
@@ -85,6 +88,13 @@ together (gap 3).
 game with a line is replayed as in `teams`, with the players who took an offensive snap in it,
 and their DraftKings points, box-score lines, correlations and shares of the ball in each
 situation are compared by role, real against simulated (see phase 3).
+
+`ffsim walkforward` tests the simulators as a slate uses them (phase 4, `ffsim/walkforward.py`):
+each past week is rebuilt as a slate from earlier games only (`ffsim/history.py`) and played
+by each engine, Scrimmage with the week's players and nothing from the week or after it
+(`scrimmage/slates.py`). Each player's real points, pairs of players and stacks are set
+against their simulated ranges, and each game's simulated chance of a home win against the
+moneyline's (see phase 4).
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -517,6 +527,21 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   included, and each defence scores from the engine's box score: sacks, takeaways, return
   touchdowns, safeties and the points it allowed, leaving out the other side's defensive
   touchdowns, which its offence gave up.
+- **Slates** (`scrimmage/slates.py`; phase 4 step 1). A week's games are played with the
+  players a slate needs, from what was known before the week only. The game model is fitted
+  on the four seasons before. Each team's habits come from its games before the week: the
+  season so far and, while that is fewer than 8 weeks, last season's last weeks to make them
+  up. Each side's players are its active roster for the week, less those listed Out or
+  Doubtful, who have played in the last two seasons, with every active quarterback and the
+  slate's starter throwing. Each has the targets, designed carries and dropbacks a game of
+  their earlier games, each game counting half as much every 4 games back (the weighting that
+  best predicted the next game's targets and carries over 2023–25), with their position's
+  usual as one more game before all of them; times their chance of playing, the share of their
+  recent weeks on the active roster and off the injury report in which they took a snap (a
+  quarterback who has not played gets nothing: he only takes over). Where a position is short
+  of what the team has given it (a regular out), 60% of the shortfall goes to its players, as in
+  the players measure. Lifts come from the plays before the week, and the starter's own sack
+  and scramble rates move his team's habits as in the measure.
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
@@ -5076,9 +5101,10 @@ by, with Scrimmage added as an engine (step 1). Only one week of ETR's projectio
 each player's projection is their recency-weighted average, pulled toward their position's
 usual game when they have few games behind them and moved with their team's implied total;
 their floor and ceiling are how far such projections missed in the three seasons before. Every
-regular-season week from 2022 to the last one played is simulated by each engine, Scrimmage
-with each team's habits and each player's shares from games before the week and a game model
-fitted on earlier seasons, and compared with what happened:
+regular-season week from 2023 to the last one played (week 13 of 2026 so far) is simulated by
+each engine, Scrimmage with each team's habits and each player's shares from games before the
+week and a game model fitted on the four seasons before (2023 is the first season whose four
+include one with play-action charted, which starts in 2022), and compared with what happened:
 
 - each player's real points against their simulated range: how often they land below the 10th
   percentile, below the median, above the 90th and above the 99th (ideally 10%, 50%, 10% and
@@ -5097,15 +5123,223 @@ alike and differ in spread and links.
 The phase has five steps, fixed now. A step is added only if the measure shows a miss that
 clearly changes players' DraftKings points; anything else goes to the known gaps.
 
-1. **Past weeks as slates, and the measure.** Scrimmage plays a slate: each game with its line;
-   each team's habits from its games before the week (early in a season, last season's too);
-   each slate player's targets and carries a game, and their lifts, from their games before the
-   week; the starting quarterback throws; and the rest of each team's ball goes to its players
-   below the slate's. It joins the walk-forward test as an engine, each season played by a game
-   model fitted on the seasons before it. Each player's points are left where their shares and
-   the line put them, so this first run is the baseline, and also says how good a projection
-   the engine makes on its own. The 2016–2020 play-by-play is fetched again (nflverse), so the
-   other simulators' projections and profiles are fitted on the seasons they were before.
+1. **Past weeks as slates, and the measure.** Done. Scrimmage plays a past week as a slate,
+   from what was known before the week only, and is the walk-forward test's third engine. Over
+   every regular-season game from 2023 to week 13 of 2026 (67 weeks, 1,009 games, 20,908
+   player-games) its ranges score better than the other two simulators' at every position
+   and in each season (CRPS 3.26 against the default's 3.36 and the hybrid's 3.34), though
+   they are centred on its own averages, not on the projections. Those averages predict real
+   points better than the walk-forward's projections at every position but defences (rms miss
+   6.42 against 6.55, correlation with real 0.643 against 0.623), and give each team's regulars
+   what real teams give them where the projections fall short; a mix of the two does better
+   than either (6.39). Its ranges are a little narrow: real points land above its 90th
+   percentile 12.1% of the time (the default's 9.7%, the hybrid's 10.2%). Its pairs of players
+   move together most nearly as real ones do (2 of the 17 pairs more than two standard errors
+   off, against 4 and 12), its stacks score best (CRPS 9.86 against 10.23 and 10.21), and its
+   chance of a home win is the moneyline's (0.544 against 0.546 on average, Brier score 0.210
+   for both).
+   - **The change.**
+     - `scrimmage/slates.py` plays a slate's week (Slates, under What the engine does now).
+       `Season` holds a season: the game model fitted on the four seasons before and its
+       QualityMap, the players' games, the weekly rosters and the injury reports. `play(week,
+       slate, n)` plays each of the week's games n times with its line, four games at a time
+       with the player layer, and returns each slate player's DraftKings points in each (a
+       defence's from the engine's box score) and a row for each game: its line, the simulated
+       points, the simulated chance of a home win and the moneyline's with the bookmaker's
+       margin taken out. Every slate player was found in the week's games.
+     - Each player's lifts (phase 3 steps 2 and 4) are fitted on the plays before the week, as
+       in the players measure, with the week's players added: their game has no plays yet, so
+       each gets their role's lifts and, where players have their own, theirs from their
+       earlier games that season with the team.
+     - `roles.assign_roles` takes each team's starting quarterback (`starts`), who is its
+       passer even with fewer dropbacks behind him than another.
+     - `ffsim walkforward --engines default hybrid scrimmage` plays Scrimmage beside the other
+       two (`ffsim/walkforward.py`). Each player's row gains the engine's simulated mean and
+       sd, each game's row is kept (`games.csv`), and the report adds the moneyline check:
+       games grouped by the moneyline's chance of a home win, with the simulated chance, how
+       often the home side won (a tie counting half), each side's simulated points over its
+       implied total, and both Brier scores. The play-by-play is now loaded from the earliest
+       season any engine needs: 2026's hybrid profile needs 2016, which was left out.
+     - nflverse's 2016–2020 play-by-play, weekly rosters, participation and snap counts were
+       fetched again, and its injury reports for 2016–2026.
+   - **Two choices, measured.**
+     - **How far back.** Predicting each player's targets and designed carries in each
+       2023–25 game they played from their earlier games since 2020, with one game of their
+       position's usual added, the rms miss by the number of games after which a game counts
+       half as much:
+
+       | Half-life (games) | 2 | 3 | 4 | 6 | 8 | 12 | None |
+       |-------------------|--:|--:|--:|--:|--:|---:|-----:|
+       | Targets | 2.107 | 2.062 | 2.047 | 2.047 | 2.057 | 2.081 | 2.193 |
+       | Designed carries | 2.441 | 2.393 | 2.383 | 2.397 | 2.420 | 2.461 | 2.617 |
+
+       Four games is best for both.
+     - **Who plays.** With their position's usual counted as one more game as recent as their
+       latest, every player on a roster got a little of the ball, those who don't play
+       included: on 2023's weeks 5, 9 and 14, first running backs got 0.50 of their teams'
+       designed carries against 0.59 in the real games. Counting the usual as a game before
+       all of theirs, and scaling each player by their chance of playing, puts it at 0.55.
+       First wide receivers then get 0.242 of the targets (real 0.236), first tight ends 0.139
+       (0.162), quarterbacks 0.053 of the designed carries (0.049), and the players below the
+       named roles 0.19 of the targets (0.18) and 0.12 of the carries (0.09); 1.5% of the
+       targets and 3.6% of the carries go to players who then don't play. The rest is roles
+       that change from one week to the next, which earlier games can't know and projections
+       can (step 2).
+   - **Results** (3,000 simulations a week; the default and hybrid simulators centred on the
+     walk-forward's projections, Scrimmage on its own averages). Scrimmage's habits, shares,
+     lifts and game model come from earlier games only, but its constants (swings, exits,
+     priors) were sized in phases 1b to 3 on replays of 2021–26 games, these weeks among them:
+     a small leak in its favour.
+
+     | Each player's real points | Default | Hybrid | Scrimmage |
+     |---------------------------|--------:|-------:|----------:|
+     | CRPS, all 20,908 | 3.360 | 3.342 | 3.260 |
+     | – quarterbacks (1,948) | 4.60 | 4.55 | 4.41 |
+     | – running backs (5,068) | 3.40 | 3.38 | 3.23 |
+     | – wide receivers (7,989) | 3.46 | 3.44 | 3.38 |
+     | – tight ends (3,923) | 2.70 | 2.69 | 2.65 |
+     | – defences (1,980) | 2.94 | 2.93 | 2.92 |
+     | – 2023, 2024, 2025, 2026 | 3.34, 3.37, 3.34, 3.39 | 3.33, 3.35, 3.33, 3.38 | 3.25, 3.27, 3.24, 3.28 |
+     | Below the 10th percentile (ideally 10%) | 8.7% | 8.8% | 8.7% |
+     | Below the median (50%) | 43.5% | 47.0% | 48.4% |
+     | Above the 90th percentile (10%) | 9.7% | 10.2% | 12.1% |
+     | Above the 99th percentile (1%) | 1.93% | 1.08% | 1.48% |
+     | Simulated sd over the real miss | 1.016 | 1.011 | 0.964 |
+
+     The last line is the root of the mean simulated variance over the rms of real points less
+     the simulated mean: 1 when the ranges are as wide as the misses (Scrimmage's quarterbacks
+     0.936, running backs 0.967, wide receivers 0.962, tight ends 0.975, defences 0.995).
+
+     | A player's average | Real | Projection | Scrimmage | rms miss | Correlation with real |
+     |--------------------|-----:|-----------:|----------:|---------:|----------------------:|
+     | Quarterbacks | 17.30 | 17.01 | 16.77 | 8.06 / 7.84 | 0.314 / 0.370 |
+     | Running backs | 8.64 | 8.37 | 8.49 | 6.72 / 6.49 | 0.627 / 0.659 |
+     | Wide receivers | 8.06 | 7.97 | 7.85 | 6.85 / 6.75 | 0.566 / 0.584 |
+     | Tight ends | 6.12 | 5.99 | 5.70 | 5.32 / 5.25 | 0.533 / 0.562 |
+     | Defences | 6.26 | 6.50 | 6.50 | 5.36 / 5.36 | 0.316 / 0.315 |
+     | All | 8.53 | 8.40 | 8.31 | 6.55 / 6.42 | 0.623 / 0.643 |
+
+     The rms miss and correlation are the projection's and Scrimmage's. By role, ranked by the
+     projection:
+
+     | A player's average | Real | Projection | Scrimmage |
+     |--------------------|-----:|-----------:|----------:|
+     | Running back 1 | 14.77 | 13.63 | 14.59 |
+     | Running back 2 | 6.16 | 6.32 | 6.15 |
+     | Running back 3 | 2.90 | 3.35 | 2.61 |
+     | Wide receiver 1 | 14.26 | 13.96 | 14.26 |
+     | Wide receiver 2 | 9.76 | 9.33 | 9.51 |
+     | Wide receiver 3 | 5.87 | 5.85 | 5.65 |
+     | Wide receiver 4 | 3.63 | 3.85 | 3.24 |
+     | Tight end 1 | 9.03 | 8.59 | 8.96 |
+     | Tight end 2 | 3.76 | 4.00 | 3.17 |
+     | Tight end 3 | 2.68 | 2.66 | 1.66 |
+
+     A mix of the two averages, w of Scrimmage's and the rest the projection's, misses by (rms):
+
+     | w | 0 | 0.2 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 | 1 |
+     |---|--:|----:|----:|----:|----:|----:|----:|--:|
+     | All | 6.552 | 6.471 | 6.416 | 6.399 | 6.390 | 6.387 | 6.391 | 6.420 |
+
+     It is best at 0.8 for quarterbacks (7.823), 0.7 to 0.8 for running backs (6.457), 0.6 for
+     wide receivers (6.703) and tight ends (5.206), and 0.4 to 0.5 for defences (5.351).
+
+     | Correlation of each pair's misses | Scrimmage: real (± 2 se) / simulated | Default | Hybrid |
+     |-----------------------------------|-------------------------------------:|--------:|-------:|
+     | Quarterback with wide receiver 1 | +0.343 ± 0.040 / +0.352 | +0.331 / +0.393\* | +0.334 / +0.398\* |
+     | – with wide receiver 2 | +0.319 ± 0.041 / +0.270\* | +0.334 / +0.344 | +0.331 / +0.345 |
+     | – with tight end 1 | +0.265 ± 0.043 / +0.249 | +0.256 / +0.279 | +0.239 / +0.374\* |
+     | – with running back 1 | +0.093 ± 0.045 / +0.092 | +0.118 / +0.074 | +0.112 / +0.089 |
+     | Wide receiver 1 with wide receiver 2 | −0.011 ± 0.046 / −0.038 | +0.029 / +0.025 | +0.025 / −0.017 |
+     | – with tight end 1 | +0.009 ± 0.046 / −0.033 | +0.023 / −0.001 | +0.022 / +0.095\* |
+     | Running back 1 with wide receiver 1 | −0.031 ± 0.045 / −0.026 | +0.011 / +0.019 | +0.008 / +0.008 |
+     | – with running back 2 | −0.132 ± 0.046 / −0.095 | −0.032 / −0.079 | −0.027 / +0.062\* |
+     | Quarterback with the defence | −0.111 ± 0.045 / −0.053\* | −0.097 / −0.146\* | −0.098 / −0.168\* |
+     | Running back 1 with the defence | +0.056 ± 0.045 / +0.082 | +0.052 / +0.057 | +0.048 / +0.109\* |
+     | Quarterback with the other team's quarterback | +0.184 ± 0.044 / +0.149 | +0.152 / +0.191 | +0.156 / +0.328\* |
+     | – with their wide receiver 1 | +0.076 ± 0.045 / +0.077 | +0.059 / +0.113\* | +0.062 / +0.144\* |
+     | Wide receiver 1 with the other team's wide receiver 1 | +0.052 ± 0.045 / +0.032 | +0.032 / +0.074 | +0.035 / +0.130\* |
+     | Running back 1 with the other team's running back 1 | −0.067 ± 0.045 / −0.080 | −0.062 / −0.091 | −0.076 / +0.161\* |
+     | Quarterback with the other defence | −0.428 ± 0.037 / −0.415 | −0.415 / −0.293\* | −0.417 / −0.295\* |
+     | Running back 1 with the other defence | −0.262 ± 0.042 / −0.280 | −0.259 / −0.237 | −0.251 / −0.198\* |
+     | Wide receiver 1 with the other defence | −0.160 ± 0.044 / −0.118 | −0.163 / −0.191 | −0.162 / −0.206 |
+
+     A miss is a player's real points less the engine's simulated mean, over its simulated sd,
+     so the real figures differ a little between engines (each engine's standard errors are
+     about Scrimmage's). \* More than two standard errors from real. Over the 17 pairs the
+     simulated figures are 0.024 from real on average (the default's 0.036, the hybrid's
+     0.081).
+
+     | Stacks (13 kinds, 23,834 stack-games) | Default | Hybrid | Scrimmage |
+     |---------------------------------------|--------:|-------:|----------:|
+     | CRPS | 10.23 | 10.21 | 9.86 |
+     | Below the 10th percentile (10%) | 7.4% | 7.5% | 10.3% |
+     | Below the median (50%) | 46.3% | 46.3% | 48.7% |
+     | Above the 90th percentile (10%) | 10.9% | 11.1% | 12.0% |
+     | Above the 99th percentile (1%) | 1.44% | 1.34% | 1.42% |
+     | With a bring-back (2 kinds): CRPS | 10.63 | 10.62 | 10.48 |
+     | – above the 90th percentile | 9.8% | 10.4% | 11.4% |
+
+     | The moneyline's chance of a home win | Games | Moneyline | Scrimmage | Home won | Brier: moneyline / Scrimmage |
+     |--------------------------------------|------:|----------:|----------:|---------:|-----------------------------:|
+     | Up to 0.25 | 55 | 0.200 | 0.240 | 0.236 | 0.174 / 0.177 |
+     | 0.25 to 0.40 | 184 | 0.332 | 0.350 | 0.285 | 0.204 / 0.208 |
+     | 0.40 to 0.50 | 173 | 0.444 | 0.430 | 0.393 | 0.239 / 0.240 |
+     | 0.50 to 0.60 | 182 | 0.560 | 0.576 | 0.604 | 0.239 / 0.238 |
+     | 0.60 to 0.75 | 263 | 0.670 | 0.653 | 0.690 | 0.211 / 0.209 |
+     | Over 0.75 | 152 | 0.817 | 0.789 | 0.783 | 0.161 / 0.160 |
+     | All | 1,009 | 0.546 | 0.544 | 0.539 | 0.210 / 0.210 |
+
+     Simulated, a game's home margin averages 0.05 points under its spread and its total 0.06
+     under its line (real games: 0.40 over the spread and 1.08 over the total).
+   - **Where the misses come from.**
+     - **Narrow ranges.** Phase 3 sized players' swings around shares known from the season's
+       other games, later ones included; a slate knows only the earlier ones, so real points
+       also miss by how far a player's share has moved since. The default and hybrid
+       simulators' ranges come from their projections' past misses, which include that.
+       Scrimmage's real misses have a variance 2.9 points² more than its ranges' (41.2 against
+       38.3), about 1.7 points of sd. Quarterbacks' are the narrowest (0.936), as in phase 3.
+     - **Tight ends' ranges sit low.** Real tight ends' points fall below their 10th
+       percentile 5.7% of the time and above their 90th 13.5%. Scrimmage gives second and
+       third tight ends too little (above), so their ranges put more games at 0 than real
+       ones, and a real 0 lands above the 10th percentile (a tie counts half).
+     - **Averages.** Scrimmage shares out each team's ball, so its regulars get what real ones
+       do: first running backs 14.59 points a game against 14.77 real, first wide receivers
+       14.26 (14.26), first tight ends 8.96 (9.03), where the projections, each player pulled
+       toward their position's usual game, have 13.63, 13.96 and 8.59. Their teammates below
+       the first running back, first two wide receivers and first tight end get too little:
+       3.93 a game against 4.27 real (92%), third running backs, fourth wide receivers and
+       second and third tight ends 0.3 to 1.0 points short. Quarterbacks are 0.53 short (16.77
+       against 17.30), as in the players measure since phase 3 step 5 (16.72 against 17.30
+       after step 6). A team's slate players score 81.2 a game in Scrimmage against 83.8 real
+       (the projections 82.2); real games in 2023–26 also went over their totals by a point.
+     - **Two pairs.** Scrimmage's quarterback goes with his second wide receiver less than real
+       ones do (+0.27 against +0.32), and against his own defence less (−0.05 against −0.11).
+       Both are misses around Scrimmage's own averages, which step 2 replaces.
+     - **Lopsided games.** Where the moneyline gives the favourite more than 75%, Scrimmage
+       gives the underdog 3 to 4 points of chance more (0.240 against 0.200 at home, 0.211
+       against 0.183 away): its underdogs score 0.2 to 0.4 points over their implied totals,
+       as the engine's weakest offences score over their lines (gap 5). Real underdogs in
+       those games won as often as Scrimmage's (0.236 and 0.217), but there are only 207.
+   - **Speed and tests.**
+     - A season takes 33 to 47 minutes with the three engines at 3,000 simulations, four
+       seasons side by side on four cores: about 3 minutes before the first week (the game
+       model's fit took 27 to 38 seconds of it), then 2 to 2¾ minutes a week. Peak memory 1.4
+       GB a season.
+     - `tests/test_slates.py`: the moneylines' chance with the margin taken out; each earlier
+       game's weight, with the position's usual as a game before all of them; the chance of
+       playing; on a model fitted on 2024, a 2025 week's players are its active roster's less
+       those Out or Doubtful; changing anything from the week or after leaves them as they
+       were; the slate's starting quarterback throws; a regular who is out leaves his targets
+       to his position's other players; and a week plays with its slate (each slate player's
+       points, the games' rows, a quarterback against the other defence, home points near
+       their implied total). `tests/test_history.py` adds the moneyline check and each
+       engine's simulated mean. The full suite passes (221 tests).
+   - **What's left.** Scrimmage's averages are its own; step 2 centres each player on their
+     projection, as planned, and its measure shows what that costs on the walk-forward's
+     projections, which a mix with Scrimmage's own beats. Its ranges are about 4% narrow (6%
+     for quarterbacks): step 3 fits each player's floor and ceiling. The two pairs and the
+     lopsided games go to the known gaps if they last through steps 2 and 3.
 2. **Each player's average on their projection.** Each slate player's targets and carries a
    game are scaled, over rounds of simulated games, until their simulated average meets their
    projection, as the old engine's fit did, with each team's points left on its line. What
@@ -5157,7 +5391,8 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
 | Source | What it gives | Status |
 |--------|---------------|--------|
 | nflverse play-by-play, 2016–2026 | Every play, the clock, betting spread and total | Have |
-| nflverse rosters | Player IDs | Have (weekly rosters) |
+| nflverse rosters | Player IDs; who was on the active roster each week | Have (weekly rosters, 2016–2026) |
+| nflverse injury reports | Who was listed Out or Doubtful each week | Have: 2016–2026 (phase 4) |
 | nflverse snap counts and player IDs | Who took an offensive snap in each game; NFL player IDs through `players.csv` | Have: 2021–2026 (phase 3) |
 | nflverse participation and FTN charting | Who was on the field, personnel, play-action | Have: participation 2021–2025 (published after each season; from 2016 upstream), FTN charting 2022–2026 (play-action from step 4) |
 | nflverse schedule | Every game's spread, total and moneylines, the coming week's included | Have (phase 4) |

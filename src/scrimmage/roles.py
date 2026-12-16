@@ -249,13 +249,16 @@ def _fill_in(r: pd.DataFrame, share: pd.Series, col: str, lam: float) -> np.ndar
     return np.where(pos.isin(FILL_IN_POSITIONS), add, 0.0)
 
 
-def assign_roles(exp: pd.DataFrame) -> pd.DataFrame:
+def assign_roles(exp: pd.DataFrame, starts=None) -> pd.DataFrame:
     """exp with `passer` (the quarterback who throws: the most dropbacks a game, then the most
-    games) and `role` (QB, RB1, RB2, WR1 to WR3, TE1; "" otherwise)."""
+    games; with `starts`, a boolean for each row, the quarterback known to start first) and
+    `role` (QB, RB1, RB2, WR1 to WR3, TE1; "" otherwise)."""
     e = exp.copy()
     is_qb = (e["position"] == "QB").astype(int)
-    order = e.assign(_qb=is_qb).sort_values(["game", "team", "_qb", "db", "games"],
-                                            ascending=[True, True, False, False, False], kind="stable")
+    start = np.zeros(len(e), dtype=bool) if starts is None else np.asarray(starts, dtype=bool) & (is_qb.to_numpy() == 1)
+    order = e.assign(_start=start, _qb=is_qb).sort_values(["game", "team", "_start", "_qb", "db", "games"],
+                                                          ascending=[True, True, False, False, False, False],
+                                                          kind="stable")
     first = order.groupby(["game", "team"]).head(1).index
     e["passer"] = False
     e.loc[first, "passer"] = True

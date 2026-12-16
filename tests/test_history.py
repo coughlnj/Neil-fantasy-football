@@ -6,7 +6,7 @@ import pytest
 
 from ffsim.history import defence_games, dk_points
 from ffsim.ids import match_players, normalise
-from ffsim.walkforward import crps, normal_scores, pit, roles, score_week
+from ffsim.walkforward import crps, moneyline_check, normal_scores, pit, roles, score_week
 
 
 def stats_row(**values):
@@ -79,6 +79,7 @@ def test_roles_and_weekly_scoring():
     actual.iloc[3] = np.nan          # one player did not play
     players, pairs, stacks = score_week(slate, actual, scores, "default", 2025, 3)
     assert len(players) == 11 and "H" in set(players["team"])
+    assert np.allclose(players["sim_mean"], scores[actual.notna().to_numpy()].mean(axis=1))
     qb_wr = pairs[(pairs["pair"] == "QB-WR1")]["sim_corr"]
     assert len(qb_wr) == 2 and (qb_wr > 0.8).all()          # built to move together
     assert pairs[pairs["pair"] == "QB-TE1"]["team"].tolist() == ["A"]   # H's tight end did not play
@@ -109,3 +110,18 @@ def test_names_match_player_ids():
     assert m["gsis_id"].tolist()[:3] == ["1", "2", "3"] and m["gsis_id"][4] == "6"
     assert pd.isna(m["gsis_id"][3]) and m["matched_by"][3] == "no match"
     assert m["matched_by"][2] == "name, other team" and m["matched_by"][5] == "defence"
+
+
+def test_moneyline_check_by_the_moneylines_chance():
+    """Two even games (one won at home, one tied) and two with the home side a big favourite."""
+    games = pd.DataFrame({"ml_home_win": [0.45, 0.55, 0.8, 0.8], "sim_home_win": [0.5, 0.5, 0.9, 0.7],
+                          "home_score": [24, 17, 30, 10], "away_score": [20, 17, 3, 13],
+                          "spread_line": [-1.0, 1.0, 9.0, 9.0], "total_line": [44.0, 40.0, 46.0, 46.0],
+                          "sim_home_pts": [22.0, 20.5, 28.0, 27.0], "sim_away_pts": [22.0, 19.5, 19.0, 18.0]})
+    table = moneyline_check(games)
+    assert table.loc["all", "games"] == 4
+    assert table.loc["all", "home won"] == pytest.approx((1 + 0.5 + 1 + 0) / 4)
+    assert table.loc["all", "simulated"] == pytest.approx(0.65)
+    assert table.loc["all", "sim home pts over line"] == pytest.approx(((22 - 21.5) + (20.5 - 20.5) + 0.5 + -0.5) / 4)
+    assert table.loc["all", "brier, simulated"] == pytest.approx(((0.5 - 1) ** 2 + 0 + (0.9 - 1) ** 2 + 0.7 ** 2) / 4)
+    assert table["games"].iloc[:-1].sum() == 4
