@@ -1,12 +1,15 @@
 """The field check (ffsim/fieldcheck.py): a contest's real field on its slate, measured alike
 with the simulated fields. These use a made-up slate; the real contests aren't committed."""
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from ffsim import fieldcheck as F
 from ffsim.contest import Contest, generated_payouts
-from ffsim.field import sample_field_by_group
+from ffsim.cli import main
+from ffsim.field import sample_field_by_group, shaken_ownership, target_ownership
 from ffsim.sample import sample_slate
 from ffsim.settings import load_settings
 
@@ -30,30 +33,31 @@ def slate():
     return players
 
 
-def _slots(lineup: np.ndarray, players: pd.DataFrame, hidden: tuple = ()) -> str:
+def _slots(lineup: np.ndarray, players: pd.DataFrame, hidden: tuple = (), unstarted: frozenset = frozenset()) -> str:
     """A lineup as a standings export writes it: DST, FLEX, QB, RB, RB, TE, WR, WR, WR. Players of
-    the `hidden` positions read LOCKED, as before their games start."""
-    by = {p: ["LOCKED" if p in hidden else players.loc[i, "name"] for i in lineup if players.loc[i, "position"] == p]
-          for p in ("QB", "RB", "WR", "TE", "DST")}
+    the `hidden` positions, and the `unstarted` players, read LOCKED, as before their games start."""
+    by = {p: ["LOCKED" if p in hidden or i in unstarted else players.loc[i, "name"] for i in lineup
+              if players.loc[i, "position"] == p] for p in ("QB", "RB", "WR", "TE", "DST")}
     flex = next(by[p].pop() for p, n in (("RB", 2), ("WR", 3), ("TE", 1)) if len(by[p]) > n)
     return (f"DST {by['DST'][0]}  FLEX {flex} QB {by['QB'][0]} RB {by['RB'][0]} RB {by['RB'][1]} TE {by['TE'][0]} "
             f"WR {by['WR'][0]} WR {by['WR'][1]} WR {by['WR'][2]}")
 
 
 def write_standings(path, lineups: np.ndarray, players: pd.DataFrame, users: list, points: np.ndarray,
-                    hidden: tuple = ()) -> None:
+                    hidden: tuple = (), unstarted: frozenset = frozenset()) -> None:
     """A DraftKings standings export of `lineups` entered by `users`, with the players' real
-    ownership and points listed beside them; every third lineup's `hidden` positions read LOCKED."""
+    ownership and points listed beside them; every third lineup's `hidden` positions read LOCKED.
+    The `unstarted` players' games hadn't started: they read LOCKED everywhere and aren't listed."""
     count = pd.Series(users).value_counts()
     seen: dict = {}
     rows = []
     for k, (lineup, user) in enumerate(zip(lineups, users)):
         seen[user] = seen.get(user, 0) + 1
         name = f"{user} ({seen[user]}/{count[user]})" if count[user] > 1 else user
-        text = _slots(lineup, players, hidden if k % 3 == 0 else ())
+        text = _slots(lineup, players, hidden if k % 3 == 0 else (), unstarted)
         total = float(points[lineup].sum())
         rows.append([str(k + 1), str(1000 + k), name, "0", f"{total:.2f}", text])
-    used = np.unique(lineups)
+    used = [i for i in np.unique(lineups) if i not in unstarted]
     own = 100 * np.bincount(lineups.ravel(), minlength=len(players)) / len(lineups)
     listed = [[players.loc[i, "name"], players.loc[i, "position"], f"{own[i]:.2f}%", f"{points[i]:.1f}"] for i in used]
     width = max(len(rows), len(listed))
@@ -112,6 +116,10 @@ def contest_files(tmp_path_factory, slate, settings):
     users = users_for(kinds)
     for path in ("2026-11-08_198000900.csv", "2026-11-15_198000901.csv"):
         write_standings(folder / path, lineups, slate, users, points, hidden=() if "11-08" in path else ("RB",))
+    # Downloaded while the last game was still to start.
+    late_game = sorted(slate["game"].unique())[-1]
+    write_standings(folder / "2026-11-08_198000902.csv", lineups, slate, users, points,
+                    unstarted=frozenset(np.flatnonzero(slate["game"] == late_game)))
     # The projections at lock: an early version, and the last one, which leaves a player out.
     left_out = int(np.bincount(lineups.ravel(), minlength=len(slate))[slate["position"] == "WR"].argmax())
     left_out = int(np.flatnonzero(slate["position"] == "WR")[left_out])
@@ -124,7 +132,7 @@ def contest_files(tmp_path_factory, slate, settings):
     write_entries_export(exports / "DKEntries_a.csv", slate, "198000777", [1003])
     write_entries_export(exports / "DKEntries_b.csv", slate, "198000900", [1000, 1001])
     return {"folder": folder, "lineups": lineups, "kinds": kinds, "users": users, "points": points,
-            "left_out": slate.loc[left_out, "name"]}
+            "left_out": slate.loc[left_out, "name"], "late_game": late_game}
 
 
 def test_a_week_reads_onto_its_slate(contest_files, slate):
@@ -231,3 +239,119 @@ def test_a_field_the_builder_drew_itself_cannot_be_told_apart(contest_files, sla
     assert (out["graded"]["real_copies"] >= 0).all()
     # Graded on the same slates, the real lineups rank alike against either field.
     assert grades.loc["all real", "rank corr weekly grading"] > 0.7
+
+
+def test_standings_from_before_the_last_game_give_the_started_games_ownership(contest_files, slate, settings):
+    folder = contest_files["folder"]
+    path = str(folder / "2026-11-08_198000902.csv")
+    projections = str(folder / "projections" / "2026-11-08_v1.csv")
+    with pytest.raises(ValueError, match="ownership-only"):
+        F.load_week(path, projections)
+    week = F.load_week(path, projections, partial=True)
+    on = week.players[week.players["on_slate"]]
+    late = (on["game"] == contest_files["late_game"]).to_numpy()
+    assert late.any() and on.loc[late, "real_own"].isna().all() and on.loc[~late, "real_own"].notna().all()
+    own = 100 * np.bincount(contest_files["lineups"].ravel(), minlength=len(slate)) / 1500
+    expect = pd.Series(own, index=slate["name"]).loc[on.loc[~late, "name"]]
+    assert np.allclose(on.loc[~late, "real_own"], expect, atol=0.006)
+    assert week.real.shape == (0, 9) and "LOCKED" not in week.players["name"].tolist()
+    assert len(F.ownership_table(week, settings)) == (~late).sum()
+
+
+def test_shaken_ownership_splits_each_game_between_its_sides(slate, settings):
+    own = slate["ownership"].to_numpy(float)
+    pos = slate["position"].to_numpy()
+    # Without a split, the misses are drawn as before: one per player, sized by projected ownership.
+    rng, again = np.random.default_rng(9), np.random.default_rng(9)
+    error = settings["field"]["ownership_error"]
+    plain = {**settings, "field": {**settings["field"], "ownership_error": {k: error[k] for k in ("at_pct", "log_sd")}}}
+    out = shaken_ownership(slate, plain, rng)
+    sd = np.interp(np.log(np.clip(own, error["at_pct"][0], error["at_pct"][-1])), np.log(error["at_pct"]),
+                   error["log_sd"])
+    expect = own * np.exp(sd * again.standard_normal(len(own)))
+    for p in np.unique(pos):
+        expect[pos == p] *= own[pos == p].sum() / expect[pos == p].sum()
+    assert np.allclose(out, np.minimum(expect, 100.0))
+    # With only the split: one side's quarterbacks, pass catchers and defense move up by the game's
+    # draw and the other side's down by as much; running backs don't move; totals are kept. (Halved,
+    # no player's ownership reaches the 100% it is held to.)
+    only_split = {"at_pct": [1.0, 30.0], "log_sd": [1e-9, 1e-9], "game_split_sd": 0.3,
+                  "split_positions": ["QB", "WR", "TE", "DST"]}
+    split = {**settings, "field": {**settings["field"], "ownership_error": only_split}}
+    slate = slate.assign(ownership=slate["ownership"] / 2)
+    own = own / 2
+    rng = np.random.default_rng(4)
+    teams = sorted(slate["team"].unique())
+    first = {t: slate.loc[(slate["team"] == t) & (pos == "QB") & (own > 0)].index[0] for t in teams}
+    wr = {t: slate.loc[(slate["team"] == t) & (pos == "WR") & (own > 0)].index[0] for t in teams}
+    rb = {t: slate.loc[(slate["team"] == t) & (pos == "RB") & (own > 0)].index[0] for t in teams}
+    pairs = sorted({tuple(sorted(g)) for g in zip(slate["team"], slate["opponent"])})
+    gaps = []
+    for _ in range(300):
+        out = shaken_ownership(slate, split, rng)
+        for p in np.unique(pos):
+            assert out[pos == p].sum() == pytest.approx(own[pos == p].sum())
+        shift = np.log(np.where(own > 0, out, 1.0) / np.where(own > 0, own, 1.0))
+        for a, b in pairs:
+            qb = shift[first[a]] - shift[first[b]]
+            assert shift[wr[a]] - shift[wr[b]] == pytest.approx(qb, abs=1e-6)
+            assert shift[rb[a]] - shift[rb[b]] == pytest.approx(0.0, abs=1e-6)
+            gaps.append(qb / 2)
+    assert np.std(gaps) == pytest.approx(0.3, rel=0.1)
+
+
+def test_the_fit_finds_the_misses_it_was_given():
+    rng = np.random.default_rng(8)
+
+    def own_sd(p):
+        return np.exp(np.log(0.35) - 0.25 * (np.log(p) - np.log(5.0)))
+
+    def weeks(split):
+        rows = []
+        for week in range(8):
+            for g in range(14):
+                a, b = f"W{week}G{g}A", f"W{week}G{g}B"
+                draw = split * rng.standard_normal()
+                for team, opp, sign in ((a, b, 1.0), (b, a, -1.0)):
+                    for position, count in (("QB", 2), ("RB", 3), ("WR", 5), ("TE", 2), ("DST", 1)):
+                        for _ in range(count):
+                            p = float(np.exp(rng.uniform(np.log(0.6), np.log(30.0))))
+                            miss = own_sd(p) * rng.standard_normal() + (0.0 if position == "RB" else sign * draw)
+                            rows.append({"week": f"w{week}", "team": team, "opponent": opp, "game": f"{a} v {b}",
+                                         "position": position, "projected": p, "miss": miss})
+        return [pd.DataFrame(rows)]
+
+    fit = F.fit_ownership_error(weeks(0.2))
+    for at, sd in zip(fit["at_pct"], fit["log_sd"]):
+        assert sd == pytest.approx(own_sd(at), rel=0.1)
+    assert fit["game_split_sd"] == pytest.approx(0.2, abs=0.04)
+    assert abs(fit["lean"]) < 0.03 and fit["log-likelihood"] - fit["without the split"] > 10
+    assert F.fit_ownership_error(weeks(0.0))["game_split_sd"] < 0.06
+
+
+def test_a_shaken_version_as_the_real_ownership_sits_among_the_versions(slate, settings):
+    # Real ownership that is one more shaken version: where it sits among the versions is even.
+    rng = np.random.default_rng(12)
+    crowding, levels = [], []
+    for k in range(12):
+        version = 100 * target_ownership(slate.assign(ownership=shaken_ownership(slate, settings, rng)), settings)
+        players = slate.assign(on_slate=True, real_own=version, points=0.0)
+        misses = F.ownership_misses(F.Week("t", players, np.zeros((0, 9), dtype=np.int64), pd.DataFrame()),
+                                    settings, versions=150, seed=k)
+        crowding.append(misses["crowding"]["real's percentile"].to_numpy())
+        levels.append(misses["levels"].loc[misses["levels"]["players"] >= 10, "real's percentile"].to_numpy())
+    assert ((np.mean(crowding, axis=0) > 25) & (np.mean(crowding, axis=0) < 75)).all()
+    assert ((np.mean(levels, axis=0) > 25) & (np.mean(levels, axis=0) < 75)).all()
+
+
+def test_field_check_ownership_only_fits_the_weeks(contest_files, tmp_path, capsys):
+    folder = contest_files["folder"]
+    main(["field-check", str(folder / "2026-11-08_198000900.csv"), str(folder / "2026-11-08_198000902.csv"),
+          "--ownership-only", "--projections-dir", str(folder / "projections"), "--entries-dir",
+          str(folder / "dkentries"), "--out", str(tmp_path)])
+    with open(tmp_path / "ownership_fit.json") as fh:
+        fit = json.load(fh)
+    assert set(fit) == {"all weeks", "2026-11-08_198000900", "2026-11-08_198000902"}
+    assert len(fit["all weeks"]["log_sd"]) == len(fit["all weeks"]["at_pct"]) == 6
+    assert (tmp_path / "2026-11-08_198000902" / "ownership_levels.csv").exists()
+    assert "the games that had started" in capsys.readouterr().out

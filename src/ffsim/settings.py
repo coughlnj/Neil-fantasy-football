@@ -120,9 +120,15 @@ DEFAULTS: dict = {
         # fields, each built from ownership shaken by the provider's typical miss, with the
         # simulated slates shared out between them. 1 uses the projected ownership as given.
         "ownership_scenarios": 4,
-        # Size of that miss: spread (sd) of log(actual / projected) at these projected
-        # ownership levels, measured on the 8 and 15 November 2026 Flea Flickers.
-        "ownership_error": {"at_pct": [1.7, 4.3, 8.5, 16.0, 35.0], "log_sd": [0.50, 0.40, 0.31, 0.24, 0.17]},
+        # Size of that miss: spread (sd) of each player's log(actual / projected) at these
+        # projected ownership levels, and how the two sides of a game split the field's
+        # attention: one side's quarterback, pass catchers and defense gain what the other
+        # side's lose, by a draw of sd game_split_sd (running backs miss on their own). Fitted
+        # on the 6 December 2026 Flea Flicker and the 1 pm games of 13 December (`ffsim
+        # field-check --ownership-only`). Without the split, those misses are the size the 8
+        # and 15 November contests gave (within 0.03 at every level from 1.7%).
+        "ownership_error": {"at_pct": [0.7, 1.7, 4.3, 8.5, 16.0, 35.0], "log_sd": [0.70, 0.50, 0.35, 0.27, 0.21, 0.16],
+                            "game_split_sd": 0.15, "split_positions": ["QB", "WR", "TE", "DST"]},
     },
     # How candidate lineups are built.
     "candidates": {

@@ -8,6 +8,9 @@ covers players the projections leave out and whose entry IDs mark the user's own
 real one:
 
 - how lineups are built, by kind of entrant (lineup_table, construction);
+- ETR's projected ownership against the real one, and whether the real misses look like one
+  more of the shaken versions the weekly run grades against (ownership_misses); fitted over
+  weeks, how big the misses are and how a game's two sides split the field (fit_ownership_error);
 - whether a classifier can tell a real lineup from a simulated one (classify);
 - the payout lines each field gives on the same slates, the week's real points among them
   (payout_lines, compare_lines);
@@ -23,6 +26,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -30,7 +34,8 @@ import pandas as pd
 
 from .contest import Contest
 from .draftkings import normalise_name, read_dk_entries
-from .field import FieldScenarios, entrant_groups, sample_field_by_group
+from .field import (SPLIT_POSITIONS, FieldScenarios, entrant_groups, sample_field_by_group, shaken_ownership,
+                    target_ownership)
 from .grading import grade_lineups
 from .projections import load_projections
 from .roi import evaluate
@@ -55,7 +60,11 @@ class Week:
     export where it is kept. Each has the projected ownership (`ownership`), the real one
     (`real_own`, percent) and what they scored (`points`). Each real lineup is a row of player
     numbers in `real` (sorted), and `entries` says whose it is: the entrant, how many entries
-    they have, their kind and whether it is one of the user's entries (`mine`)."""
+    they have, their kind and whether it is one of the user's entries (`mine`).
+
+    Read from standings downloaded before the last game (load_week's `partial`), only the
+    ownership of the games that had started is known: the other games' players have none
+    (NaN), and `real` holds no lineups."""
 
     name: str
     players: pd.DataFrame
@@ -104,15 +113,18 @@ def entries_export(entries_dir: str | None, contest: str | None) -> str | None:
     return None
 
 
-def load_week(standings: str, projections: str, dk_entries: str | None = None, name: str | None = None) -> Week:
-    """A contest's real field on its week's slate (see Week)."""
+def load_week(standings: str, projections: str, dk_entries: str | None = None, name: str | None = None,
+              partial: bool = False) -> Week:
+    """A contest's real field on its week's slate (see Week). Standings downloaded before the
+    last game are refused unless `partial`."""
     entries, listed = read_standings(standings)
     if entries.attrs.get("format") != "classic":
         raise ValueError(f"{standings}: a captain-mode contest; the field check is for classic contests")
     hidden = (entries[SLOTS] == "LOCKED").any(axis=1)
-    if hidden.any():
+    if hidden.any() and not partial:
         raise ValueError(f"{standings}: {hidden.mean():.0%} of lineups hold players that read LOCKED (their games "
-                         "hadn't started when the standings were downloaded); download them after the last game")
+                         "hadn't started when the standings were downloaded); download them after the last game, "
+                         "or measure the ownership of the games that had started (--ownership-only)")
     pool, mine = None, set()
     if dk_entries:
         dk_rows, pool = read_dk_entries(dk_entries)
@@ -127,7 +139,7 @@ def load_week(standings: str, projections: str, dk_entries: str | None = None, n
     real_own = listed.groupby("key")["ownership"].sum()
     points = listed.groupby("key")["points"].first()
     known = set(key)
-    used = pd.unique(entries[SLOTS].to_numpy().ravel())
+    used = [n for n in pd.unique(entries[SLOTS].to_numpy().ravel()) if n != "LOCKED"]
     extra = pd.DataFrame({"name": [n for n in used if normalise_name(n) not in known]})
     extra["key"] = extra["name"].map(normalise_name)
     extra = extra.drop_duplicates("key")
@@ -148,9 +160,14 @@ def load_week(standings: str, projections: str, dk_entries: str | None = None, n
     players["real_own"] = all_keys.map(real_own).fillna(0.0)
     players["points"] = all_keys.map(points)
     players["ownership"] = players["ownership"].fillna(0.0)
-
-    row = {k: i for i, k in enumerate(all_keys)}
-    real = entries[SLOTS].apply(lambda c: c.map(normalise_name).map(row)).to_numpy(dtype=np.int64)
+    if hidden.any():
+        # A game none of whose players is listed hadn't started: its players' ownership isn't known.
+        started = set(players.loc[all_keys.isin(real_own.index).to_numpy(), "game"].dropna())
+        players.loc[~players["game"].isin(started), "real_own"] = np.nan
+        real = np.zeros((0, len(SLOTS)), dtype=np.int64)
+    else:
+        row = {k: i for i, k in enumerate(all_keys)}
+        real = entries[SLOTS].apply(lambda c: c.map(normalise_name).map(row)).to_numpy(dtype=np.int64)
     kind = pd.cut(entries["user_entries"], [0, 1, 19, 149, np.inf], labels=KINDS).astype(str)
     out = entries[["rank", "entry_id", "user", "user_entries", "points"]].assign(
         kind=kind, mine=entries["entry_id"].isin(mine))
@@ -312,6 +329,179 @@ def ownership_gaps(players: pd.DataFrame, fields: dict, show: int = 12) -> pd.Da
     return out.reindex(out["gap"].abs().sort_values(ascending=False).index).head(show).round(2)
 
 
+# Projected ownership levels (percent) the misses are told apart by, and those the fitted
+# spread is given at (field.ownership_error's at_pct).
+LEVELS = (0.5, 1.7, 4.3, 8.5, 16.0, 35.0)
+FIT_AT = (0.7, 1.7, 4.3, 8.5, 16.0, 35.0)
+# Added to real and projected ownership (percent) before taking the log of their ratio, so the miss
+# of a player nobody picked is finite.
+_EPS = 0.1
+CROWDING = {
+    "team": "A team's players together: log(real / projected), sd over teams",
+    "game": "A game's players together: log(real / projected), sd over games",
+    "split": "A game's two sides: change in the log-odds of one side's share, sd over games",
+    "lean": "Lean: slope of the miss on log projected ownership (players at 1% or more)",
+}
+
+
+def ownership_table(week: Week, settings: dict) -> pd.DataFrame:
+    """Each slate player whose real ownership is known, with their projected ownership as given
+    (`given`) and as the field builder aims at it (`projected`: rescaled so each position fills
+    its roster slots), the real one, and the miss, log(real / projected)."""
+    slate = week.slate
+    out = slate[["name", "position", "team", "opponent", "game", "salary", "mean"]].copy()
+    out["given"] = slate["ownership"].to_numpy(float)
+    out["projected"] = 100.0 * target_ownership(slate, settings)
+    out["real"] = week.players.loc[week.players["on_slate"], "real_own"].to_numpy(float)
+    out["miss"] = np.log((out["real"] + _EPS) / (out["projected"] + _EPS))
+    out["week"] = week.name
+    return out[out["real"].notna()].reset_index(drop=True)
+
+
+def _level_labels() -> list[str]:
+    return [f"{a:g}% to {b:g}%" for a, b in zip(LEVELS[:-1], LEVELS[1:])] + [f"{LEVELS[-1]:g}% or more"]
+
+
+def _by_level(projected: np.ndarray, real: np.ndarray) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """The misses' count, mean and sd at each level of projected ownership (below the first, none)."""
+    miss = pd.Series(np.log((real + _EPS) / (projected + _EPS)))
+    level = pd.cut(projected, list(LEVELS) + [np.inf], right=False, labels=_level_labels())
+    group = miss.groupby(level, observed=False)
+    return group.count(), group.mean(), group.std()
+
+
+def _crowding(table: pd.DataFrame, projected: np.ndarray, real: np.ndarray) -> dict:
+    """How a week's misses go together (see CROWDING)."""
+    x = pd.DataFrame({"team": table["team"].to_numpy(), "game": table["game"].to_numpy(),
+                      "p": projected + _EPS, "r": real + _EPS})
+    teams, games = x.groupby("team")[["p", "r"]].sum(), x.groupby("game")[["p", "r"]].sum()
+    sides = x.groupby(["game", "team"])[["p", "r"]].sum()
+    share = sides / sides.groupby(level=0).transform("sum")
+    odds = np.log(share / (1.0 - share)).replace([np.inf, -np.inf], np.nan)
+    split = (odds["r"] - odds["p"]).groupby(level=0).first()
+    big = projected >= 1.0
+    lean = np.polyfit(np.log(projected[big]), np.log((real[big] + _EPS) / (projected[big] + _EPS)), 1)[0] \
+        if big.sum() > 2 else np.nan
+    return {"team": float(np.log(teams["r"] / teams["p"]).std()), "game": float(np.log(games["r"] / games["p"]).std()),
+            "split": float(split.std()), "lean": float(lean)}
+
+
+def ownership_misses(week: Week, settings: dict, versions: int = 300, seed: int = 0, show: int = 12) -> dict:
+    """ETR's projected ownership against the real one for a week, beside `versions` shaken
+    versions of it as the weekly run draws them (field.shaken_ownership). Where the real misses
+    sit among the versions' says whether they look like one more version: by level of projected
+    ownership, by position, salary and projected points per $1,000, and in how a team's or a
+    game's players miss together. Returns the tables `field-check` prints."""
+    table = ownership_table(week, settings)
+    slate = week.slate
+    known = week.players.loc[week.players["on_slate"], "real_own"].notna().to_numpy()
+    rng = np.random.default_rng(seed)
+    shaken = np.array([100.0 * target_ownership(slate.assign(ownership=shaken_ownership(slate, settings, rng)),
+                                                settings)[known] for _ in range(versions)])
+    projected, real = table["projected"].to_numpy(), table["real"].to_numpy()
+
+    count, lean, spread = _by_level(projected, real)
+    sd = np.array([_by_level(projected, v)[2].to_numpy() for v in shaken])
+    with warnings.catch_warnings():  # a level without two players has no spread
+        warnings.simplefilter("ignore", RuntimeWarning)
+        levels = pd.DataFrame({"players": count, "real lean": lean, "real spread": spread,
+                               "shaken spread": np.nanmean(sd, axis=0),
+                               "shaken 5%": np.nanpercentile(sd, 5, axis=0),
+                               "shaken 95%": np.nanpercentile(sd, 95, axis=0),
+                               "real's percentile": 100.0 * (sd < spread.to_numpy()).mean(axis=0)})
+    levels.loc[levels["players"] < 2, "real's percentile"] = np.nan
+
+    on = projected >= LEVELS[0]
+    value = table["mean"] / (table["salary"] / 1000.0)
+    parts = {"position": table["position"],
+             "salary": pd.cut(table["salary"], [0, 4000, 5500, 7000, np.inf], right=False,
+                              labels=["under $4,000", "$4,000-5,400", "$5,500-6,900", "$7,000 or more"]),
+             "points per $1,000": pd.qcut(value[on], 4, labels=["lowest quarter", "second", "third",
+                                                                "highest quarter"]).reindex(table.index)}
+    misses = np.log((shaken[:, on] + _EPS) / (projected[on] + _EPS))
+    real_miss = table["miss"].to_numpy()[on]
+    rows = []
+    for by, key in parts.items():
+        key = key[on].astype(str).to_numpy()
+        for group in pd.unique(key):
+            here = key == group
+            rows.append({"by": by, "group": group, "players": int(here.sum()), "real lean": real_miss[here].mean(),
+                         "real spread": real_miss[here].std(ddof=1) if here.sum() > 1 else np.nan,
+                         "shaken spread": misses[:, here].std(axis=1, ddof=1).mean() if here.sum() > 1 else np.nan})
+    groups = pd.DataFrame(rows).set_index(["by", "group"])
+
+    real_stats = _crowding(table, projected, real)
+    stats = pd.DataFrame([_crowding(table, projected, v) for v in shaken])
+    crowding = pd.DataFrame({"real": pd.Series(real_stats), "shaken": stats.mean(), "shaken 5%": stats.quantile(0.05),
+                             "shaken 95%": stats.quantile(0.95),
+                             "real's percentile": 100.0 * (stats < pd.Series(real_stats)).mean()})
+    crowding.index = [CROWDING[k] for k in crowding.index]
+
+    either = (table["projected"] >= 2.0) | (table["real"] >= 2.0)
+    biggest = table[either].reindex(table.loc[either, "miss"].abs().sort_values(ascending=False).index).head(show)
+    biggest = biggest[["name", "position", "team", "salary", "projected", "real", "miss"]]
+    low = table["projected"] < LEVELS[0]
+    tail = pd.Series({"players": int(low.sum()), "projected (%)": float(table.loc[low, "projected"].sum()),
+                      "real (%)": float(table.loc[low, "real"].sum())})
+    return {"table": table, "levels": levels, "groups": groups, "crowding": crowding, "biggest": biggest,
+            "tail": tail}
+
+
+def fit_ownership_error(tables: list[pd.DataFrame], floor: float = LEVELS[0],
+                        split_positions: tuple = SPLIT_POSITIONS) -> dict:
+    """Fit ETR's ownership misses over one or more weeks (ownership_table's tables), players
+    projected at `floor`% or more. Each player's miss is their own, with an sd that narrows with
+    their projected ownership (log-linear in it), plus their side's part of a split of each game
+    between its two sides: the players of `split_positions` on one side move by a draw of the
+    game's own and those on the other side by as much the other way. Each week's mean miss and
+    a lean with the projected ownership are fitted too. Maximum likelihood. Returns the
+    settings for field.ownership_error, the lean, and the fit with and without the split."""
+    from scipy.optimize import minimize
+
+    x = pd.concat(tables, ignore_index=True)
+    x = x[x["projected"] >= floor].reset_index(drop=True)
+    y = x["miss"].to_numpy(float)
+    level = np.log(x["projected"].to_numpy(float)) - np.log(5.0)
+    first = np.array([min(t, o) for t, o in zip(x["team"], x["opponent"])])
+    side = np.where(x["team"].to_numpy() == first, 1.0, -1.0) * x["position"].isin(split_positions).to_numpy()
+    codes = pd.factorize(x["week"].astype(str) + "|" + x["game"].astype(str))[0]
+    Z = np.zeros((len(x), codes.max() + 1))
+    Z[np.arange(len(x)), codes] = side
+    X = np.column_stack([pd.get_dummies(x["week"]).to_numpy(float), level])
+
+    def nll(params: np.ndarray, split: bool) -> tuple[float, np.ndarray]:
+        inv = np.exp(-2.0 * (params[0] + params[1] * level))  # 1 / each player's own variance
+        logdet = -np.log(inv).sum()
+        if split:
+            var = np.exp(2.0 * params[2])
+            dz = Z * inv[:, None]
+            k = np.eye(Z.shape[1]) / var + Z.T @ dz
+            logdet += Z.shape[1] * np.log(var) + np.linalg.slogdet(k)[1]
+
+            def solve(m):  # V^-1 m (Woodbury)
+                dm = m * (inv[:, None] if m.ndim == 2 else inv)
+                return dm - dz @ np.linalg.solve(k, Z.T @ dm)
+        else:
+            def solve(m):
+                return m * (inv[:, None] if m.ndim == 2 else inv)
+        beta = np.linalg.solve(X.T @ solve(X), X.T @ solve(y))
+        r = y - X @ beta
+        return 0.5 * (logdet + r @ solve(r)), beta
+
+    fits = {}
+    for split in (False, True):
+        start = np.array([np.log(0.3), -0.2] + ([np.log(0.1)] if split else []))
+        best = minimize(lambda p: nll(p, split)[0], start, method="Nelder-Mead",
+                        options={"maxiter": 4000, "xatol": 1e-5, "fatol": 1e-7})
+        fits[split] = (best.x, *nll(best.x, split))
+    params, value, beta = fits[True]
+    at = np.log(np.array(FIT_AT)) - np.log(5.0)
+    return {"at_pct": list(FIT_AT), "log_sd": [round(float(v), 3) for v in np.exp(params[0] + params[1] * at)],
+            "game_split_sd": round(float(np.exp(params[2])), 3), "split_positions": list(split_positions),
+            "lean": float(beta[-1]), "players": len(x), "games": int(Z.shape[1]), "weeks": int(x["week"].nunique()),
+            "log-likelihood": -value, "without the split": -fits[False][1]}
+
+
 def payout_lines(lineups: np.ndarray, scores: np.ndarray, contest: Contest, chunk: int = 200) -> pd.DataFrame:
     """In each slate (a column of `scores`, the points of each player), the field's winning score,
     the lines of its top 0.1% and 1% and its cash line, the field standing for the contest's
@@ -467,6 +657,7 @@ def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, 
         f"{int(week.entries['mine'].sum())} of them yours. Building the simulated fields...")
     pending = FieldScenarios(slate, settings, size, seed, cache_dir=cache_dir, calibration=True)
     try:
+        ownership = ownership_misses(week, settings, seed=seed)
         projected, _, proj_groups = sample_field_by_group(slate, settings, size, seed)
         real_own = slate.assign(ownership=week.players["real_own"].to_numpy()[:n_slate])
         actual, _, act_groups = sample_field_by_group(real_own, settings, size, seed)
@@ -506,5 +697,5 @@ def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, 
                               for name, f in {"real field": week.real, **fields}.items()}).T
     graded, grades = grade_both(week, {"projected": projected, "real ownership": actual}, scores, contest, settings,
                                 size, seed, sample, cache_dir, log)
-    return {"overall": overall, "by_kind": by_kind, "gaps": gaps, "classify": classes, "lines": lines,
-            "on_points": on_points, "grades": grades, "graded": graded}
+    return {"ownership": ownership, "overall": overall, "by_kind": by_kind, "gaps": gaps, "classify": classes,
+            "lines": lines, "on_points": on_points, "grades": grades, "graded": graded}

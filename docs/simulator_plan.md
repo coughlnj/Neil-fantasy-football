@@ -38,6 +38,9 @@ ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmag
 ffsim field-check data/raw/contests/2026-12-06_198386147.csv
                                              # the opponent field against a real contest's
                                              # (phase 6; about 15 minutes a week)
+ffsim field-check --ownership-only data/raw/contests/*.csv
+                                             # ETR's ownership misses on every week, and the
+                                             # shaking fitted to them (phase 6 step 2)
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
@@ -123,8 +126,9 @@ and runs `check`'s game, drive and play classifiers on both.
 `ffsim field-check` checks the other half of a contest, the opponents (phase 6,
 `ffsim/fieldcheck.py`). It reads a contest's real lineups from the standings DraftKings lets
 entrants download, and builds the field as the weekly run does from the projections at lock,
-and again from the real ownership. It compares how lineups are built, by kind of entrant, and
-has a classifier tell real lineups from simulated ones. Then it scores both fields' payout
+and again from the real ownership. It compares ETR's projected ownership with the real one,
+beside the shaken versions the weekly run grades against, and how lineups are built, by kind of
+entrant, and has a classifier tell real lineups from simulated ones. Then it scores both fields' payout
 lines on the week's real points and on simulated slates, and grades the user's entries and a
 sample of real lineups against each (see phase 6).
 
@@ -7113,10 +7117,192 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
      Each step needs more weeks: the final 13 December standings, the four November ones the
      field was fitted on, and the weeks after. With one week, every number above is one
      week's.
-2. **Ownership as projected.** ETR's projected ownership against the real one, every week: by
-   position, salary and projection, and how much a team's or a game's players miss together
-   (a game the field crowds into). Then whether the four shaken versions spread as the real
-   misses do. Shake it as it really misses.
+2. **Ownership as projected.** Done. The shaken versions the weekly run grades against now
+   draw ETR's misses as 6 and 13 December had them. Each player misses on their own, more
+   widely below 1.7% than November's fit had it, and each game splits between its two
+   sides. `ffsim field-check` now measures the ownership first, beside the shaken versions,
+   and fits the shaking on every week it's given. Standings downloaded before the last game
+   give the ownership of the games that had started (`--ownership-only`). 13 December's list
+   every player of the 1 pm games (249 of the slate's 336, those no one played at 0.00%) and
+   no lineups.
+
+   A player's miss is log(real / projected). The projected ownership is the one the field
+   builder aims at (each position filling its roster spots), and 0.1 is added to both so a
+   player no one played counts. The spreads and the fit leave out players projected under
+   0.5%, whose misses are mostly that 0.1; they're counted on their own below. Where two
+   figures are given, 6 December's comes first.
+
+   - **Results.**
+     - The misses by projected ownership, beside 300 shaken versions of the projected
+       ownership, drawn as the weekly run draws its four (the spread is the sd):
+
+       | Projected | Players | Real lean | Real spread | Shaken spread, step 1 | Shaken spread, now |
+       |-----------|--------:|----------:|------------:|----------------------:|-------------------:|
+       | 0.5–1.7% | 46, 35 | +0.16, +0.11 | 0.62, 0.72 | 0.45, 0.44 | 0.55, 0.56 |
+       | 1.7–4.3% | 30, 18 | −0.02, −0.05 | 0.41, 0.56 | 0.42, 0.42 | 0.42, 0.42 |
+       | 4.3–8.5% | 31, 19 | −0.04, −0.01 | 0.30, 0.36 | 0.34, 0.34 | 0.33, 0.33 |
+       | 8.5–16% | 20, 18 | −0.12, −0.16 | 0.27, 0.24 | 0.27, 0.26 | 0.27, 0.26 |
+       | 16–35% | 16, 10 | −0.09, −0.07 | 0.19, 0.21 | 0.20, 0.19 | 0.21, 0.21 |
+
+       From 1.7% up the misses were as November's fit had them. Below it they were wider. At
+       0.5–1.7% the real spread sat at the top of step 1's shaken versions (the 99.7th and
+       100th percentile). Now it sits at the 88th on 6 December and still beyond every
+       version on 13 December, whose misses at 1.7–4.3% were wide too (the 97th).
+     - A lean. Players at 0.5–1.7% came in above their projection (+0.16 and +0.11), those at
+       8.5–16% below it (−0.12 and −0.16). Over everyone at 1% or more, the slope on log
+       projected ownership is slight (−0.05 and −0.02), inside the shaken versions' range.
+       - Players projected under 0.5% (164 and 148) were twice as owned as projected. Their
+         ownership adds up to 8.4 and 10.9 of them in every 100 lineups as projected, and 16.1
+         and 23.0 in the field. On 6 December one sat in 26% of single entries' lineups, 22%
+         of 2–19's, 13% of 20–149's and 7% of 150's. They belong to the weakest builders,
+         not a miss every entrant shares.
+       - A few players a week came from under 1% to 2% or more. On 6 December: the Dolphins
+         defense, 0.7% to 5.2%, and Cam Ward, 0.6% to 2.6%. On 13 December: KC Concepcion,
+         0.8% to 6.9%; Saquon Barkley, 0.9% to 5.7%; Shedeur Sanders, 0.9% to 4.4%; Mike
+         Gesicki, 0.1% to 2.7%.
+     - By position, salary and projected points per $1,000, only value leaned both weeks.
+       The quarter of players with the fewest points per $1,000 came in above their
+       projection (+0.09 and +0.11), the quarter with the most below it (−0.08 and −0.06).
+       - Quarterbacks, pass catchers and defenses missed more widely than step 1's shaking
+         had them: 0.42 to 0.53 on 6 December and 0.46 to 0.59 on 13 December, against 0.38
+         to 0.39. They're now 0.39 to 0.45.
+       - Running backs missed as the shaking has them on 6 December (0.36 against 0.34), and
+         twice as widely on 13 December (0.67 against 0.31).
+     - How the misses go together (sd over teams or games; in brackets, the real one's
+       percentile among the shaken versions):
+
+       | | 6 Dec, real | Step 1 | Now | 13 Dec, real | Step 1 | Now |
+       |-|------------:|-------:|----:|-------------:|-------:|----:|
+       | A team's players | 0.21 | 0.14 (99.7) | 0.17 (88) | 0.29 | 0.15 (100) | 0.18 (99) |
+       | A game's players | 0.09 | 0.10 (43) | 0.10 (37) | 0.15 | 0.10 (94) | 0.10 (96) |
+       | A game's two sides (the log-odds of one side's share) | 0.25 | 0.20 (89) | 0.28 (39) | 0.49 | 0.21 (100) | 0.28 (99.7) |
+
+       Over the 40 teams of both weeks, a team's quarterback, pass catchers and defense miss
+       together (correlations 0.26 to 0.39); its running backs hardly do (0.05 to 0.20). A
+       game's two sides miss against each other (−0.3 over 20 games): the field crowds into
+       one side and leaves the other. Cleveland on 13 December is the extreme. Its players
+       took 45% of roster spots against 18% projected (2.4 times), and Atlanta's 28%
+       against 38%.
+     - The fit. Maximum likelihood, on the players at 0.5% or more, with each week's mean
+       miss and a lean fitted alongside. Each player has a miss of their own, its sd
+       log-linear in projected ownership. On top, a split of each game between its two
+       sides: a draw of the game's own, added for one side's quarterback, pass catchers and
+       defense and taken away for the other's. What else was tried:
+       - A game's own miss (all its players together) fitted to nothing.
+       - A team's own (running backs aside) came out as the split: the two teams' parts
+         correlated −0.86 and −1.0.
+       - Running backs in the split fit 6 December a little worse and 13 December better
+         (the split's gain in log-likelihood 1.38 against 1.43, and 4.46 against 3.81).
+         They're left out until more weeks say.
+       - Without the defenses the split gains 0.75 over both weeks; with pass catchers
+         alone, nothing.
+
+       | Projected | 0.7% | 1.7% | 4.3% | 8.5% | 16% | 35% |
+       |-----------|-----:|-----:|-----:|-----:|----:|----:|
+       | Each player's own miss (sd) | 0.70 | 0.50 | 0.35 | 0.27 | 0.21 | 0.16 |
+       | Fitted without the split | 0.73 | 0.53 | 0.37 | 0.29 | 0.23 | 0.17 |
+       | November's fit (step 1's shaking) | | 0.50 | 0.40 | 0.31 | 0.24 | 0.17 |
+
+       The split's sd is 0.15 (0.11 on 6 December alone, 0.20 on 13 December). It adds 5.3 to
+       the log-likelihood for one parameter (p about 0.001; 1.4 and 3.8 week by week).
+       Fitted without it, the spreads are November's within 0.03 from 1.7% up. The fit is
+       the new `field.ownership_error`.
+     - The weekly run's fields on 6 December, with the new shaking (seed 1; step 1's
+       in brackets):
+       - The four shaken fields:
+         - QB with no pass catcher: 14.0% of lineups (15.2; real 12.7);
+         - three or more pass catchers: 4.8% (5.7; real 2.8);
+         - four or more from one team: 10.5% (10.9; real 7.2);
+         - lineups shared with another entry: 3.2% (3.7; real 5.8).
+       - Their cash lines on the real points run 138.7 to 141.8 (138.0 to 142.5; real
+         138.6). Over the slates their lines sit as before: gaps −0.4 to +0.2, and sd 2.6
+         to 3.6 at the cash line.
+       - The classifier, which reads the fields from the projected and the real ownership,
+         is unchanged.
+     - Grading, with either shaking at three seeds of the shaken versions (1, as in step 1,
+       then 2 and 3): the same lineups on the same 10,000 slates, the real field's grades
+       step 1's. ROIs and rank correlations (with the real field's grades) are the three
+       seeds' averages.
+
+       | | Your entries | Real, 1 entry | Real, 2–19 | Real, 20–149 | Real, 150 | All real |
+       |-|-------------:|--------------:|-----------:|-------------:|----------:|---------:|
+       | ROI (%), real field | −13.8 | −39.8 | −31.6 | −12.3 | +8.3 | −18.9 |
+       | ROI (%), weekly grading, step 1's shaking | −13.6 | −37.9 | −28.3 | −8.5 | +8.4 | −16.6 |
+       | ROI (%), weekly grading, now | −15.7 | −38.2 | −29.9 | −7.9 | +8.2 | −17.0 |
+       | Its sd from seed to seed, step 1's | 0.5 | 1.9 | 1.2 | 1.5 | 1.4 | 0.5 |
+       | Its sd from seed to seed, now | 4.0 | 3.6 | 1.0 | 2.2 | 4.5 | 2.8 |
+       | Rank correlation, step 1's | 0.80 | 0.93 | 0.89 | 0.81 | 0.84 | 0.886 |
+       | Rank correlation, now | 0.83 | 0.93 | 0.89 | 0.84 | 0.83 | 0.888 |
+       | Rank correlation, the three seeds' grades averaged, step 1's | 0.82 | | | | | 0.901 |
+       | Rank correlation, the three seeds' grades averaged, now | 0.86 | | | | | 0.902 |
+
+       - The new shaking ranks lineups as step 1's did, the user's a little better (0.81 to
+         0.85 by seed, against 0.79 to 0.82).
+       - Its ROIs average what step 1's did, but swing more with the draw of the four
+         shaken versions. The user's entries graded −19.0, −17.0 and −11.2 at the three
+         seeds. A game's split moves a whole stack at once, and four draws of it are few.
+         Prizes are divided by 1.14 on average (1.11 to 1.16; step 1's 1.12, 1.09 to 1.13):
+         typical lineups gain a little more from the wider shaking. That isn't what swings.
+         Seeds 1 and 3 divide by the same and grade the user's entries 8 points apart.
+       - Graded against twelve versions (the three seeds' grades averaged), lineups rank
+         better than against four, with either shaking.
+   - **The change.**
+     - `ffsim/field.py`: `shaken_ownership` adds the split. Each game draws one shift (sd
+       `game_split_sd`), added for one side's quarterback, pass catchers and defense and
+       taken away for the other's (`game_sides` gives each player's game and side). Without
+       `game_split_sd`, a version is drawn as before, draw for draw.
+     - `ffsim/settings.py`: `field.ownership_error` is the fit above. It has the spreads with
+       a point at 0.7%, `game_split_sd` 0.15 and `split_positions`.
+     - `ffsim/fieldcheck.py`:
+       - `ownership_table`: each player whose real ownership is known, with their projected
+         ownership as given and as the builder aims at it, the real one and the miss.
+       - `ownership_misses`: the tables above, beside 300 shaken versions. By level; by
+         position, salary and points per $1,000; how a team's or a game's players miss
+         together; the players projected under 0.5%; the biggest misses.
+       - `fit_ownership_error`: the fit above, over any number of weeks. The split's
+         covariance is solved with the Woodbury identity, so a fit takes well under a second.
+       - `load_week(partial=True)` reads standings with LOCKED players: the ownership of the
+         games that had started, and no lineups. Without it such standings are refused, as
+         before.
+       - `check_week` measures the ownership first.
+     - `ffsim field-check` prints the ownership tables first and saves them
+       (`ownership_*.csv`). `--ownership-only` measures the ownership alone, from standings
+       downloaded at any time. Given more than one week, it fits the shaking on them all and
+       on each, beside the settings now, and saves the fit (`ownership_fit.json`).
+   - **Speed and tests.**
+     - The ownership measure takes about 2 seconds a week, after 3 to read the standings.
+       `--ownership-only` on both weeks, with the fits, takes 10 seconds.
+     - `tests/test_fieldcheck.py`, 5 new tests (9 in all):
+       - Standings from before the last game: the started games' ownership is read, the rest
+         is unknown, and there are no lineups.
+       - The split. Without it, a shaken version is drawn as before. With the split alone,
+         each game's two sides move by equal and opposite amounts at the sd set, totals are
+         kept and running backs don't move.
+       - The fit finds the misses it was given: 8 made-up weeks of 14 games, the spreads
+         within 10% and the split within 0.04. Where no split was given, it finds none.
+       - A shaken version taken as the real ownership sits among the versions: over 12
+         draws, its percentiles average between 25 and 75.
+       - `field-check --ownership-only` on two made-up weeks, one downloaded before its last
+         game: the tables and the fit are saved.
+     - The full suite passes (271 tests).
+   - **What's left.**
+     - 13 December was wilder than the fitted shaking. Its lowest level, its teams and its
+       splits all sat at the top of the shaken versions (the 99th to 100th percentile), and
+       Cleveland's split was about 4 sd. More
+       weeks will say whether such weeks are the usual: a heavier tail than the normal's, or
+       a split that changes from week to week.
+     - The players projected under 0.5%, twice as owned as projected and mostly in casual
+       entrants' lineups: step 4 (the weakest lineups).
+     - The leans (the low end up, 8.5–16% down, poor value up) are left out of the shaking,
+       which draws misses around ETR's projection. With more weeks: whether to move the
+       projected ownership itself.
+     - Running backs missed as the rest on 6 December and twice as widely on 13 December.
+       They stay out of the split, with no spread of their own, until more weeks say.
+     - The ROIs swing more with the draw of the four shaken versions, and twelve versions
+       rank better than four. More versions (`field.ownership_scenarios`) would steady both,
+       at more time building fields.
+     - Refit on every week added (`ffsim field-check --ownership-only` on all the standings):
+       the final 13 December standings, the four November ones and the weeks after.
 3. **Stacks, games and pairs.** Which players real lineups put together, real against
    simulated: stack shapes by quarterback, bring-backs, three or more players from one game,
    running backs with their quarterback, and how much more often each pair of players appears

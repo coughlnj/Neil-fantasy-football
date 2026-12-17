@@ -383,15 +383,43 @@ def sample_field(players: pd.DataFrame, settings: dict, n: int, seed: int | None
     return lineups, realised
 
 
+# The players whose ownership moves with their side of a game when the field splits its attention
+# between the two sides (ownership_error.game_split_sd); running backs miss on their own.
+SPLIT_POSITIONS = ("QB", "WR", "TE", "DST")
+
+
+def game_sides(players: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Each player's game (0, 1, ... in order of the games' teams; -1 when the team or the
+    opponent isn't known) and side of it (1 for the team whose code sorts first, else -1)."""
+    n = len(players)
+    if "team" not in players or "opponent" not in players:
+        return np.full(n, -1), np.zeros(n)
+    keys = [tuple(sorted((t, o))) if isinstance(t, str) and isinstance(o, str) else None
+            for t, o in zip(players["team"], players["opponent"])]
+    index = {k: i for i, k in enumerate(sorted({k for k in keys if k}))}
+    game = np.array([index[k] if k else -1 for k in keys], dtype=int)
+    side = np.array([(1.0 if t == k[0] else -1.0) if k else 0.0 for k, t in zip(keys, players["team"])])
+    return game, side
+
+
 def shaken_ownership(players: pd.DataFrame, settings: dict, rng: np.random.Generator) -> np.ndarray:
     """One plausible version of the real ownership (percent): each player's projected
     figure moved by a random miss of the size the provider typically makes, with each
-    position's total kept the same."""
+    position's total kept the same. With `game_split_sd`, the two sides of each game also
+    split the field's attention, as real misses do: one side's players of `split_positions`
+    move up by a draw of the game's own and the other side's down by as much."""
     error = settings["field"]["ownership_error"]
     own = players["ownership"].fillna(0.0).to_numpy(float)
     at = np.log(np.clip(own, error["at_pct"][0], error["at_pct"][-1]))
     sd = np.interp(at, np.log(error["at_pct"]), error["log_sd"])
-    out = own * np.exp(sd * rng.standard_normal(len(own)))
+    shift = sd * rng.standard_normal(len(own))
+    split = float(error.get("game_split_sd") or 0.0)
+    if split > 0:
+        game, side = game_sides(players)
+        moves = np.isin(players["position"].to_numpy(), error.get("split_positions", SPLIT_POSITIONS)) & (game >= 0)
+        draw = split * rng.standard_normal(game.max() + 1 if len(game) else 0)
+        shift = shift + np.where(moves, side * draw[np.maximum(game, 0)] if len(draw) else 0.0, 0.0)
+    out = own * np.exp(shift)
     pos = players["position"].to_numpy()
     for p in np.unique(pos):
         on = pos == p
