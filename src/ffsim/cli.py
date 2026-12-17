@@ -572,6 +572,29 @@ def _print_ownership(misses: dict) -> None:
     print(misses["biggest"].round(2).to_string(index=False))
 
 
+def _print_pairs(pairs: dict) -> None:
+    print("\nWhich players lineups put together: how much more often each kind of pair shares a lineup than "
+          "its two players' ownership alone would give (1 = as often). The pairs away from the quarterback's game "
+          "measure building around a second game:\n")
+    print(pairs["types"].round(3).to_string())
+    print("\nBy kind of entrant:\n")
+    print(pairs["by_kind"].round(3).to_string())
+    print("\nPair by pair, over pairs whose ownership alone puts them together in 0.2% of lineups or more, the "
+          "correlation of each pair's log lift with the real field's: "
+          + ", ".join(f"{name} {value:.3f}" for name, value in pairs["pairs"].items()) + ".")
+    print("\nThe pairs the field from the real ownership puts together most too often (percent of lineups):\n")
+    print(pairs["over"].round(2).to_string(index=False))
+    print("\nAnd most too rarely:\n")
+    print(pairs["under"].round(2).to_string(index=False))
+    print("\nStack shapes by quarterback, real against the field from the real ownership (quarterbacks in 1% or more "
+          "of real lineups; percent of his lineups by how many of his pass catchers are with him, and the bring-back "
+          "as a percent of his stacks):\n")
+    print(pairs["qb"].round(1).to_string())
+    print("\nThe most players from one game, and from a game other than the quarterback's (the defense left out; "
+          "percent of lineups):\n")
+    print(pairs["games"].round(2).to_string())
+
+
 def cmd_field_check(args) -> None:
     import json
 
@@ -615,6 +638,7 @@ def cmd_field_check(args) -> None:
                 print(out["overall"].round(2).to_string())
                 print("\nBy kind of entrant (by how many entries each has):\n")
                 print(out["by_kind"].round(1).to_string())
+                _print_pairs(out["pairs"])
                 print("\nPlayers' share of lineups (percent) furthest from the real field's, with their projected "
                       "and real ownership:\n")
                 print(out["gaps"].to_string(index=False))
@@ -639,6 +663,8 @@ def cmd_field_check(args) -> None:
             if folder:
                 for name in ("overall", "by_kind", "gaps", "lines", "on_points", "grades", "graded"):
                     out[name].to_csv(os.path.join(folder, f"{name}.csv"))
+                for name, table in out["pairs"].items():
+                    table.to_csv(os.path.join(folder, f"pairs_{name}.csv"))
                 features.to_csv(os.path.join(folder, "classify_features.csv"))
                 pd.DataFrame(rows).T.to_csv(os.path.join(folder, "classify.csv"))
         ownership_tables.append(misses["table"])

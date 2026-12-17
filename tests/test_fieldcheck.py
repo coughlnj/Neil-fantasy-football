@@ -180,6 +180,14 @@ def test_lineup_table_measures_how_a_lineup_is_built():
     stack = [0, 1, 2, 3, 4, 5, 6, 7, 8]          # QB with 3 of his pass catchers and an opposing one
     plain = [0, 5, 9, 1, 4, 7, 3, 10, 8]          # a TE flex (one left off the slate), the defense's own back
     table = F.lineup_table(np.array([stack, plain, stack]), players)
+    # Running backs with their own pass catchers, and a second game (Z against W) built around.
+    assert table["rb_catchers"].tolist() == [3, 3, 3]
+    assert table["max_other_game"].tolist() == [2, 2, 2] and table["other_facing"].tolist() == [1, 1, 1]
+    assert not table["dst_with_qb"].any()
+    own_dst = pd.concat([players, pd.DataFrame({"name": ["l"], "position": ["DST"], "team": ["X"], "opponent": ["Y"],
+                                                "salary": [2500], "mean": [6.0], "ownership": [5.0], "real_own": [4.0],
+                                                "points": [3.0], "on_slate": [True]})], ignore_index=True)
+    assert F.lineup_table(np.array([plain[:-1] + [11]]), own_dst)["dst_with_qb"].tolist() == [True]
     first = table.iloc[0]
     assert (first["qb_mates"], first["qb_foes"], first["max_team"], first["max_game"]) == (3, 1, 5, 6)
     assert first["rb_with_qb"] and not first["rb_vs_qb"] and first["flex"] == "WR" and first["n_games"] == 2
@@ -193,6 +201,60 @@ def test_lineup_table_measures_how_a_lineup_is_built():
     summary = F.construction(table)
     assert summary.loc["QB with 3 or more (%)", "all"] == pytest.approx(200 / 3)
     assert summary.loc["Shares its lineup with another entry (%)", "all"] == pytest.approx(200 / 3)
+
+
+def test_pair_lifts_count_each_relationship(contest_files, slate):
+    """Each pair of players by how they sit in a lineup, and how much more often each kind of pair
+    shares a lineup than ownership alone would give, counted here lineup by lineup."""
+    pairs = F.pair_types(slate)
+    pos, team, opp = (slate[c].to_numpy() for c in ("position", "team", "opponent"))
+    kind = {(min(i, j), max(i, j)): t for i, j, t in zip(pairs["i"], pairs["j"], pairs["type"])}
+    qb, wr, dst = (np.flatnonzero(pos == p) for p in ("QB", "WR", "DST"))
+    mate = next(w for w in wr if team[w] == team[qb[0]])
+    facing = next(d for d in dst if opp[d] == team[qb[0]])
+    other_qb = next(q for q in qb if team[q] != team[qb[0]])
+    assert kind[tuple(sorted((qb[0], mate)))] == "QB + own pass catcher"
+    assert kind[tuple(sorted((qb[0], facing)))] == "QB facing the defense"
+    assert tuple(sorted((qb[0], other_qb))) not in kind and tuple(sorted(dst[:2])) not in kind   # never together
+    assert len(pairs) == len(set(kind))
+    lineups = contest_files["lineups"][:400]
+    lifts = F.pair_lifts(lineups, slate, pairs)
+    own = np.bincount(lineups.ravel(), minlength=len(slate)) / len(lineups)
+    game = np.array([" v ".join(sorted(p)) for p in zip(team, opp)])
+    q_game = game[lineups[np.arange(len(lineups)), (pos[lineups] == "QB").argmax(axis=1)]]
+    elsewhere = {g: np.mean(q_game != g) for g in set(game)}
+    for relation in ("QB + own pass catcher", "RB + opposing pass catcher", "two pass catchers, one team"):
+        both = sum(kind.get((a, b)) == relation for row in lineups for a in row for b in row if a < b)
+        alone = sum(own[a] * own[b] for (a, b), t in kind.items() if t == relation)
+        assert lifts.loc[relation, "lift"] == pytest.approx(both / len(lineups) / alone)
+        away = sum(kind.get((a, b)) == relation and game[a] != q for row, q in zip(lineups, q_game)
+                   for a in row for b in row if a < b)
+        alone = sum(own[a] * own[b] * elsewhere[game[a]] for (a, b), t in kind.items() if t == relation)
+        if relation in F.AWAY:
+            assert lifts.loc[relation + ", another game", "lift"] == pytest.approx(away / len(lineups) / alone)
+    assert lifts.loc["QB + own pass catcher", "lift"] > 2        # stacks
+    assert lifts.loc["QB facing the defense", "lift"] < 0.5
+
+
+def test_pair_report_finds_the_same_builder_alike(slate, settings):
+    """Two fields the builder drew, one as the real field: their pairs, kind by kind and pair by
+    pair, their quarterbacks' stack shapes and their games agree within the draw's noise."""
+    fields = [sample_field_by_group(slate, settings, 6000, seed=s) for s in (21, 22)]
+    players = slate.assign(real_own=100 * fields[0][1], points=slate["mean"], on_slate=True)
+    entries = pd.DataFrame({"kind": F.group_kinds(fields[0][2], settings)})
+    week = F.Week("made up", players, fields[0][0], entries)
+    out = F.pair_report(week, {"same builder": (fields[1][0], F.group_kinds(fields[1][2], settings))})
+    types = out["types"]
+    common = types[types["real pairs per lineup"] >= 0.1]
+    assert len(common) >= 10 and (np.log(common["same builder"] / common["real"]).abs() < 0.1).all()
+    big = out["by_kind"].xs("150", axis=1, level=0).loc[common.index]
+    assert (np.log(big["same builder"] / big["real"]).abs() < 0.2).all()
+    assert out["pairs"]["same builder"] > 0.7
+    assert (out["over"]["gap"] >= 0).all() and (out["under"]["gap"] <= 0).all()
+    qb = out["qb"]
+    assert (qb["share real"] >= 1).all() and (qb["share real"] - qb["share same builder"]).abs().max() < 3
+    games = out["games"]
+    assert (games["real"] - games["same builder"]).abs().max() < 3
 
 
 def test_payout_lines_are_the_fields_order_statistics():
@@ -226,6 +288,14 @@ def test_a_field_the_builder_drew_itself_cannot_be_told_apart(contest_files, sla
     overall = out["overall"]
     assert abs(overall.loc["QB with no pass catcher (%)", "real"] - overall.loc["QB with no pass catcher (%)",
                                                                                 "projected"]) < 5
+    # It puts players together as the real field does: kind by kind, pair by pair, quarterback by quarterback.
+    types = out["pairs"]["types"]
+    common = types[types["real pairs per lineup"] >= 0.3]
+    assert len(common) >= 6 and (np.log(common["projected"] / common["real"]).abs() < 0.15).all()
+    qb = out["pairs"]["qb"]
+    assert len(qb) >= 5 and (qb["alone real"] - qb["alone real ownership"]).abs().mean() < 12
+    games = out["pairs"]["games"]
+    assert (games.filter(like="most from one game", axis=0).sum() - 100).abs().max() < 1e-6
     # Its payout lines follow the real field's slate by slate.
     lines = out["lines"].xs("projected", level=0)
     assert (lines["correlation"] > 0.85).all() and lines.loc["cash line", "correlation"] > 0.98

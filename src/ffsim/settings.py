@@ -6,6 +6,46 @@ import json
 
 POSITIONS = ("QB", "RB", "WR", "TE", "DST")
 
+# How each kind of entrant stacks and pairs players in the opponent field (what the weights mean:
+# field.stacking and field.pairing below, and ffsim.field.PAIRING). Fitted on the 6 December 2026
+# Flea Flicker, its field built from the real ownership, to each kind's share of lineups with one,
+# two and three of the quarterback's pass catchers and with one and two opposing ones, and to how
+# much more often each kind of pair shares a lineup than its players' ownership alone would give
+# (`ffsim field-check`).
+_STACKING = {
+    "single entry": {"first_teammate": 13.3, "more_teammates": 2.8, "third_teammate": 2.0, "opponent": 1.7,
+                     "opponent_more": 1.5},
+    "2-19 entries": {"first_teammate": 21.8, "more_teammates": 5.3, "third_teammate": 2.8, "opponent": 3.0,
+                     "opponent_more": 2.3},
+    "20-149 entries": {"first_teammate": 43.3, "more_teammates": 7.6, "third_teammate": 3.8, "opponent": 3.9,
+                       "opponent_more": 2.1},
+    "150 entries": {"first_teammate": 65.7, "more_teammates": 8.0, "third_teammate": 3.3, "opponent": 3.8,
+                    "opponent_more": 2.0},
+}
+_PAIRING = {
+    "single entry": {"dst_vs_qb": 0.17, "dst_with_qb": 1.6, "player_facing_dst": 0.53, "rb_with_own_dst": 1.8,
+                     "catcher_with_own_dst": 1.2, "rb_with_qb": 1.7, "rb_facing_qb": 1.4, "rb_with_own_catcher": 0.93,
+                     "catchers_one_team": 0.77, "catchers_facing": 1.2, "rb_facing_catcher": 1.1, "rbs_facing": 1.4},
+    "2-19 entries": {"dst_vs_qb": 0.15, "dst_with_qb": 1.3, "player_facing_dst": 0.45, "rb_with_own_dst": 2.1,
+                     "catcher_with_own_dst": 1.1, "rb_with_qb": 2.8, "rb_facing_qb": 2.2, "rb_with_own_catcher": 0.9,
+                     "catchers_one_team": 0.83, "catchers_facing": 1.3, "rb_facing_catcher": 1.3, "rbs_facing": 1.6},
+    "20-149 entries": {"dst_vs_qb": 0.1, "dst_with_qb": 0.77, "player_facing_dst": 0.26, "rb_with_own_dst": 2.2,
+                       "catcher_with_own_dst": 0.86, "rb_with_qb": 2.7, "rb_facing_qb": 2.5,
+                       "rb_with_own_catcher": 0.72, "catchers_one_team": 0.82, "catchers_facing": 1.4,
+                       "rb_facing_catcher": 1.3, "rbs_facing": 1.0},
+    "150 entries": {"dst_vs_qb": 0.069, "dst_with_qb": 0.5, "player_facing_dst": 0.16, "rb_with_own_dst": 2.0,
+                    "catcher_with_own_dst": 0.74, "rb_with_qb": 2.2, "rb_facing_qb": 2.4, "rb_with_own_catcher": 0.65,
+                    "catchers_one_team": 0.84, "catchers_facing": 1.3, "rb_facing_catcher": 1.3, "rbs_facing": 0.73},
+}
+
+
+def _group(name: str, share: float, sharpness: float, best_of: float) -> dict:
+    """One kind of builder in the field, with its kind of entrant's stacking and pairing."""
+    kind = name.split(",")[0]
+    return {"name": name, "share": share, "sharpness": sharpness, "best_of": best_of,
+            "stacking": dict(_STACKING[kind]), "pairing": dict(_PAIRING[kind])}
+
+
 DEFAULTS: dict = {
     # What the floor and ceiling columns mean, as percentiles of a player's outcomes.
     "floor_percentile": 0.10,
@@ -67,48 +107,33 @@ DEFAULTS: dict = {
         "unspent_salary": [0.469, 0.229, 0.234, 0.057, 0.010, 0.001],
         # How strongly opponents stack, as multipliers on a pass catcher's chance of being
         # picked once the lineup's quarterback is chosen: the entrant's favourite among his
-        # pass catchers, his other pass catchers, and the opposing team's (bring-back).
-        # Stack shapes are not set in advance; they follow from the slate (a quarterback with
-        # cheap, popular teammates gets double-stacked more). Used when groups is None.
-        "stacking": {"first_teammate": 85.0, "more_teammates": 7.5, "opponent": 4.2},
+        # pass catchers, his others, and any left once two are in (third_teammate). Once the
+        # lineup holds one of his own, the opposing team's pass catchers get the bring-back
+        # weight (opponent), and opponent_more once one of them is in too. Stack shapes are not
+        # set in advance; they follow from the slate (a quarterback with cheap, popular
+        # teammates gets double-stacked more). Used when groups is None: the 150-entry players'.
+        "stacking": dict(_STACKING["150 entries"]),
         # Kinds of builder in the field: the four kinds of real entrant, by how many entries
-        # they play, with their measured shares and stacking weights (as above). Each kind
-        # mixes two styles: lineups guided by ownership, with a sharpness (below 1 spreads
-        # picks toward less popular players), and a smaller share of optimizer-style lineups,
-        # each the highest-projected of best_of draws, which make most of the duplicates.
-        # Shares, sharpness and best_of were fitted on the 8 and 15 November contests, with
-        # each week's field built from its actual ownership, to each kind's average
-        # projection, chalkiness, spread and duplicated lineups. The stacking weights were
-        # fitted on the 8, 15, 22 and 29 November contests together, to each kind's share of
-        # lineups with no pass catcher, two or more, and a bring-back; one set of weights
-        # then follows those shares from week to week (double stacks 32% to 50% simulated,
-        # 33% to 45% real). Set to None for a single uniform field.
+        # they play, with their measured shares and their own stacking and pairing weights (see
+        # _STACKING and _PAIRING above). Each kind mixes two styles: lineups guided by
+        # ownership, with a sharpness (below 1 spreads picks toward less popular players), and
+        # a smaller share of optimizer-style lineups, each the highest-projected of best_of
+        # draws, which make most of the duplicates. Shares, sharpness and best_of were fitted on
+        # the 8 and 15 November contests, with each week's field built from its actual
+        # ownership, to each kind's average projection, chalkiness, spread and duplicated
+        # lineups. Set to None for a single uniform field.
         "groups": [
-            {"name": "single entry", "share": 0.1176, "sharpness": 0.65, "best_of": 1,
-             "stacking": {"first_teammate": 14.0, "more_teammates": 2.9, "opponent": 1.7}},
-            {"name": "single entry, optimizer", "share": 0.0116, "sharpness": 1.0, "best_of": 40,
-             "stacking": {"first_teammate": 14.0, "more_teammates": 2.9, "opponent": 1.7}},
-            {"name": "2-19 entries", "share": 0.2362, "sharpness": 0.7, "best_of": 1,
-             "stacking": {"first_teammate": 23.0, "more_teammates": 5.3, "opponent": 3.1}},
-            {"name": "2-19 entries, optimizer", "share": 0.0384, "sharpness": 1.0, "best_of": 40,
-             "stacking": {"first_teammate": 23.0, "more_teammates": 5.3, "opponent": 3.1}},
-            {"name": "20-149 entries", "share": 0.176, "sharpness": 0.85, "best_of": 1,
-             "stacking": {"first_teammate": 46.0, "more_teammates": 8.0, "opponent": 4.4}},
-            {"name": "20-149 entries, optimizer", "share": 0.0386, "sharpness": 1.0, "best_of": 40,
-             "stacking": {"first_teammate": 46.0, "more_teammates": 8.0, "opponent": 4.4}},
-            {"name": "150 entries", "share": 0.3282, "sharpness": 0.95, "best_of": 1,
-             "stacking": {"first_teammate": 85.0, "more_teammates": 7.5, "opponent": 4.2}},
-            {"name": "150 entries, optimizer", "share": 0.0534, "sharpness": 1.0, "best_of": 40,
-             "stacking": {"first_teammate": 85.0, "more_teammates": 7.5, "opponent": 4.2}},
+            _group("single entry", 0.1176, 0.65, 1), _group("single entry, optimizer", 0.0116, 1.0, 40),
+            _group("2-19 entries", 0.2362, 0.7, 1), _group("2-19 entries, optimizer", 0.0384, 1.0, 40),
+            _group("20-149 entries", 0.176, 0.85, 1), _group("20-149 entries, optimizer", 0.0386, 1.0, 40),
+            _group("150 entries", 0.3282, 0.95, 1), _group("150 entries, optimizer", 0.0534, 1.0, 40),
         ],
-        # How entrants build around games, as multipliers on a player's chance of being
-        # picked (1 = no effect). Fitted to the same two contests: real lineups put a
-        # player against their own defense in 8% of entries (20% before this was added),
-        # pair a running back with his own defense in 16%, with his quarterback in 18%,
-        # and with the opposing quarterback in 19%.
-        "pairing": {"player_facing_dst": 0.24, "rb_with_own_dst": 2.0, "rb_with_qb": 1.75,
-                    "rb_facing_qb": 2.2},
-        "dst_vs_qb_penalty": 0.2,  # weight multiplier for a DST facing the lineup's QB
+        # How entrants pair the rest of the lineup, as multipliers on a player's chance of being
+        # picked once another is in (1 = no effect; ffsim.field.PAIRING says what each pairs).
+        # Each kind of entrant has its own (groups above, where dst_vs_qb is the defense facing
+        # the quarterback); these are the 150-entry players', used when groups is None.
+        "pairing": {k: v for k, v in _PAIRING["150 entries"].items() if k != "dst_vs_qb"},
+        "dst_vs_qb_penalty": _PAIRING["150 entries"]["dst_vs_qb"],  # weight multiplier for a DST facing the lineup's QB
         "flex_weight": {"RB": 1.0, "WR": 1.0, "TE": 0.35},
         "calibration_rounds": 12,
         "calibration_lineups": 8000,

@@ -8,6 +8,9 @@ covers players the projections leave out and whose entry IDs mark the user's own
 real one:
 
 - how lineups are built, by kind of entrant (lineup_table, construction);
+- which players lineups put together: how much more often each kind of pair shares a lineup
+  than its players' ownership alone would give, by kind of entrant and pair by pair, stack
+  shapes by quarterback, and the most players from one game (pair_report);
 - ETR's projected ownership against the real one, and whether the real misses look like one
   more of the shaken versions the weekly run grades against (ownership_misses); fitted over
   weeks, how big the misses are and how a game's two sides split the field (fit_ownership_error);
@@ -203,10 +206,12 @@ def copies(lineups: np.ndarray) -> np.ndarray:
 def lineup_table(lineups: np.ndarray, players: pd.DataFrame, cap: int = 50000) -> pd.DataFrame:
     """How each lineup (a row of player numbers) is built, measured alike for real and simulated
     lineups: the quarterback's own pass catchers and the opposing ones, running backs with their
-    quarterback and defense, players facing the defense, the most players from one team and from
-    one game (the defense left out), the games it spans, the flex, salary left, its projection,
-    its ownership (sums of log percent, projected and real), players the projections leave out,
-    its real points and its copies in the field."""
+    quarterback and defense, players facing the defense, the defense with its quarterback, running
+    backs with their own pass catchers, the most players from one team and from one game (the
+    defense left out), and from a game other than the quarterback's and the pairs facing each other
+    there, the games it spans, the flex, salary left, its projection, its ownership (sums of log
+    percent, projected and real), players the projections leave out, its real points and its copies
+    in the field."""
     lineups = np.asarray(lineups)
     n = len(lineups)
     pos = players["position"].fillna("?").to_numpy(object)[lineups]
@@ -221,6 +226,10 @@ def lineup_table(lineups: np.ndarray, players: pd.DataFrame, cap: int = 50000) -
     off = ~is_dst
     same_team = (team[:, :, None] == team[:, None, :]) & off[:, :, None] & off[:, None, :]
     same_game = (game[:, :, None] == game[:, None, :]) & off[:, :, None] & off[:, None, :]
+    # Away from the quarterback's game: a second game built around.
+    away = off & (game != game[rows, qb][:, None])
+    away_pair = away[:, :, None] & away[:, None, :]
+    facing = (opp[:, :, None] == team[:, None, :]) & off[:, :, None] & off[:, None, :]
     spread = np.sort(np.where(off, game, np.iinfo(np.int64).max), axis=1)
     n_games = 1 + ((np.diff(spread, axis=1) != 0) & (spread[:, 1:] != np.iinfo(np.int64).max)).sum(axis=1)
 
@@ -240,8 +249,12 @@ def lineup_table(lineups: np.ndarray, players: pd.DataFrame, cap: int = 50000) -
         "rb_with_dst": (is_rb & (team == d_team)).any(axis=1),
         "facing_dst": (off & (opp == d_team)).any(axis=1),
         "dst_vs_qb": d_opp[:, 0] == q_team[:, 0],
+        "dst_with_qb": d_team[:, 0] == q_team[:, 0],
+        "rb_catchers": (is_rb[:, :, None] & catcher[:, None, :] & same_team).sum(axis=(1, 2)),
         "max_team": same_team.sum(axis=2).max(axis=1),
         "max_game": same_game.sum(axis=2).max(axis=1),
+        "max_other_game": (same_game & away_pair).sum(axis=2).max(axis=1),
+        "other_facing": (facing & away_pair).sum(axis=(1, 2)) // 2,
         "n_games": n_games,
         "flex": flex,
         "salary_left": cap - salary,
@@ -267,15 +280,22 @@ MEASURES = [
     ("QB with exactly 2 (%)", lambda t: _pct(t["qb_mates"] == 2)),
     ("QB with 3 or more (%)", lambda t: _pct(t["qb_mates"] >= 3)),
     ("Stacks with an opposing pass catcher (%)", lambda t: _pct(t.loc[t["qb_mates"] >= 1, "qb_foes"] > 0)),
+    ("Stacks with 2 or more opposing pass catchers (%)", lambda t: _pct(t.loc[t["qb_mates"] >= 1, "qb_foes"] >= 2)),
+    ("QB alone with an opposing pass catcher (% of those alone)",
+     lambda t: _pct(t.loc[t["qb_mates"] == 0, "qb_foes"] > 0)),
     ("QB with his own RB (%)", lambda t: _pct(t["rb_with_qb"])),
     ("QB with the opposing RB (%)", lambda t: _pct(t["rb_vs_qb"])),
     ("RB with his own defense (%)", lambda t: _pct(t["rb_with_dst"])),
+    ("RB with his own pass catcher (%)", lambda t: _pct(t["rb_catchers"] > 0)),
     ("A player facing the defense (%)", lambda t: _pct(t["facing_dst"])),
     ("Defense facing the QB (%)", lambda t: _pct(t["dst_vs_qb"])),
+    ("Defense with its QB (%)", lambda t: _pct(t["dst_with_qb"])),
     ("4 or more from one team (%)", lambda t: _pct(t["max_team"] >= 4)),
     ("5 or more from one team (%)", lambda t: _pct(t["max_team"] >= 5)),
     ("4 or more from one game (%)", lambda t: _pct(t["max_game"] >= 4)),
     ("5 or more from one game (%)", lambda t: _pct(t["max_game"] >= 5)),
+    ("3 or more from a game other than the QB's (%)", lambda t: _pct(t["max_other_game"] >= 3)),
+    ("Both sides of a game other than the QB's (%)", lambda t: _pct(t["other_facing"] > 0)),
     ("Games in the lineup", lambda t: float(t["n_games"].mean())),
     ("Flex is a RB (%)", lambda t: _pct(t["flex"] == "RB")),
     ("Flex is a WR (%)", lambda t: _pct(t["flex"] == "WR")),
@@ -315,6 +335,143 @@ def construction(table: pd.DataFrame, kinds: np.ndarray | None = None) -> pd.Dat
         column.update({name: (measure(part) if len(part) else np.nan) for name, measure in MEASURES})
         out[label] = column
     return pd.DataFrame(out)
+
+
+# How two players can sit in one lineup, by their positions (pass catchers are WRs and TEs) and
+# whether they're on one team, the two sides of a game, or in different games: pair_types.
+_GROUPS = {"QB": 0, "RB": 1, "WR": 2, "TE": 2, "DST": 3}
+_RELATIONS = {
+    (0, 1, 1): "QB + own RB", (0, 2, 1): "QB + own pass catcher", (0, 3, 1): "QB + own defense",
+    (1, 1, 1): "two RBs, one team", (1, 2, 1): "RB + own pass catcher", (1, 3, 1): "RB + own defense",
+    (2, 2, 1): "two pass catchers, one team", (2, 3, 1): "pass catcher + own defense",
+    (0, 1, 2): "QB + opposing RB", (0, 2, 2): "QB + opposing pass catcher", (0, 3, 2): "QB facing the defense",
+    (1, 1, 2): "RBs on both sides", (1, 2, 2): "RB + opposing pass catcher", (1, 3, 2): "player facing the defense",
+    (2, 2, 2): "pass catchers on both sides", (2, 3, 2): "player facing the defense",
+}
+# Relationships also measured away from the quarterback's game (building around a second game).
+AWAY = ("two pass catchers, one team", "pass catchers on both sides", "RB + opposing pass catcher", "RBs on both sides")
+
+
+def pair_types(players: pd.DataFrame) -> pd.DataFrame:
+    """Every pair of players who can share a lineup (i < j): its relationship (_RELATIONS, or
+    "different games") and its game."""
+    group = players["position"].map(_GROUPS).fillna(-1).astype(int).to_numpy()
+    team, _, game = _team_codes(players)
+    i, j = np.triu_indices(len(players), 1)
+    a, b = np.minimum(group[i], group[j]), np.maximum(group[i], group[j])
+    relation = np.where(game[i] != game[j], 0, np.where(team[i] == team[j], 1, 2))
+    names = np.array([_RELATIONS.get((x, y, r), "different games" if r == 0 else "")
+                      for x, y, r in zip(a, b, relation)], dtype=object) if len(i) else np.array([], dtype=object)
+    keep = (a >= 0) & (names != "") & ~((relation == 0) & ((a == b) & ((a == 0) | (a == 3))))
+    return pd.DataFrame({"i": i[keep], "j": j[keep], "type": names[keep], "game": game[i[keep]]})
+
+
+def _cooccurrence(lineups: np.ndarray, n_players: int, mask: np.ndarray | None = None) -> np.ndarray:
+    """Share of lineups holding each two players (the diagonal: each player's share), counting
+    only the players `mask` marks where given."""
+    from scipy import sparse
+
+    rows = np.repeat(np.arange(len(lineups)), lineups.shape[1])
+    values = np.ones(lineups.size) if mask is None else np.asarray(mask, dtype=float).ravel()
+    x = sparse.csr_matrix((values, (rows, np.asarray(lineups).ravel())), shape=(len(lineups), n_players))
+    return (x.T @ x).toarray() / max(len(lineups), 1)
+
+
+def pair_lifts(lineups: np.ndarray, players: pd.DataFrame, pairs: pd.DataFrame) -> pd.DataFrame:
+    """How much more often each relationship's pairs share a lineup than their two players'
+    ownership alone would give (1: as often): over all its pairs, the share of lineups holding
+    both against the product of the two shares. The relationships of AWAY are also measured away
+    from the lineup's quarterback's game (", another game"): lineups holding both while their
+    quarterback plays elsewhere, against the product times the share of lineups whose
+    quarterback does. Returns the lift and the pairs per lineup of each."""
+    lineups = np.asarray(lineups)
+    together = _cooccurrence(lineups, len(players))
+    own = np.diag(together)
+    i, j, kind = pairs["i"].to_numpy(), pairs["j"].to_numpy(), pairs["type"].to_numpy()
+    both, alone = together[i, j], own[i] * own[j]
+    rows = [pd.DataFrame({"type": kind, "both": both, "alone": alone})]
+    if len(lineups):
+        _, _, game = _team_codes(players)
+        qb = lineups[np.arange(len(lineups)), (players["position"].to_numpy()[lineups] == "QB").argmax(axis=1)]
+        games, at = np.unique(game, return_inverse=True)
+        q_share = np.bincount(at[qb], minlength=len(games)) / len(lineups)
+        away = _cooccurrence(lineups, len(players), game[lineups] != game[qb][:, None])
+        far = np.isin(kind, AWAY)
+        elsewhere = 1.0 - q_share[np.searchsorted(games, pairs["game"].to_numpy()[far])]
+        rows.append(pd.DataFrame({"type": kind[far] + ", another game", "both": away[i[far], j[far]],
+                                  "alone": alone[far] * elsewhere}))
+    sums = pd.concat(rows).groupby("type")[["both", "alone"]].sum()
+    return pd.DataFrame({"lift": sums["both"] / sums["alone"].where(sums["alone"] > 0), "per lineup": sums["both"]})
+
+
+def pair_report(week: Week, fields: dict, show: int = 10, at_least: float = 0.002) -> dict:
+    """Which players lineups put together, the real field against simulated ones (`fields`:
+    label -> (lineups, kind of each lineup)):
+    - "types": each relationship's lift (pair_lifts), the whole field; "by_kind": by kind;
+    - "pairs": pair by pair, over pairs whose players' ownership alone puts them together in
+      `at_least` of lineups or more, the correlation of their log lifts, real against each field;
+    - "over" and "under": the pairs the last field puts together most too often and too rarely;
+    - "qb": each quarterback in 1% or more of real lineups, his share and how many of his pass
+      catchers he's stacked with, real against the last field (percent of his lineups; the
+      bring-back is the share of his stacks with an opposing pass catcher);
+    - "games": the most players from one game and from a game other than the quarterback's
+      (percent of lineups)."""
+    players = week.players
+    pairs = pair_types(players)
+    kinds = {"real": week.entries["kind"].to_numpy(), **{k: np.asarray(v[1]) for k, v in fields.items()}}
+    lineups = {"real": week.real, **{k: np.asarray(v[0]) for k, v in fields.items()}}
+    lifts = {name: pair_lifts(x, players, pairs) for name, x in lineups.items()}
+    types = pd.DataFrame({"real pairs per lineup": lifts["real"]["per lineup"],
+                          **{name: lift["lift"] for name, lift in lifts.items()}})
+    types = types.sort_values("real pairs per lineup", ascending=False)
+    by_kind = pd.concat({kind: pd.DataFrame({name: pair_lifts(x[kinds[name] == kind], players, pairs)["lift"]
+                                             for name, x in lineups.items()}) for kind in KINDS}, axis=1)
+    by_kind = by_kind.reindex(types.index)
+
+    def each_pair(x):
+        together = _cooccurrence(x, len(players))
+        own = np.diag(together)
+        return together[pairs["i"], pairs["j"]], own[pairs["i"]] * own[pairs["j"]]
+
+    both = {name: each_pair(x) for name, x in lineups.items()}
+    alone = both["real"][1]
+    big = alone >= at_least
+    log_lift = {name: np.log(np.maximum(b[big] / np.maximum(a[big], 1e-9), 0.01)) for name, (b, a) in both.items()}
+    corr = pd.Series({name: float(np.corrcoef(log_lift["real"], log_lift[name])[0, 1]) for name in fields},
+                     name="correlation of log lifts")
+    last = list(fields)[-1]
+    names = players["name"].to_numpy()
+    table = pd.DataFrame({"player": names[pairs["i"][big]], "with": names[pairs["j"][big]],
+                          "type": pairs["type"][big].to_numpy(), "ownership alone (%)": 100 * alone[big],
+                          "real (%)": 100 * both["real"][0][big], f"{last} (%)": 100 * both[last][0][big]})
+    table["gap"] = table[f"{last} (%)"] - table["real (%)"]
+    over = table.sort_values("gap", ascending=False).head(show).reset_index(drop=True)
+    under = table.sort_values("gap").head(show).reset_index(drop=True)
+
+    def shapes(x):
+        t = lineup_table(x, players)
+        qb = x[np.arange(len(x)), (players["position"].to_numpy()[x] == "QB").argmax(axis=1)]
+        m = t["qb_mates"].to_numpy()
+        out = pd.DataFrame({"qb": qb, "alone": m == 0, "1": m == 1, "2": m == 2, "3+": m >= 3,
+                            "bring": np.where(m >= 1, t["qb_foes"].to_numpy() > 0, np.nan)}).groupby("qb").mean()
+        out.insert(0, "share", pd.Series(qb).value_counts(normalize=True))
+        return 100 * out, t
+
+    (real_qb, real_t), (sim_qb, sim_t) = shapes(week.real), shapes(lineups[last])
+    qb = real_qb.join(sim_qb, lsuffix=" real", rsuffix=f" {last}")
+    qb = qb[qb["share real"] >= 1.0].sort_values("share real", ascending=False)
+    qb.index = names[qb.index]
+    qb = qb[[f"{c} {s}" for c in ("share", "alone", "1", "2", "3+", "bring") for s in ("real", last)]]
+    games = {}
+    buckets = (("max_game", "most from one game", range(1, 7)), ("max_other_game", "most from another game", range(5)))
+    for name, x in lineups.items():
+        t = real_t if name == "real" else sim_t if name == last else lineup_table(x, players)
+        games[name] = pd.concat([100 * t[col].clip(upper=most[-1]).value_counts(normalize=True)
+                                 .reindex(most, fill_value=0.0)
+                                 .rename(lambda v, label=label, top=most[-1]: f"{label}: {v}{'+' if v == top else ''}")
+                                 for col, label, most in buckets])
+    return {"types": types, "by_kind": by_kind, "pairs": corr, "over": over, "under": under, "qb": qb,
+            "games": pd.DataFrame(games)}
 
 
 def ownership_gaps(players: pd.DataFrame, fields: dict, show: int = 12) -> pd.DataFrame:
@@ -538,8 +695,9 @@ def compare_lines(real: pd.DataFrame, sims: dict) -> pd.DataFrame:
     return pd.DataFrame(out).T
 
 
-SHAPE = ["qb_mates", "qb_foes", "rb_with_qb", "rb_vs_qb", "rb_with_dst", "facing_dst", "dst_vs_qb", "max_team",
-         "max_game", "n_games", "flex", "salary_left", "projection", "own_proj", "own_real", "own_min"]
+SHAPE = ["qb_mates", "qb_foes", "rb_with_qb", "rb_vs_qb", "rb_with_dst", "facing_dst", "dst_vs_qb", "dst_with_qb",
+         "rb_catchers", "max_team", "max_game", "max_other_game", "other_facing", "n_games", "flex", "salary_left",
+         "projection", "own_proj", "own_real", "own_min"]
 
 
 def _features(table: pd.DataFrame) -> pd.DataFrame:
@@ -680,6 +838,8 @@ def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, 
     by_kind = pd.concat({k: pd.DataFrame({"real": tables["real"][k], "projected": tables["projected"][k],
                                           "real ownership": tables["real ownership"][k]}) for k in KINDS}, axis=1)
     gaps = ownership_gaps(players, {"real field": week.real, "projected": projected, "real ownership": actual})
+    pairs = pair_report(week, {"projected": (projected, group_kinds(proj_groups, settings)),
+                               "real ownership": (actual, group_kinds(act_groups, settings))})
     log("Lineups compared. Classifying...")
     kinds = week.entries["kind"].to_numpy()
     users = week.entries["user"].to_numpy()
@@ -697,5 +857,5 @@ def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, 
                               for name, f in {"real field": week.real, **fields}.items()}).T
     graded, grades = grade_both(week, {"projected": projected, "real ownership": actual}, scores, contest, settings,
                                 size, seed, sample, cache_dir, log)
-    return {"ownership": ownership, "overall": overall, "by_kind": by_kind, "gaps": gaps, "classify": classes,
-            "lines": lines, "on_points": on_points, "grades": grades, "graded": graded}
+    return {"ownership": ownership, "overall": overall, "by_kind": by_kind, "gaps": gaps, "pairs": pairs,
+            "classify": classes, "lines": lines, "on_points": on_points, "grades": grades, "graded": graded}

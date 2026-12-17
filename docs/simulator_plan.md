@@ -7303,11 +7303,247 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
        at more time building fields.
      - Refit on every week added (`ffsim field-check --ownership-only` on all the standings):
        the final 13 December standings, the four November ones and the weeks after.
-3. **Stacks, games and pairs.** Which players real lineups put together, real against
-   simulated: stack shapes by quarterback, bring-backs, three or more players from one game,
-   running backs with their quarterback, and how much more often each pair of players appears
-   together than their ownership alone would give. Refit the stacking and pairing weights, and
-   add what's missing (building around one game: the top end the README's known gaps name).
+3. **Stacks, games and pairs.** Done. The opponent field is now drawn one pick at a time, each
+   pick leaning toward or away from the players already in, with each kind of entrant's own
+   weights. Fitted on 6 December, it puts players together as that week's real field did.
+   On 13 December's early games, which it wasn't fitted on, it halves the old builder's
+   misses.
+
+   `ffsim field-check` now measures pairs. Every pair of slate players is typed by how the two
+   stand to each other: a quarterback and his own pass catcher, a running back and the opposing
+   pass catcher, a player facing the lineup's defense, two players of different games, and so
+   on. A type's lift is how much more often its pairs share a lineup than their players'
+   ownership alone would give: the share of lineups holding both, summed over its pairs,
+   against the product of the two players' shares (1: as often). Four types are measured again
+   away from the quarterback's game ("another game"): two players of a game other than the
+   lineup quarterback's, against what their ownership gives in the lineups whose quarterback
+   plays elsewhere. That's building around a second game. The command also measures each
+   quarterback's stack shapes and the most players from one game. Figures are 6 December's
+   unless said: the real field against the fields built from the projected ownership (the
+   weekly run's main field) and from the real ownership. "Before" is step 2's builder, "now"
+   this step's.
+
+   - **Results.**
+     - Pairs by type (lift):
+
+       | Pair | Real pairs a lineup | Real | Projected, before | Now | Real ownership, before | Now |
+       |------|--------------------:|-----:|------------------:|----:|-----------------------:|----:|
+       | QB + own pass catcher | 1.29 | 4.21 | 4.12 | 4.08 | 4.22 | 4.21 |
+       | RB + opposing pass catcher | 0.79 | 1.23 | 1.14 | 1.20 | 1.11 | 1.18 |
+       | Pass catchers facing each other | 0.76 | 1.37 | 1.26 | 1.29 | 1.28 | 1.33 |
+       | RB + own pass catcher | 0.60 | 0.89 | 1.06 | 0.91 | 1.04 | 0.89 |
+       | Two pass catchers of one team | 0.59 | 1.51 | 1.71 | 1.46 | 1.72 | 1.50 |
+       | QB + opposing pass catcher | 0.38 | 1.56 | 1.78 | 1.46 | 1.85 | 1.54 |
+       | QB + opposing RB | 0.23 | 1.46 | 1.56 | 1.48 | 1.54 | 1.47 |
+       | Pass catcher + own defense | 0.17 | 0.91 | 0.98 | 0.90 | 0.99 | 0.90 |
+       | QB + own RB | 0.17 | 1.18 | 1.20 | 1.20 | 1.15 | 1.14 |
+       | RB + own defense | 0.16 | 1.61 | 1.54 | 1.57 | 1.56 | 1.58 |
+       | RBs facing each other | 0.11 | 0.67 | 0.61 | 0.66 | 0.61 | 0.66 |
+       | A player facing the defense | 0.08 | 0.32 | 0.26 | 0.33 | 0.26 | 0.33 |
+       | QB + own defense | 0.05 | 0.96 | 1.00 | 0.93 | 1.02 | 0.95 |
+       | QB facing the defense | 0.004 | 0.12 | 0.23 | 0.13 | 0.24 | 0.13 |
+       | Another game: RB + opposing pass catcher | 0.38 | 0.71 | 0.57 | 0.70 | 0.59 | 0.72 |
+       | Another game: pass catchers facing each other | 0.24 | 0.51 | 0.35 | 0.49 | 0.36 | 0.51 |
+       | Another game: two pass catchers of one team | 0.11 | 0.34 | 0.39 | 0.34 | 0.39 | 0.34 |
+       | Another game: RBs facing each other | 0.09 | 0.60 | 0.55 | 0.61 | 0.57 | 0.63 |
+       | Players of different games | 30.6 | 0.873 | 0.867 | 0.873 | 0.869 | 0.875 |
+
+       The old builder put the quarterback's game together too tightly: two of his pass
+       catchers (1.72 against 1.51), his opponent's with him (1.85 against 1.56), a running
+       back with his own pass catcher (1.04 against 0.89). Away from his game it was the other
+       way. Real lineups build a second game, both sides of it (0.51 against 0.36), which the
+       old builder drew about as chance would.
+     - By kind, the habits part most at the two ends. Lift, real / before / now, from the real
+       ownership, single entries and then 150 entries:
+       - the defense with its quarterback: 1.54 / 1.00 / 1.51 and 0.58 / 1.01 / 0.55;
+       - a player facing the defense: 0.53 / 0.25 / 0.54 and 0.18 / 0.26 / 0.18;
+       - the QB with the opposing RB: 1.14 / 1.61 / 1.15 and 1.52 / 1.49 / 1.49;
+       - pass catchers facing each other in another game: 0.66 / 0.54 / 0.68 and 0.44 / 0.31
+         / 0.43.
+
+       Single entries play their defense with its offense, and against their own players,
+       more than chance would; 150-entry players less.
+     - How lineups are built (percent of lineups, unless noted):
+
+       | A lineup | Real | Projected, before | Now | Real ownership, before | Now |
+       |----------|-----:|------------------:|----:|-----------------------:|----:|
+       | QB with no pass catcher | 12.7 | 14.7 | 14.3 | 13.5 | 13.0 |
+       | QB with 2 pass catchers | 36.0 | 31.9 | 35.9 | 32.1 | 35.7 |
+       | QB with 3 or more | 2.8 | 6.4 | 3.6 | 5.2 | 2.8 |
+       | Stacks with a bring-back (% of stacks) | 36.4 | 40.0 | 38.3 | 38.8 | 36.9 |
+       | Stacks with two bring-backs (% of stacks) | 3.1 | 6.7 | 3.9 | 5.7 | 3.2 |
+       | A QB alone with an opposing pass catcher (% of QBs alone) | 21.6 | 38.9 | 17.2 | 39.6 | 17.7 |
+       | QB with the opposing RB | 22.8 | 25.9 | 24.6 | 23.7 | 22.4 |
+       | RB with his own pass catcher | 44.9 | 48.0 | 43.3 | 50.8 | 45.7 |
+       | A player facing the defense | 7.1 | 6.4 | 7.7 | 6.4 | 7.7 |
+       | Defense facing the QB | 0.39 | 0.78 | 0.47 | 0.78 | 0.44 |
+       | 4 or more from one team | 7.2 | 12.1 | 9.2 | 11.0 | 8.2 |
+       | 5 or more from one game | 9.0 | 12.6 | 9.8 | 11.5 | 8.8 |
+       | 3 or more from a game other than the QB's | 11.3 | 9.3 | 10.9 | 10.3 | 12.0 |
+       | Both sides of a game other than the QB's | 50.5 | 40.7 | 49.3 | 41.8 | 50.5 |
+
+       Built from the real ownership, the field now matches each kind's stack shapes, pairs
+       and games. Each kind's 17 statistics the fit aims at are 1–3% from the real ones on
+       average; the furthest, single entries' three pass catchers, is 12% off. From the
+       projected ownership the field misses a little more: ETR's misses move whole stacks.
+     - Quarterback by quarterback. Over the 17 in 1% or more of real lineups, the real-ownership
+       field's gap from the real one, weighted by each one's share: three or more pass catchers
+       2.8 points before, 0.9 now; two 6.7 and 6.5; none 3.9 and 3.8; a bring-back 5.6 and
+       5.7. The field's shapes are right now, each QB's no better. Real entrants doubled up
+       Jordan Love 38% of the time (the field 30%) and Joe Milton 25% (33%).
+     - Pair by pair, over the pairs whose ownership alone puts them together in 0.2% of
+       lineups or more, the log lifts correlate with the real ones 0.84 and 0.85 before, 0.84
+       and 0.86 now. The pairs left furthest off are about players, not types. Chalk running
+       backs go together more in real lineups (Bijan Robinson with Jahmyr Gibbs: 8.1% against
+       6.2%; Gibbs with Bucky Irving: 10.0% against 8.2%), and a few QBs' stacks part either
+       way (Joe Milton with Makai Lemon: 6.8% against 8.6%; Kirk Cousins with Justin
+       Jefferson: 4.9% against 3.7%).
+     - The most from one game (percent of lineups; real / before / now, real ownership): five
+       7.7 / 9.8 / 7.8, six or more 1.2 / 1.7 / 0.9. From a game other than the QB's: three
+       10.0 / 9.6 / 11.0, four or more 1.3 / 0.7 / 1.0.
+     - 13 December, which the fit didn't see. Its standings are from 1:35 pm, so its lineups
+       are compared on the 1 pm games: the 83% whose quarterback played then, with the later
+       players masked alike in the simulated ones. Both builders' fields are from ETR's
+       projected ownership, 80,000 lineups each. The average miss over the 17 statistics,
+       |log(simulated / real)|:
+
+       | | All | 1 entry | 2–19 | 20–149 | 150 |
+       |-|----:|--------:|-----:|-------:|----:|
+       | Before | 0.247 | 0.196 | 0.225 | 0.247 | 0.504 |
+       | Now | 0.128 | 0.101 | 0.108 | 0.117 | 0.205 |
+
+       - Three pass catchers, as a share of stacks of two or more: 7.0% real, 16.0% before,
+         9.0% now. Both sides of a second game (pass catchers, lift): 0.37, 0.24, 0.37.
+       - Worse now: a player facing the defense (lift 0.28 real, 0.29 before, 0.37 now; each
+         kind 13–46% too high), and the defense with its QB in 20–149 lineups (1.04, 1.01,
+         0.82).
+       - The 150-entry players are still furthest off. The QB facing the defense: lift 0.03
+         real, 0.20 before, 0.06 now. Two bring-backs: 8.3% of stacks with one real, 25.1%
+         before, 14.1% now.
+     - The classifier (AUC). This step's new features, which the shape reads, put before's at
+       0.791 and 0.686 (step 1's 0.787 and 0.678):
+
+       | The simulated field | Shape | Named | 1 entry | 2–19 | 20–149 | 150 |
+       |---------------------|------:|------:|--------:|-----:|-------:|----:|
+       | Projected ownership, before | 0.791 | 0.811 | 0.875 | 0.852 | 0.779 | 0.727 |
+       | Projected ownership, now | 0.780 | 0.802 | 0.874 | 0.852 | 0.759 | 0.706 |
+       | Real ownership, before | 0.686 | 0.725 | 0.661 | 0.680 | 0.697 | 0.693 |
+       | Real ownership, now | 0.658 | 0.705 | 0.667 | 0.659 | 0.657 | 0.656 |
+
+       Every stacking and pairing feature now reads within 0.015 of 0.5. Before, bring-backs
+       read 0.47, a running back with his pass catchers 0.48 and 0.47, and a second game's two
+       sides 0.55. What gives the fields away is step 4's: the least-owned player (0.44 from
+       the projected ownership), the projected ownership in all (0.46) and the salary left
+       (0.47).
+       Single entries are told apart as before.
+     - Payout lines. On the week's real points the top 1% is 176.6 from the projected
+       ownership and 174.6 from the real (before 176.2 and 174.3; real 173.4). The cash line
+       is 140.3 and 138.3 (140.5 and 138.2; real 138.6), and the shaken fields' 138.8 to 141.9.
+       Over the 10,000 slates every simulated field's lines sit within 0.6 points of the real
+       field's, with the gaps' spread and correlation as before.
+     - Grading, at three seeds of the shaken versions as in step 2: the same lineups and
+       slates, the ROIs and rank correlations the seeds' averages.
+
+       | | Your entries | Real, 1 entry | Real, 2–19 | Real, 20–149 | Real, 150 | All real |
+       |-|-------------:|--------------:|-----------:|-------------:|----------:|---------:|
+       | ROI (%), real field | −13.8 | −39.8 | −31.6 | −12.3 | +8.3 | −18.9 |
+       | ROI (%), weekly grading, before | −15.7 | −38.2 | −29.9 | −7.9 | +8.2 | −17.0 |
+       | ROI (%), weekly grading, now | −21.1 | −40.2 | −31.2 | −10.2 | +5.9 | −18.9 |
+       | Its sd from seed to seed, before | 4.0 | 3.6 | 1.0 | 2.2 | 4.5 | 2.8 |
+       | Its sd from seed to seed, now | 1.3 | 1.9 | 2.1 | 1.3 | 1.7 | 1.1 |
+       | Rank correlation, before | 0.83 | 0.93 | 0.89 | 0.84 | 0.83 | 0.888 |
+       | Rank correlation, now | 0.81 | 0.93 | 0.89 | 0.84 | 0.82 | 0.887 |
+
+       - Real lineups now grade as the real field grades them on average (−18.9 against
+         −18.9). Each kind is closer than before except the 150 entries, and the ROIs swing
+         less with the seed. Lineups rank as before (the three seeds' grades averaged: 0.903
+         against 0.902).
+       - The user's entries grade 5.4 points lower than before, 7.3 below the real field.
+         Against the field from the projected ownership alone they grade better than before
+         (−16.4 against −17.3, seed 1; from the real ownership, −5.3 against −7.3), so the drop
+         comes through the shaken versions. A lineup's game stack is its QB and every player
+         of his game it holds. The user's stacks sit in 0.138% of the shaken fields' lineups,
+         about as often as in the real field (0.143%); before, 0.112%. So the shaken fields
+         had left the user's stacks more room than the real field does. Prizes are divided by
+         1.16 on average (1.12 to 1.22; before 1.14). The user's lineups that lost most are
+         the single stacks (10.7 points; double stacks 3.7) and those with Cousins, Penix,
+         Purdy and Goff.
+   - **The change.**
+     - `ffsim/field.py`: the opponent field (the `stacking` path of `LineupSampler`) is drawn a
+       position at a time. First the quarterback, the entrant's favourite among his pass
+       catchers and the defense. Then the receivers, the tight end and the running backs (the
+       tight end first when he's the favourite), and the flex last. Each player keeps one
+       random draw per lineup. After each pick, the players left lean toward or away from it
+       by team and position, with these weights (`PAIRING`; 1 is no lean):
+       - the QB's own pass catchers: the favourite (`first_teammate`), the others
+         (`more_teammates`), and any once two are in (`third_teammate`);
+       - the opposing pass catchers once one of his own is in (`opponent`), and once one of
+         theirs is too (`opponent_more`);
+       - the defense facing the QB (`dst_vs_qb`) or with him (`dst_with_qb`), players facing
+         the defense (`player_facing_dst`), running backs and pass catchers with their own
+         defense (`rb_with_own_dst`, `catcher_with_own_dst`), running backs with the QB and
+         with his opponent (`rb_with_qb`, `rb_facing_qb`), and a running back with his own
+         pass catchers (`rb_with_own_catcher`);
+       - away from the QB's game: two pass catchers of one team (`catchers_one_team`), pass
+         catchers facing each other (`catchers_facing`), a running back and an opposing pass
+         catcher (`rb_facing_catcher`), and two running backs facing each other
+         (`rbs_facing`).
+
+       With every weight at 1 it draws the old builder's lineups, draw for draw (5,000
+       checked). The candidates and `ffsim ask` keep their own path.
+     - `ffsim/settings.py`: each kind of entrant has its own 5 stacking and 12 pairing weights
+       (`_STACKING`, `_PAIRING`); without groups, the 150-entry players' are used. The fit:
+       the field from 6 December's real ownership, 100,000 lineups a round, and each kind's 17
+       statistics against the real ones. Each weight moves by its statistic's ratio, real over
+       simulated (in odds for the stack shapes), to the power 0.8 and within half and double.
+       Ten rounds, each a calibrated build started from the last one's player weights. The
+       weights are the average (in logs) of rounds 4 to 9 and the last update. Round 0's
+       largest miss by kind was 0.61 to 1.07 (in logs); from round 5 most were within 5%.
+     - `ffsim/fieldcheck.py`: `pair_types` types every pair of the slate's players,
+       `pair_lifts` gives a field's lift by type, and `pair_report` the rest above (the kinds,
+       the pairs one by one, the QBs, the games); `check_week` runs it. `lineup_table` adds the
+       defense with its QB, a running back with his own pass catchers, the most from a game
+       other than the QB's and both sides of such a game. The construction tables and the
+       classifier read them.
+     - `ffsim field-check` prints the pair tables after the construction ones and saves them
+       (`pairs_*.csv`).
+   - **Speed and tests.**
+     - Drawing 20,000 lineups takes 0.55 seconds (0.60 before), and a field builds faster:
+       6 December's in 165 and 157 seconds (194 and 182), 13 December's in 159 (188). The pair
+       report takes 3 seconds. `field-check` on 6 December took 15 minutes, with other runs
+       alongside.
+     - `tests/test_fieldcheck.py`, 2 new tests (11 in all):
+       - the lifts against a count made lineup by lineup, the "another game" ones too;
+       - two fields of one builder, one taken as a made-up contest's real field, alike in the
+         pair report: each type within 10% (150 entries within 20%), pair by pair correlated
+         above 0.7, the QBs' and the games' shares within 3 points.
+
+       The test of a field the builder drew itself now checks the pair report too.
+     - `tests/test_ffsim.py`, 1 new test: each new weight moves the field its way. That's a
+       third pass catcher, a second bring-back, the bring-back with a stack and not without
+       one, a running back with his own pass catcher, the defense with its QB and a second
+       game.
+     - The full suite passes (274 tests).
+   - **What's left.**
+     - One week's weights, fitted to the real ownership. On 13 December's early games the
+       misses halved, but a player facing the defense went from about right to a third too
+       common, and the 150-entry players' stacks are still too deep. Refit on every week
+       added: the fit takes 10 rounds of about 75 seconds.
+     - Each QB's shapes. The field's shapes are right, each QB's no better than before (6.5
+       points on two pass catchers). What makes the field double up one QB more than his
+       teammates' ownership gives isn't in the builder.
+     - A QB without a pass catcher of his own goes with an opposing one in 21.6% of real
+       lineups and 17.7% of simulated ones: the bring-back now leans in only with a stack.
+       It's 0.5% of lineups.
+     - Pair by pair: chalk running backs together, and a few QBs' stacks. Step 4 (how far
+       entrants spread from the ownership).
+     - The user's entries grade 7.3 points below the real field, while real lineups grade as
+       the real field grades them. More weeks, with the user's entries in each, will say
+       whether the weekly grading undervalues lineups like the user's.
+     - The top end. On 6 December the simulated fields' lines sit on the real field's over
+       the slates, and their top 1% runs 1 to 4 points high on the week's real points, as
+       before. The README's known gap (15 November, when one game turned into a shootout and
+       the real top 1% was 4 points higher) needs those standings.
 4. **How well entrants build.** Each kind's spread of lineup projections and ownership, the
    salary it leaves, its weakest lineups (players ruled out, swaps not made), its share of
    optimizer-style lineups and the duplicates they make across entrants. Refit the kinds on

@@ -1025,6 +1025,44 @@ def test_field_builds_around_games(players, settings):
     assert after["rb_game"] > 1.2 * before["rb_game"]
 
 
+def test_field_pairs_the_rest_of_the_lineup(players, settings):
+    """The opponent field is built one pick at a time, each leaning toward or away from the
+    players already in: a third pass catcher of the quarterback's, a second opposing one, a
+    running back with his own pass catcher, the defense with its quarterback, and the two sides
+    of a game away from the quarterback's (a second game built around). A bring-back needs a
+    stack: the opposing pass catchers lean in only once the lineup holds one of his own."""
+    quick = {**settings["field"], **QUICK_FIELD}
+    pos, team, opp = (players[c].to_numpy() for c in ("position", "team", "opponent"))
+
+    def rates(stacking=None, pairing=None):
+        field_settings = {**quick, "stacking": {**quick["stacking"], **(stacking or {})},
+                          "pairing": {**quick["pairing"], **(pairing or {})}}
+        lineups, _ = sample_field(players, {**settings, "field": field_settings}, 5000, seed=4)
+        lp, lt, lo = pos[lineups], team[lineups], opp[lineups]
+        q_team, q_opp = lt[lp == "QB"][:, None], lo[lp == "QB"][:, None]
+        catcher = np.isin(lp, ["WR", "TE"])
+        mates, foes = (catcher & (lt == q_team)).sum(axis=1), (catcher & (lt == q_opp)).sum(axis=1)
+        rb = lp == "RB"
+        away = catcher & (lt != q_team) & (lt != q_opp)
+        return {"triple": (mates[mates >= 2] >= 3).mean(), "second foe": (foes[(mates >= 1) & (foes >= 1)] >= 2).mean(),
+                "alone with a foe": (foes[mates == 0] >= 1).mean(), "stack with a foe": (foes[mates >= 1] >= 1).mean(),
+                "rb with catcher": (rb[:, :, None] & catcher[:, None, :] & (lt[:, :, None] == lt[:, None, :])).any(
+                    axis=(1, 2)).mean(),
+                "dst with qb": (lt[lp == "DST"] == q_team[:, 0]).mean(),
+                "second game": (away[:, :, None] & away[:, None, :] & (lo[:, :, None] == lt[:, None, :])).any(
+                    axis=(1, 2)).mean()}
+
+    base = rates()
+    assert rates({"third_teammate": 0.2})["triple"] < 0.5 * base["triple"]
+    assert rates({"opponent_more": 0.2})["second foe"] < 0.5 * base["second foe"]
+    strong = rates({"opponent": 20.0})
+    assert strong["stack with a foe"] > base["stack with a foe"] + 0.15
+    assert strong["alone with a foe"] < base["alone with a foe"] + 0.03
+    assert rates(pairing={"rb_with_own_catcher": 0.2})["rb with catcher"] < 0.8 * base["rb with catcher"]
+    assert rates(pairing={"dst_with_qb": 5.0})["dst with qb"] > 1.5 * base["dst with qb"]
+    assert rates(pairing={"catchers_facing": 4.0})["second game"] > 1.3 * base["second game"]
+
+
 def test_short_portfolio_is_topped_up(tmp_path, capsys):
     """One player so underpriced that every strong lineup uses him: with a 50% cap the
     first pick runs short, and the tool searches again without him to fill the set."""
