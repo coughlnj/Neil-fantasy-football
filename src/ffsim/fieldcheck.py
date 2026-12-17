@@ -1,0 +1,510 @@
+"""The simulated opponent field against real contests (the Scrimmage plan, phase 6).
+
+A contest's standings (standings.py) list every real lineup, with each player's real ownership
+and points. `load_week` puts a contest's real field on its week's slate: the projections as they
+stood at lock and, where it is kept, the DraftKings entries export of the week, whose player pool
+covers players the projections leave out and whose entry IDs mark the user's own lineups.
+`check_week` then builds the fields the weekly run grades against and compares them with the
+real one:
+
+- how lineups are built, by kind of entrant (lineup_table, construction);
+- whether a classifier can tell a real lineup from a simulated one (classify);
+- the payout lines each field gives on the same slates, the week's real points among them
+  (payout_lines, compare_lines);
+- what a fixed set of lineups, the user's entries and a sample of real ones, wins against the
+  real field and against the simulated ones (grade_both).
+
+Three simulated fields are compared: the field from the projected ownership (the weekly run's
+main field), the four built from shaken versions of it that the weekly run grades against, and
+one from the real ownership, which tells the builder's misses from the projection's.
+"""
+from __future__ import annotations
+
+import glob
+import os
+import re
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from .contest import Contest
+from .draftkings import normalise_name, read_dk_entries
+from .field import FieldScenarios, entrant_groups, sample_field_by_group
+from .grading import grade_lineups
+from .projections import load_projections
+from .roi import evaluate
+from .simulate import simulate_slate
+from .standings import SLOTS, read_standings
+
+KINDS = ("1 entry", "2-19", "20-149", "150")
+# The field's kinds of entrant (settings: field.groups) by the first part of their names.
+_GROUP_KIND = {"single entry": "1 entry", "2-19 entries": "2-19", "20-149 entries": "20-149", "150 entries": "150"}
+# The projection columns a simulated field is built from (the rest of a week's player table is
+# what the real contest showed, which the weekly run can't know).
+_SLATE_COLUMNS = ["name", "position", "team", "opponent", "salary", "mean", "floor", "ceiling", "ownership",
+                  "rush_share", "dk_id", "kickoff", "game"]
+
+
+@dataclass
+class Week:
+    """A contest's real field on its week's slate.
+
+    `players` holds the slate's players first (the projections at lock, `on_slate`), then any
+    player only the standings name, with their position, team and salary from the entries
+    export where it is kept. Each has the projected ownership (`ownership`), the real one
+    (`real_own`, percent) and what they scored (`points`). Each real lineup is a row of player
+    numbers in `real` (sorted), and `entries` says whose it is: the entrant, how many entries
+    they have, their kind and whether it is one of the user's entries (`mine`)."""
+
+    name: str
+    players: pd.DataFrame
+    real: np.ndarray
+    entries: pd.DataFrame
+
+    @property
+    def slate(self) -> pd.DataFrame:
+        """The players a simulated field is drawn from, with the projection's columns only."""
+        on = self.players[self.players["on_slate"]]
+        return on[[c for c in _SLATE_COLUMNS if c in on.columns]].reset_index(drop=True)
+
+
+def contest_id(path: str) -> str | None:
+    """The contest's ID in a standings file's name (DraftKings names them contest-standings-ID)."""
+    found = re.findall(r"(?<!\d)(\d{8,10})(?!\d)", os.path.basename(path))
+    return found[-1] if found else None
+
+
+def week_files(standings: str, projections_dir: str, entries_dir: str | None) -> tuple[str, str | None]:
+    """The projections at lock for a standings file named DATE_CONTESTID.csv (the latest version
+    of that date's projections, DATE_vN.csv, as `ffsim week` keeps them) and the entries export
+    that holds entries in the contest (None if none does)."""
+    date = re.match(r"(\d{4}-\d{2}-\d{2})", os.path.basename(standings))
+    if not date:
+        raise ValueError(f"{standings}: name it DATE_CONTESTID.csv (e.g. 2026-12-06_198386147.csv), or give "
+                         "--projections")
+    versions = glob.glob(os.path.join(projections_dir, f"{date.group(1)}_v*.csv"))
+    if not versions:
+        raise ValueError(f"no projections for {date.group(1)} in {projections_dir}")
+    latest = max(versions, key=lambda f: int(re.search(r"_v(\d+)\.csv$", f).group(1)))
+    return latest, entries_export(entries_dir, contest_id(standings))
+
+
+def entries_export(entries_dir: str | None, contest: str | None) -> str | None:
+    """The latest DraftKings entries export in `entries_dir` with entries in the contest."""
+    if not entries_dir or not contest:
+        return None
+    for path in sorted(glob.glob(os.path.join(entries_dir, "*.csv")), reverse=True):
+        try:
+            entries, _ = read_dk_entries(path)
+        except (ValueError, OSError):
+            continue
+        if (entries["contest_id"] == contest).any():
+            return path
+    return None
+
+
+def load_week(standings: str, projections: str, dk_entries: str | None = None, name: str | None = None) -> Week:
+    """A contest's real field on its week's slate (see Week)."""
+    entries, listed = read_standings(standings)
+    if entries.attrs.get("format") != "classic":
+        raise ValueError(f"{standings}: a captain-mode contest; the field check is for classic contests")
+    hidden = (entries[SLOTS] == "LOCKED").any(axis=1)
+    if hidden.any():
+        raise ValueError(f"{standings}: {hidden.mean():.0%} of lineups hold players that read LOCKED (their games "
+                         "hadn't started when the standings were downloaded); download them after the last game")
+    pool, mine = None, set()
+    if dk_entries:
+        dk_rows, pool = read_dk_entries(dk_entries)
+        contest = contest_id(standings)
+        mine = set(dk_rows.loc[dk_rows["contest_id"] == contest, "entry_id"] if contest else dk_rows["entry_id"])
+    slate = load_projections(projections, pool).assign(on_slate=True)
+    key = slate["name"].map(normalise_name)
+    slate = slate[~key.duplicated()].reset_index(drop=True)
+    key = slate["name"].map(normalise_name)
+
+    listed = listed.assign(key=listed["name"].map(normalise_name))
+    real_own = listed.groupby("key")["ownership"].sum()
+    points = listed.groupby("key")["points"].first()
+    known = set(key)
+    used = pd.unique(entries[SLOTS].to_numpy().ravel())
+    extra = pd.DataFrame({"name": [n for n in used if normalise_name(n) not in known]})
+    extra["key"] = extra["name"].map(normalise_name)
+    extra = extra.drop_duplicates("key")
+    position = listed.drop_duplicates("key").set_index("key")["position"]
+    extra["position"] = extra["key"].map(position)
+    if pool is not None and len(extra):
+        dk = pool.assign(key=pool["name"].map(normalise_name)).drop_duplicates("key").set_index("key")
+        for col in ("position", "team", "opponent", "salary"):
+            extra[col] = extra["key"].map(dk[col]).where(extra["key"].isin(dk.index), extra.get(col))
+    for col in ("team", "opponent", "salary"):
+        if col not in extra:
+            extra[col] = np.nan
+    extra = extra.assign(mean=0.0, ownership=0.0, on_slate=False)
+    extra["game"] = [" v ".join(sorted((t, o))) if pd.notna(t) and pd.notna(o) else np.nan
+                     for t, o in zip(extra["team"], extra["opponent"])]
+    players = pd.concat([slate, extra.drop(columns="key")], ignore_index=True)
+    all_keys = players["name"].map(normalise_name)
+    players["real_own"] = all_keys.map(real_own).fillna(0.0)
+    players["points"] = all_keys.map(points)
+    players["ownership"] = players["ownership"].fillna(0.0)
+
+    row = {k: i for i, k in enumerate(all_keys)}
+    real = entries[SLOTS].apply(lambda c: c.map(normalise_name).map(row)).to_numpy(dtype=np.int64)
+    kind = pd.cut(entries["user_entries"], [0, 1, 19, 149, np.inf], labels=KINDS).astype(str)
+    out = entries[["rank", "entry_id", "user", "user_entries", "points"]].assign(
+        kind=kind, mine=entries["entry_id"].isin(mine))
+    return Week(name or os.path.splitext(os.path.basename(standings))[0], players, np.sort(real, axis=1),
+                out.reset_index(drop=True))
+
+
+def group_kinds(labels: np.ndarray, settings: dict) -> np.ndarray:
+    """The kind of entrant (KINDS) of each simulated lineup, from its group in the field."""
+    names = [g["name"].split(",")[0].strip() for g in entrant_groups(settings)]
+    kinds = np.array([_GROUP_KIND.get(n, "all") for n in names], dtype=object)
+    return kinds[np.asarray(labels, dtype=int)]
+
+
+def _team_codes(players: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Integer codes for each player's team, opponent and game, the same team the same code in
+    both. A missing one gets a code of its own, which matches nothing."""
+    teams = pd.Index(sorted(set(players["team"].dropna()) | set(players["opponent"].dropna())))
+    rows = np.arange(len(players))
+    team, opp = teams.get_indexer(players["team"]), teams.get_indexer(players["opponent"])
+    game = np.minimum(team, opp) * len(teams) + np.maximum(team, opp)
+    unknown = (team < 0) | (opp < 0)
+    return (np.where(team < 0, -1 - rows, team), np.where(opp < 0, -1 - len(rows) - rows, opp),
+            np.where(unknown, -1 - 2 * len(rows) - rows, game))
+
+
+def copies(lineups: np.ndarray) -> np.ndarray:
+    """How many lineups of the field are each one's (itself included)."""
+    _, inverse, counts = np.unique(np.sort(lineups, axis=1), axis=0, return_inverse=True, return_counts=True)
+    return counts[inverse.ravel()]
+
+
+def lineup_table(lineups: np.ndarray, players: pd.DataFrame, cap: int = 50000) -> pd.DataFrame:
+    """How each lineup (a row of player numbers) is built, measured alike for real and simulated
+    lineups: the quarterback's own pass catchers and the opposing ones, running backs with their
+    quarterback and defense, players facing the defense, the most players from one team and from
+    one game (the defense left out), the games it spans, the flex, salary left, its projection,
+    its ownership (sums of log percent, projected and real), players the projections leave out,
+    its real points and its copies in the field."""
+    lineups = np.asarray(lineups)
+    n = len(lineups)
+    pos = players["position"].fillna("?").to_numpy(object)[lineups]
+    team_code, opp_code, game_code = _team_codes(players)
+    team, opp, game = team_code[lineups], opp_code[lineups], game_code[lineups]
+    rows = np.arange(n)
+    is_qb, is_dst, is_rb = pos == "QB", pos == "DST", pos == "RB"
+    catcher = (pos == "WR") | (pos == "TE")
+    qb, dst = is_qb.argmax(axis=1), is_dst.argmax(axis=1)
+    q_team, q_opp = team[rows, qb][:, None], opp[rows, qb][:, None]
+    d_team, d_opp = team[rows, dst][:, None], opp[rows, dst][:, None]
+    off = ~is_dst
+    same_team = (team[:, :, None] == team[:, None, :]) & off[:, :, None] & off[:, None, :]
+    same_game = (game[:, :, None] == game[:, None, :]) & off[:, :, None] & off[:, None, :]
+    spread = np.sort(np.where(off, game, np.iinfo(np.int64).max), axis=1)
+    n_games = 1 + ((np.diff(spread, axis=1) != 0) & (spread[:, 1:] != np.iinfo(np.int64).max)).sum(axis=1)
+
+    def count(mask: np.ndarray) -> np.ndarray:
+        return mask.sum(axis=1)
+
+    def log_own(col: str) -> np.ndarray:
+        return np.log(np.maximum(players[col].fillna(0.0).to_numpy(float), 0.1))[lineups]
+
+    flex = np.select([count(is_rb) >= 3, count(pos == "WR") >= 4, count(pos == "TE") >= 2], ["RB", "WR", "TE"], "?")
+    salary = players["salary"].to_numpy(float)[lineups].sum(axis=1)
+    table = pd.DataFrame({
+        "qb_mates": count(catcher & (team == q_team)),
+        "qb_foes": count(catcher & (team == q_opp)),
+        "rb_with_qb": (is_rb & (team == q_team)).any(axis=1),
+        "rb_vs_qb": (is_rb & (team == q_opp)).any(axis=1),
+        "rb_with_dst": (is_rb & (team == d_team)).any(axis=1),
+        "facing_dst": (off & (opp == d_team)).any(axis=1),
+        "dst_vs_qb": d_opp[:, 0] == q_team[:, 0],
+        "max_team": same_team.sum(axis=2).max(axis=1),
+        "max_game": same_game.sum(axis=2).max(axis=1),
+        "n_games": n_games,
+        "flex": flex,
+        "salary_left": cap - salary,
+        "projection": players["mean"].fillna(0.0).to_numpy(float)[lineups].sum(axis=1),
+        "own_proj": log_own("ownership").sum(axis=1),
+        "own_real": log_own("real_own").sum(axis=1),
+        "own_min": players["ownership"].fillna(0.0).to_numpy(float)[lineups].min(axis=1),
+        "off_slate": count(~players["on_slate"].to_numpy(bool)[lineups]),
+        "points": players["points"].fillna(0.0).to_numpy(float)[lineups].sum(axis=1),
+        "copies": copies(lineups),
+    })
+    return table
+
+
+def _pct(mask) -> float:
+    return 100.0 * float(np.mean(mask)) if len(mask) else np.nan
+
+
+# What `construction` reports of a field's lineups: (label, measure of a lineup_table).
+MEASURES = [
+    ("QB with no pass catcher (%)", lambda t: _pct(t["qb_mates"] == 0)),
+    ("QB with exactly 1 (%)", lambda t: _pct(t["qb_mates"] == 1)),
+    ("QB with exactly 2 (%)", lambda t: _pct(t["qb_mates"] == 2)),
+    ("QB with 3 or more (%)", lambda t: _pct(t["qb_mates"] >= 3)),
+    ("Stacks with an opposing pass catcher (%)", lambda t: _pct(t.loc[t["qb_mates"] >= 1, "qb_foes"] > 0)),
+    ("QB with his own RB (%)", lambda t: _pct(t["rb_with_qb"])),
+    ("QB with the opposing RB (%)", lambda t: _pct(t["rb_vs_qb"])),
+    ("RB with his own defense (%)", lambda t: _pct(t["rb_with_dst"])),
+    ("A player facing the defense (%)", lambda t: _pct(t["facing_dst"])),
+    ("Defense facing the QB (%)", lambda t: _pct(t["dst_vs_qb"])),
+    ("4 or more from one team (%)", lambda t: _pct(t["max_team"] >= 4)),
+    ("5 or more from one team (%)", lambda t: _pct(t["max_team"] >= 5)),
+    ("4 or more from one game (%)", lambda t: _pct(t["max_game"] >= 4)),
+    ("5 or more from one game (%)", lambda t: _pct(t["max_game"] >= 5)),
+    ("Games in the lineup", lambda t: float(t["n_games"].mean())),
+    ("Flex is a RB (%)", lambda t: _pct(t["flex"] == "RB")),
+    ("Flex is a WR (%)", lambda t: _pct(t["flex"] == "WR")),
+    ("Flex is a TE (%)", lambda t: _pct(t["flex"] == "TE")),
+    ("Salary left: none (%)", lambda t: _pct(t["salary_left"] == 0)),
+    ("Salary left: $100 (%)", lambda t: _pct(t["salary_left"] == 100)),
+    ("Salary left: $200-400 (%)", lambda t: _pct(t["salary_left"].between(200, 400))),
+    ("Salary left: $500 or more (%)", lambda t: _pct(t["salary_left"] >= 500)),
+    ("Average salary left ($)", lambda t: float(t["salary_left"].mean())),
+    ("Projection: average", lambda t: float(t["projection"].mean())),
+    ("Projection: sd", lambda t: float(t["projection"].std())),
+    ("Projection: 1st percentile", lambda t: float(t["projection"].quantile(0.01))),
+    ("Projection: 99th percentile", lambda t: float(t["projection"].quantile(0.99))),
+    ("Projected ownership, sum of logs: average", lambda t: float(t["own_proj"].mean())),
+    ("Projected ownership, sum of logs: sd", lambda t: float(t["own_proj"].std())),
+    ("Real ownership, sum of logs: average", lambda t: float(t["own_real"].mean())),
+    ("Real ownership, sum of logs: sd", lambda t: float(t["own_real"].std())),
+    ("Shares its lineup with another entry (%)", lambda t: _pct(t["copies"] > 1)),
+    ("In a group of 5 or more (%)", lambda t: _pct(t["copies"] >= 5)),
+    ("Average copies of each lineup", lambda t: float(t["copies"].mean())),
+    ("Has a player the projections leave out (%)", lambda t: _pct(t["off_slate"] > 0)),
+    ("Real points: average", lambda t: float(t["points"].mean())),
+    ("Real points: 99th percentile", lambda t: float(t["points"].quantile(0.99))),
+]
+
+
+def construction(table: pd.DataFrame, kinds: np.ndarray | None = None) -> pd.DataFrame:
+    """MEASURES for a field's lineups (a lineup_table): a column for the whole field, and one
+    for each kind of entrant when `kinds` gives each lineup's."""
+    parts = {"all": np.ones(len(table), bool)}
+    if kinds is not None:
+        parts.update({k: np.asarray(kinds) == k for k in KINDS})
+    out = {}
+    for label, mask in parts.items():
+        part = table[mask]
+        column = {"Share of the field (%)": _pct(mask)}
+        column.update({name: (measure(part) if len(part) else np.nan) for name, measure in MEASURES})
+        out[label] = column
+    return pd.DataFrame(out)
+
+
+def ownership_gaps(players: pd.DataFrame, fields: dict, show: int = 12) -> pd.DataFrame:
+    """Each player's share of lineups in each field (percent) beside their projected and real
+    ownership, the players furthest from the real field's first."""
+    out = players[["name", "position", "salary", "ownership", "real_own"]].copy()
+    for label, lineups in fields.items():
+        out[label] = 100.0 * np.bincount(np.asarray(lineups).ravel(), minlength=len(players)) / len(lineups)
+    real = next(iter(fields))
+    others = [c for c in fields if c != real]
+    out["gap"] = out[others[0]] - out[real] if others else 0.0
+    return out.reindex(out["gap"].abs().sort_values(ascending=False).index).head(show).round(2)
+
+
+def payout_lines(lineups: np.ndarray, scores: np.ndarray, contest: Contest, chunk: int = 200) -> pd.DataFrame:
+    """In each slate (a column of `scores`, the points of each player), the field's winning score,
+    the lines of its top 0.1% and 1% and its cash line, the field standing for the contest's
+    entries in proportion."""
+    lineups = np.asarray(lineups)
+    n, sims = len(lineups), scores.shape[1]
+    tops = {"first": 1, "top 0.1%": 0.001 * n, "top 1%": 0.01 * n,
+            "cash line": len(contest.payouts) / contest.entries * n}
+    at = {k: n - max(1, int(round(v))) for k, v in tops.items()}
+    kth = sorted(set(at.values()))
+    rows = []
+    for start in range(0, sims, chunk):
+        block = np.asarray(scores[:, start: start + chunk], dtype=np.float32)
+        totals = np.zeros((n, block.shape[1]), dtype=np.float32)
+        for c in range(lineups.shape[1]):
+            totals += block[lineups[:, c]]
+        part = np.partition(totals, kth, axis=0)
+        rows.append(pd.DataFrame({k: part[i] for k, i in at.items()}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def compare_lines(real: pd.DataFrame, sims: dict) -> pd.DataFrame:
+    """Each simulated field's payout lines against the real field's on the same slates: the
+    average gap (simulated minus real), its spread over slates, and how closely they follow
+    each other (correlation)."""
+    out = {}
+    for label, lines in sims.items():
+        for col in real.columns:
+            gap = lines[col].to_numpy() - real[col].to_numpy()
+            out[(label, col)] = {"real": float(real[col].mean()), "simulated": float(lines[col].mean()),
+                                 "gap": float(gap.mean()), "gap sd": float(gap.std()),
+                                 "correlation": float(np.corrcoef(lines[col], real[col])[0, 1])
+                                 if len(real) > 1 else np.nan}
+    return pd.DataFrame(out).T
+
+
+SHAPE = ["qb_mates", "qb_foes", "rb_with_qb", "rb_vs_qb", "rb_with_dst", "facing_dst", "dst_vs_qb", "max_team",
+         "max_game", "n_games", "flex", "salary_left", "projection", "own_proj", "own_real", "own_min"]
+
+
+def _features(table: pd.DataFrame) -> pd.DataFrame:
+    x = table[SHAPE].copy()
+    x["flex"] = x["flex"].map({"RB": 0, "WR": 1, "TE": 2}).astype(float)
+    return x.astype(float)
+
+
+def _auc(y: np.ndarray, p: np.ndarray) -> float:
+    from sklearn.metrics import roc_auc_score
+
+    return float(roc_auc_score(y, p)) if 0 < y.sum() < len(y) else np.nan
+
+
+def classify(real: pd.DataFrame, sim: pd.DataFrame, real_lineups: np.ndarray, sim_lineups: np.ndarray,
+             real_groups: np.ndarray, real_kinds: np.ndarray, sim_kinds: np.ndarray | None, n: int = 25000,
+             seed: int = 0, folds: int = 5) -> dict:
+    """Train gradient-boosted trees to tell real lineups from simulated ones, each real entrant's
+    lineups kept in one fold: on each lineup's shape (SHAPE), and with its players named too.
+    Returns the AUC of each (overall, by kind of entrant, and its spread over folds) and each
+    shape feature's AUC alone (what gives the simulated lineups away)."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    from sklearn.model_selection import GroupKFold
+
+    rng = np.random.default_rng(seed)
+    r = np.sort(rng.choice(len(real), min(n, len(real)), replace=False))
+    s = np.sort(rng.choice(len(sim), min(n, len(sim)), replace=False))
+    x = pd.concat([_features(real.iloc[r]), _features(sim.iloc[s])], ignore_index=True)
+    y = np.r_[np.ones(len(r)), np.zeros(len(s))]
+    _, user = np.unique(np.asarray(real_groups)[r], return_inverse=True)
+    groups = np.r_[user, user.max() + 1 + np.arange(len(s))]
+    kinds = np.r_[np.asarray(real_kinds, dtype=object)[r],
+                  (np.asarray(sim_kinds, dtype=object)[s] if sim_kinds is not None else np.full(len(s), "all"))]
+    lineups = np.vstack([np.asarray(real_lineups)[r], np.asarray(sim_lineups)[s]])
+    width = int(lineups.max()) + 1
+    named = np.zeros((len(lineups), width), dtype=np.uint8)
+    named[np.arange(len(lineups))[:, None], lineups] = 1
+    named = named[:, named.mean(axis=0) >= 0.002]
+    out = {"rows each": int(min(len(r), len(s)))}
+    for label, data in (("shape", x.to_numpy()), ("named", np.hstack([x.to_numpy(), named]))):
+        score, per_fold = np.zeros(len(y)), []
+        for train, test in GroupKFold(folds).split(data, y, groups):
+            model = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.08, max_leaf_nodes=15,
+                                                   random_state=seed)
+            model.fit(data[train], y[train])
+            score[test] = model.predict_proba(data[test])[:, 1]
+            per_fold.append(_auc(y[test], score[test]))
+        out[label] = {"auc": _auc(y, score), "auc sd": float(np.std(per_fold)),
+                      **{k: _auc(y[kinds == k], score[kinds == k]) for k in KINDS if (kinds == k).any()}}
+    out["features"] = pd.Series({f: _auc(y, x[f].fillna(x[f].median()).to_numpy()) for f in x.columns})
+    return out
+
+
+def grade_both(week: Week, fields: dict, scores: np.ndarray, contest: Contest, settings: dict, field_size: int,
+               seed: int, sample: int = 500, cache_dir: str | None = None,
+               log=print) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Grade a fixed set of lineups on the same simulated slates against the real field and
+    against the simulated ones: the user's entries and `sample` real lineups of each kind,
+    all on the slate (none holding a player the projections leave out). The real field is the
+    other entries (the graded ones taken out); the weekly run's grading is grade_lineups (the
+    shaken fields, prizes calibrated to the rake), and each field in `fields` (lineups on the
+    slate's players) is graded against as it stands. Returns each lineup's grades and a
+    summary by set."""
+    rng = np.random.default_rng(seed)
+    n_slate = int(week.players["on_slate"].sum())
+    whole = (week.real < n_slate).all(axis=1)
+    sets = {"your entries": np.flatnonzero(week.entries["mine"].to_numpy() & whole)}
+    for k in KINDS:
+        pool = np.flatnonzero((week.entries["kind"] == k).to_numpy() & ~week.entries["mine"].to_numpy() & whole)
+        sets[f"real, {k}"] = np.sort(rng.choice(pool, min(sample, len(pool)), replace=False))
+    rows = np.concatenate(list(sets.values()))
+    label = np.concatenate([[name] * len(idx) for name, idx in sets.items()])
+    candidates = week.real[rows]
+    others = np.ones(len(week.real), bool)
+    others[rows] = False
+    extended = np.vstack([scores, np.zeros((len(week.players) - n_slate, scores.shape[1]), dtype=scores.dtype)])
+    log(f"Grading {len(candidates):,} lineups against the real field and the simulated ones...")
+    grades = {"real field": evaluate(candidates, week.real[others], extended, contest)}
+    weekly = grade_lineups(candidates, week.slate, scores, contest, settings, field_size, seed, cache_dir,
+                           log=lambda m: None)
+    grades["weekly grading"] = weekly.results
+    for name, lineups in fields.items():
+        grades[name] = evaluate(candidates, lineups, scores, contest)
+    real_copies = copies(week.real)[rows] - 1
+    table = pd.DataFrame({"set": label, "entry_id": week.entries["entry_id"].to_numpy()[rows],
+                          "real_copies": real_copies})
+    for name, g in grades.items():
+        table[f"roi {name}"] = g["roi_pct"].to_numpy()
+        table[f"top1 {name}"] = g["top1_pct"].to_numpy()
+        table[f"dupes {name}"] = g["expected_dupes"].to_numpy()
+    summary = {}
+    for name in list(sets) + ["all real"]:
+        part = table[table["set"].str.startswith("real")] if name == "all real" else table[table["set"] == name]
+        if part.empty:
+            continue
+        row = {"lineups": len(part), "real copies": float(part["real_copies"].mean())}
+        for g in grades:
+            row[f"ROI {g}"] = float(part[f"roi {g}"].mean())
+            row[f"top 1% {g}"] = float(part[f"top1 {g}"].mean())
+            row[f"dupes {g}"] = float(part[f"dupes {g}"].mean())
+            if g != "real field" and len(part) > 2:
+                row[f"rank corr {g}"] = float(part[f"roi {g}"].rank().corr(part["roi real field"].rank()))
+        summary[name] = row
+    return table, pd.DataFrame(summary).T
+
+
+def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, sample: int = 500, seed: int = 1,
+               cache_dir: str | None = None, classify_rows: int = 25000, log=print) -> dict:
+    """Build the simulated fields for a week and compare them with its real field (see the
+    module's notes). Returns the tables the `field-check` command prints and saves."""
+    slate = week.slate
+    size = contest.entries - 1
+    n_slate = len(slate)
+    log(f"{week.name}: {len(week.real):,} real lineups from {week.entries['user'].nunique():,} entrants; "
+        f"{int(week.entries['mine'].sum())} of them yours. Building the simulated fields...")
+    pending = FieldScenarios(slate, settings, size, seed, cache_dir=cache_dir, calibration=True)
+    try:
+        projected, _, proj_groups = sample_field_by_group(slate, settings, size, seed)
+        real_own = slate.assign(ownership=week.players["real_own"].to_numpy()[:n_slate])
+        actual, _, act_groups = sample_field_by_group(real_own, settings, size, seed)
+        shaken = pending.fields()
+    except BaseException:
+        pending.cancel()
+        raise
+    log(f"Fields built: projected ownership, real ownership, and {len(shaken)} shaken versions. Simulating "
+        f"{sims:,} slates...")
+    scores, _ = simulate_slate(slate, settings, sims, seed)
+    players = week.players
+    real_table = lineup_table(week.real, players)
+    proj_table, act_table = lineup_table(projected, players), lineup_table(actual, players)
+    tables = {"real": construction(real_table, week.entries["kind"].to_numpy()),
+              "projected": construction(proj_table, group_kinds(proj_groups, settings)),
+              "real ownership": construction(act_table, group_kinds(act_groups, settings))}
+    shaken_all = pd.concat([construction(lineup_table(f, players))["all"] for f in shaken], axis=1).mean(axis=1)
+    overall = pd.DataFrame({"real": tables["real"]["all"], "projected": tables["projected"]["all"],
+                            "shaken (4)": shaken_all, "real ownership": tables["real ownership"]["all"]})
+    by_kind = pd.concat({k: pd.DataFrame({"real": tables["real"][k], "projected": tables["projected"][k],
+                                          "real ownership": tables["real ownership"][k]}) for k in KINDS}, axis=1)
+    gaps = ownership_gaps(players, {"real field": week.real, "projected": projected, "real ownership": actual})
+    log("Lineups compared. Classifying...")
+    kinds = week.entries["kind"].to_numpy()
+    users = week.entries["user"].to_numpy()
+    classes = {name: classify(real_table, table, week.real, lineups, users, kinds, group_kinds(groups, settings),
+                              n=classify_rows, seed=seed)
+               for name, table, lineups, groups in (("projected", proj_table, projected, proj_groups),
+                                                    ("real ownership", act_table, actual, act_groups))}
+    log("Payout lines...")
+    extended = np.vstack([scores, np.zeros((len(players) - n_slate, sims), dtype=scores.dtype)])
+    points = players["points"].fillna(0.0).to_numpy(np.float32)[:, None]
+    fields = {"projected": projected, "real ownership": actual, **{f"shaken {k + 1}": f for k, f in enumerate(shaken)}}
+    real_lines = payout_lines(week.real, extended, contest)
+    lines = compare_lines(real_lines, {name: payout_lines(f, scores, contest) for name, f in fields.items()})
+    on_points = pd.DataFrame({name: payout_lines(f, points, contest).iloc[0]
+                              for name, f in {"real field": week.real, **fields}.items()}).T
+    graded, grades = grade_both(week, {"projected": projected, "real ownership": actual}, scores, contest, settings,
+                                size, seed, sample, cache_dir, log)
+    return {"overall": overall, "by_kind": by_kind, "gaps": gaps, "classify": classes, "lines": lines,
+            "on_points": on_points, "grades": grades, "graded": graded}

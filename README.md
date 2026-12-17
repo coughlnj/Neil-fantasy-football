@@ -233,6 +233,14 @@ Single-game captain-mode contests are read too, with their own measures (duplica
 
 It reports, overall and by how many entries each entrant has: flex use, duplicated lineups, stacking, salary used and average score, plus actual ownership. Compare it with `ffsim field` for the same slate. `--slate` is a CSV with name, team, opponent and salary for that week (the output of `ffsim dk-slate`, or a projections file); without it, stacking and salary are skipped.
 
+`ffsim field-check` sets the simulated field the weekly run grades against beside a contest's real one (full-roster contests):
+
+```
+ffsim field-check data/raw/contests/2026-12-06_198386147.csv
+```
+
+Name each standings file `DATE_CONTESTID.csv`, with the slate's date. The command reads the projections as they stood at lock (that date's last copy in `data/raw/projections/`) and, where one is kept, the DraftKings entries export holding the contest (`data/raw/dkentries/`): its player pool places players the projections leave out, and its entry IDs mark your own lineups. It builds the field as the weekly run does, and again from the real ownership, then compares how lineups are built by kind of entrant, has a classifier tell real lineups from simulated ones, scores both fields' payout lines on the week's real points and on 10,000 simulated slates, and grades your entries and 500 real lineups of each kind against the real field and the simulated ones. The tables are saved in `out/field_check/DATE_CONTESTID/`. Download the standings after the last game: DraftKings shows the players of games not yet started as LOCKED, and the command refuses such a file. On the 6 December contest it took about 15 minutes, half of it building the fields, which are kept for the next run. What it found is in phase 6 of `docs/simulator_plan.md`.
+
 ## The weekly run in one command
 
 ```

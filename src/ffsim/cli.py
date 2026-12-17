@@ -556,6 +556,60 @@ def cmd_contest_report(args) -> None:
         table.to_csv(args.out)
 
 
+def cmd_field_check(args) -> None:
+    from . import fieldcheck as F
+
+    if args.projections and len(args.standings) > 1:
+        raise SystemExit("--projections goes with one standings file; name them DATE_CONTESTID.csv to find each "
+                         "week's own")
+    settings, contest = load_settings(args.config), load_contest(args.contest)
+    wide = pd.option_context("display.width", 250, "display.max_columns", None, "display.max_rows", 200)
+    for path in args.standings:
+        if args.projections:
+            projections, export = args.projections, F.entries_export(args.entries_dir, F.contest_id(path))
+        else:
+            projections, export = F.week_files(path, args.projections_dir, args.entries_dir)
+        week = F.load_week(path, projections, export)
+        print(f"\n=== {week.name}: projections {projections}, entries export {export or 'none'}")
+        out = F.check_week(week, settings, contest, args.sims, args.sample, args.seed, args.cache, log=print)
+        with wide:
+            print("\nHow lineups are built: the real field, the simulated fields from the projected ownership "
+                  "(as the weekly run's main field, and the average of the four shaken versions it grades "
+                  "against) and from the real ownership:\n")
+            print(out["overall"].round(2).to_string())
+            print("\nBy kind of entrant (by how many entries each has):\n")
+            print(out["by_kind"].round(1).to_string())
+            print("\nPlayers' share of lineups (percent) furthest from the real field's, with their projected "
+                  "and real ownership:\n")
+            print(out["gaps"].to_string(index=False))
+            rows = {(name, kind): {k: v for k, v in res[kind].items()} for name, res in out["classify"].items()
+                    for kind in ("shape", "named")}
+            print(f"\nA classifier telling real lineups from simulated ones (AUC, 0.5 = can't tell; "
+                  f"{next(iter(out['classify'].values()))['rows each']:,} of each; by kind of entrant), on each "
+                  "lineup's shape and with its players named:\n")
+            print(pd.DataFrame(rows).T.round(3).to_string())
+            features = pd.DataFrame({name: res["features"] for name, res in out["classify"].items()})
+            print("\nEach shape feature alone (AUC; above 0.5 when real lineups have more of it):\n")
+            print(features.round(3).to_string())
+            print("\nPayout lines on the week's real points:\n")
+            print(out["on_points"].round(2).to_string())
+            print(f"\nPayout lines over {args.sims:,} simulated slates, each simulated field against the real one on "
+                  "the same slates:\n")
+            print(out["lines"].round(2).to_string())
+            print("\nThe same lineups graded against the real field and the simulated ones, on the same slates "
+                  "(ROI and top-1% rate in percent; duplicates are opponents level with each in one slate; rank "
+                  "corr is each grading's ROI ranking against the real field's):\n")
+            print(out["grades"].T.round(3).to_string())
+        if args.out:
+            folder = os.path.join(args.out, week.name)
+            os.makedirs(folder, exist_ok=True)
+            for name in ("overall", "by_kind", "gaps", "lines", "on_points", "grades", "graded"):
+                out[name].to_csv(os.path.join(folder, f"{name}.csv"))
+            features.to_csv(os.path.join(folder, "classify_features.csv"))
+            pd.DataFrame(rows).T.to_csv(os.path.join(folder, "classify.csv"))
+            print(f"\nTables saved in {folder}")
+
+
 def archive_projections(path: str, folder: str, slate_date: str) -> tuple[str, str | None]:
     """Keep a dated copy of a projections file. Returns (saved copy, the version before it
     or None). A file identical to the latest saved version is not saved again."""
@@ -1014,6 +1068,25 @@ def main(argv=None) -> None:
     p.add_argument("--show", type=int, default=15)
     p.add_argument("--out", help="save the report table to this CSV")
     p.set_defaults(func=cmd_contest_report)
+
+    p = sub.add_parser("field-check", help="the simulated opponent field against real contests: how lineups are "
+                                           "built, whether real ones can be told from simulated ones, and what "
+                                           "lineups win against each")
+    p.add_argument("standings", nargs="+", help="contest standings CSVs (or zips), each named DATE_CONTESTID.csv "
+                                                "and downloaded after the last game")
+    p.add_argument("--projections", help="the projections at lock, for one standings file (default: the latest "
+                                         "version of its date in --projections-dir)")
+    p.add_argument("--projections-dir", default="data/raw/projections")
+    p.add_argument("--entries-dir", default="data/raw/dkentries",
+                   help="DraftKings entries exports: the slate's player pool, and your entries in the contest")
+    p.add_argument("--contest", default="contests/flea_flicker.json")
+    p.add_argument("--sims", type=int, default=10000)
+    p.add_argument("--sample", type=int, default=500, help="real lineups of each kind graded against both fields")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--cache", default=FIELD_CACHE, help="where simulated fields are kept for the next run")
+    p.add_argument("--config")
+    p.add_argument("--out", default="out/field_check", help="where to save the tables (a folder per week)")
+    p.set_defaults(func=cmd_field_check)
 
     p = sub.add_parser("ask", help="ask the simulator a construction question: build lineups for each way of "
                                    "building (e.g. one or two pass catchers with a QB) and compare their ROI")

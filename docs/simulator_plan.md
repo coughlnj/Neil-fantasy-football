@@ -35,11 +35,15 @@ ffsim walkforward --seasons 2023 2025 --engines default hybrid scrimmage --out o
 ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmage \
     --projections data/raw/projections --out out/wf_etr
                                              # ETR's real slates, once played (phase 4 step 4)
+ffsim field-check data/raw/contests/2026-12-06_198386147.csv
+                                             # the opponent field against a real contest's
+                                             # (phase 6; about 15 minutes a week)
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
 pytest tests/test_describe.py                # descriptions: read and written back in the official style
 pytest tests/test_playbyplay.py              # play-by-play files: written in nflverse's columns, read back
+pytest tests/test_fieldcheck.py              # the field check: real fields read onto their slates
 ```
 
 `check` fits the models and replays every 2025–26 regular-season game twice, each
@@ -115,6 +119,14 @@ and how often each play starts where the texts before it left the ball. Last, it
 simulated games as play-by-play files in nflverse's columns and reads them back as real games
 are read (phase 5 step 5). It sets the log read back against the engine's, column by column,
 and runs `check`'s game, drive and play classifiers on both.
+
+`ffsim field-check` checks the other half of a contest, the opponents (phase 6,
+`ffsim/fieldcheck.py`). It reads a contest's real lineups from the standings DraftKings lets
+entrants download, and builds the field as the weekly run does from the projections at lock,
+and again from the real ownership. It compares how lineups are built, by kind of entrant, and
+has a classifier tell real lineups from simulated ones. Then it scores both fields' payout
+lines on the week's real points and on simulated slates, and grades the user's entries and a
+sample of real lineups against each (see phase 6).
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -6936,8 +6948,171 @@ the builder's misses from ETR's. Then it compares:
 
 The phase has five steps, fixed now. What the measure shows beyond them goes to the known gaps.
 
-1. **The real fields, and the measure.** The standings and each week's projections at lock in
-   one place, and `ffsim field-check` as above.
+1. **The real fields, and the measure.** Done. The standings of 6 December (final) and 13
+   December (at 1:35 pm ET) are in `data/raw/contests/`. Each has the projections at lock
+   (`data/raw/projections/2026-12-06_v13.csv` and `2026-12-13_v5.csv`) and the entries export
+   that holds the contest. `ffsim field-check` measures a week as above (`ffsim/fieldcheck.py`).
+   It refuses the 13 December standings: a fifth of their roster spots read LOCKED, in 84% of
+   lineups. So this step's numbers are 6 December's alone.
+
+   The 6 December field holds 118,707 lineups, the user's 150 among them, from 22,500
+   entrants. Single entries are 11.3% of the lineups, 2–19 27.6%, 20–149 21.5% and 150 39.6% (the
+   simulated field: 12.9%, 27.5%, 21.5% and 38.2%). 76 players the standings name aren't in the
+   projections at lock, in 0.8% of lineups (1.9% of single entries'). The entries export gives
+   their team and salary; the simulated fields don't use them.
+
+   - **Results.**
+     - The classifier (AUC; 25,000 lineups of each, each real entrant's lineups in one fold; sd
+       over folds 0.004 to 0.006). By kind, each lineup's shape alone:
+
+       | The simulated field | Shape | Named | 1 entry | 2–19 | 20–149 | 150 |
+       |---------------------|------:|------:|--------:|-----:|-------:|----:|
+       | From the projected ownership (the weekly run's) | 0.787 | 0.808 | 0.874 | 0.850 | 0.773 | 0.721 |
+       | From the real ownership | 0.678 | 0.722 | 0.661 | 0.675 | 0.683 | 0.684 |
+
+       A field the builder drew itself scores 0.51 to 0.53 against another (the test below).
+       The weekly run's field is easy to tell from the real one. ETR's ownership misses give
+       away about half of it (0.79 to 0.68 when the field is built from the real ownership),
+       and how lineups are built the rest. Single entries and 2–19 are told apart most easily.
+       Feature by feature, real lineups hold a less-owned player (0.436 on the lowest projected
+       ownership), less projected ownership in all (0.453), less salary left (0.466), fewer
+       bring-backs (0.466) and fewer players from one game (0.476).
+     - How lineups are built (percent of lineups, unless noted):
+
+       | A lineup | Real | Projected ownership | Real ownership |
+       |----------|-----:|--------------------:|---------------:|
+       | QB with no pass catcher | 12.7 | 14.7 | 13.5 |
+       | QB with 2 pass catchers | 36.0 | 31.9 | 32.1 |
+       | QB with 3 or more | 2.8 | 6.4 | 5.2 |
+       | Stacks with a bring-back (% of stacks) | 36.4 | 40.0 | 38.8 |
+       | QB with the opposing RB | 22.8 | 25.9 | 23.7 |
+       | 4 or more from one team | 7.2 | 12.1 | 11.0 |
+       | 5 or more from one game | 9.0 | 12.6 | 11.5 |
+       | Flex is a TE | 22.5 | 18.4 | 22.9 |
+       | No salary left | 51.3 | 46.6 | 46.3 |
+       | $500 or more left | 4.7 | 7.1 | 6.9 |
+       | Salary left, average | $111 | $141 | $142 |
+       | Projection, sd | 7.1 | 5.9 | 6.3 |
+       | Projection, 1st percentile | 111.5 | 117.2 | 115.4 |
+       | Projected ownership (sum of logs), sd | 3.75 | 2.96 | 3.38 |
+       | Shares its lineup with another entry | 5.8 | 3.0 | 3.0 |
+       | In a group of 5 or more | 1.1 | 0.2 | 0.3 |
+       | Real points, average | 121.4 | 123.2 | 121.4 |
+
+       The four shaken fields average about as the projected one. By kind:
+       - 20–149 and 150 entries put four or more players from one team in 8.5% and 7.7% of
+         lineups (simulated 14.6% and 14.8%), and three pass catchers with the QB in 3.4% and
+         3.5% (8.2% and 8.3%).
+       - Single entries pair the QB with the opposing RB in 13.2% of lineups (simulated 24.2%).
+         They play someone against the lineup's own defense in 12.3% (6.7%), 2–19 in 10.5%
+         (6.8%) and 150 in 3.9% (6.1%).
+       - Every real kind leaves $107 to $113 on average; every simulated one $138 to $145.
+       - Single entries and 2–19 reach lower: their projections' 1st percentile is 108.8 and
+         108.9 (simulated 115.1 and 115.9).
+       - Every kind shares its lineup more than the field does: 2.3% of single entries (0.9%),
+         5.9% of 2–19 (2.2%), 7.2% of 20–149 (3.9%) and 6.0% of 150 (3.7%).
+     - Ownership. Players' share of the projected field against the real one: Gibbs 27.6%
+       against 35.0%, Jacobs 18.5% against 11.8%, Addison 12.2% against 6.7%, Jefferson 16.9%
+       against 11.9%, the Dolphins defense 0.8% against 5.2%, Diggs 2.2% against 6.2%. Built
+       from the real ownership, the field matches each of them within a point, so the builder
+       hits the ownership it is given. That field also takes back the flex TE and the
+       real points. What it doesn't take back (stacks, salary, the spread of projections and
+       duplicates) is the builder's.
+     - Payout lines. On the week's real points:
+
+       | Field | First | Top 0.1% | Top 1% | Cash line |
+       |-------|------:|---------:|-------:|----------:|
+       | Real | 213.8 | 190.4 | 173.4 | 138.6 |
+       | Projected ownership | 226.5 | 192.9 | 176.2 | 140.5 |
+       | Real ownership | 218.8 | 191.6 | 174.3 | 138.2 |
+       | The four shaken fields | 214.5 to 227.7 | 190.2 to 196.1 | 173.4 to 178.7 | 138.0 to 142.5 |
+
+       Over 10,000 simulated slates the projected field's lines run 0.4 points above the real
+       field's at every line. The gap's sd is 2.3 to 2.5 points (7.1 for first place) and the
+       lines' correlation 0.99 (0.93 for first). The real-ownership field's lines run 0.3 to 0.6
+       below (the cash line's gap sd 0.5), and the shaken fields' within 0.7 either way (gap sd
+       2.6 to 3.6 at the cash line). So over the slates the simulated fields' lines sit on the
+       real field's. This week's real points (the cash line 1.9 above, first 12.7) are within
+       the spread from slate to slate.
+     - Grading. The user's 150 entries and 500 real lineups of each kind are graded against
+       the real field (less those lineups) and the simulated ones, on the same 10,000 slates.
+       The weekly grading is `ffsim week`'s: the four shaken fields, prizes calibrated to the
+       rake.
+
+       | | Your entries | Real, 1 entry | Real, 2–19 | Real, 20–149 | Real, 150 | All real |
+       |-|-------------:|--------------:|-----------:|-------------:|----------:|---------:|
+       | ROI (%), real field | −13.8 | −39.8 | −31.6 | −12.3 | +8.3 | −18.9 |
+       | ROI (%), weekly grading | −14.1 | −35.8 | −29.7 | −10.2 | +7.0 | −17.2 |
+       | ROI (%), projected ownership | −17.3 | −37.1 | −31.6 | −8.3 | +7.0 | −17.5 |
+       | ROI (%), real ownership | −7.3 | −35.5 | −29.1 | −2.3 | +20.0 | −11.7 |
+       | Rank correlation, weekly grading | 0.82 | 0.93 | 0.88 | 0.84 | 0.85 | 0.89 |
+       | Opponents level a slate, real field | 0.014 | 0.084 | 0.173 | 0.593 | 0.092 | 0.236 |
+       | Opponents level a slate, weekly grading | 0.033 | 0.012 | 0.018 | 0.046 | 0.042 | 0.029 |
+
+       The weekly grading ranks lineups about as the real field does (rank correlation 0.89
+       for the real lineups, 0.82 for the user's). Its ROIs run 1.7 points high for the real
+       lineups (4.0 for single entries) and match the user's (top 1% 1.00% against 0.92%). But real lineups meet eight times as many opponents level
+       with them (0.236 a slate against 0.029). Most are copies of their own lineup (0.22 on
+       average), which the simulated fields make too few of. The user's entries have no copies
+       in the real field. The real-ownership field, its lines lower and its copies fewer, is
+       easier than the real one by 7 points of ROI.
+   - **The change.**
+     - `ffsim/fieldcheck.py` (new):
+       - `load_week` puts a contest's standings on its week's slate. The slate is the
+         projections at lock, plus the entries export's players for anyone they leave out
+         (team, opponent and salary; no projection or projected ownership). It marks each
+         entry's kind of entrant and the user's own entries (the export's entry IDs).
+         `week_files` finds the projections (the date's last version) and the export.
+       - `lineup_table` measures each lineup:
+         - pass catchers with and against its QB;
+         - running backs with the QB and with their defense;
+         - the most players from one team and from one game, and the games;
+         - the flex, the salary left and the projection;
+         - the ownership, projected and real (sum of logs, and the lowest);
+         - its copies and its real points.
+
+         `construction` tables them by kind.
+       - `classify`: gradient-boosted trees, 5 folds, each real entrant in one fold. It reads
+         the lineup's shape alone, and again with every player in at least 0.2% of lineups.
+       - `payout_lines` and `compare_lines`: each field's first, top 0.1%, top 1% and cash
+         scores on each slate.
+       - `grade_both` grades a set of lineups against the real field (less the set itself),
+         the weekly grading (`grade_lineups`, as `ffsim week`) and each simulated field.
+         `check_week` runs them all.
+     - `ffsim field-check` (`cli.py`) takes one or more standings files, prints the tables and
+       saves them (`out/field_check/WEEK/`).
+   - **Speed and tests.**
+     - 6 December took 15½ minutes, with the tests running alongside. 8½ of them built the
+       fields; the four shaken ones and the calibration lineups are kept for the next run
+       (`out/.field_cache`).
+     - `tests/test_fieldcheck.py` (new, 4 tests):
+       - a made-up week read onto its slate: every lineup back, a player only the standings
+         name placed from the export, the kinds, the user's entries, LOCKED standings refused;
+       - two hand-built lineups measured;
+       - payout lines as the field's order statistics;
+       - a field the builder drew itself as a made-up contest's real one. The classifier
+         can't tell it (shape AUC between 0.42 and 0.58, every feature within 0.06 of 0.5) and
+         stacks match. The payout lines move together (correlation above 0.85, 0.98 for the
+         cash line; gaps within 1.5 and 2 points), and the gradings rank alike (above 0.7).
+         Two seeds scored 0.53 and 0.51.
+     - The full suite passes (266 tests).
+   - **What's left.** For the steps:
+     - Step 2: ETR's ownership misses (half the classifier's edge, the players above, the
+       flex TE and the real points), and whether the shaken fields spread as the misses do.
+       Their cash lines on the real points ran from 138.0 to 142.5; the real one was 138.6.
+     - Step 3: too many big stacks. Three pass catchers with the QB come 2.3 times as often
+       as in the real field, four from one team 1.7 times and five from one game 1.4 times.
+       Bring-backs and the QB with the opposing RB are too common, and the single entries'
+       habits are missing (the opposing RB less, their own defense against their players
+       more).
+     - Step 4: the salary left ($141 against $111), the narrow spread of projections and
+       ownership (the weakest lineups of single entries and 2–19), and duplicates (half the
+       real share of lineups, an eighth of the opponents level).
+     - Step 5: the same lineup in one entrant's set, which the duplicates above include.
+
+     Each step needs more weeks: the final 13 December standings, the four November ones the
+     field was fitted on, and the weeks after. With one week, every number above is one
+     week's.
 2. **Ownership as projected.** ETR's projected ownership against the real one, every week: by
    position, salary and projection, and how much a team's or a game's players miss together
    (a game the field crowds into). Then whether the four shaken versions spread as the real
@@ -6974,3 +7149,4 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
 | nflverse schedule | Every game's spread, total and moneylines, the coming week's included | Have (phase 4) |
 | ETR projections | Mean, floor, ceiling, ownership | Have: weeks 10 to 14 of 2026 (15 November to 13 December; 6 and 13 December in 13 and 5 versions through the week), each new week as it's uploaded |
 | Odds feed with player props | Prop lines and prices | Needs an API key |
+| DraftKings contest standings | Every entry's lineup; each player's ownership and points | Have: the Flea Flickers of 6 December (final) and 13 December (before the late games), in `data/raw/contests/`, not committed (they hold entrants' usernames); the November ones and the final 13 December ones wanted (phase 6) |
