@@ -167,3 +167,94 @@ def test_real_2025_descriptions_come_back():
     assert same[read].mean() > 0.998
     by_event = pd.Series(same[read]).groupby(log["event"][read].to_numpy()).mean()
     assert by_event.min() > 0.99
+
+
+# Real plays the simulated events below drew (PLAYS, and a snap the parser doesn't read),
+# by their number in the simulated log's `source`.
+UNREAD = ("(8:04) (Shotgun) 10-M.Jones Aborted. 65-M.Morse FUMBLES at JAX 25, recovered by JAX-10-M.Jones at JAX 25.",
+          dict(event="run", clock=484, yl=75, yards=0), "JAX", "TEN")
+# A shared tackle as 2021's official text wrote it; 2025's writes it "(A; B)".
+SHARED = ("(5:00) 4-J.Cook left end to MIA 40 for 5 yards (23-T.Smith, 55-X.Yu).",
+          dict(event="run", clock=300, yl=45, yards=5), "BUF", "MIA")
+SOURCES = PLAYS + [UNREAD, SHARED]
+SEASONS = [2024 if i == 6 else 2025 for i in range(len(PLAYS))] + [2025, 2021]
+
+
+def sources_of(plays, seasons) -> pd.DataFrame:
+    return log_of([row for _, row, _, _ in plays]).assign(
+        desc=[p[0] for p in plays], offence=[p[2] for p in plays], defence=[p[3] for p in plays],
+        game=[f"real{i}" for i in range(len(plays))], season=seasons)
+
+
+# A simulated game of KC at DEN: each event's log, the real play it drew (None: the engine
+# played it from a model) and its text. DEN has the ball unless home_off is 0 (at a kickoff,
+# DEN receives).
+SIMULATED = [
+    # Drawn ten yards farther out: the spots move, the rest is the real play's.
+    (0, dict(event="pass", clock=720, yl=73, yards=8, own_yards=8, complete=1, no_huddle=1),
+     "(12:00) (No Huddle, Shotgun) #P pass short right to #P to DEN 35 for 8 yards (#P)."),
+    # A real touchdown from the 18, drawn at the 30, stopped short: a tackler now.
+    (4, dict(event="run", clock=700, yl=30, yards=25, own_yards=25),
+     "(11:40) #P right guard to KC 5 for 25 yards (#P)."),
+    # An 8-yard catch drawn at the 6 scores.
+    (0, dict(event="pass", clock=680, yl=6, yards=6, own_yards=6, complete=1, touchdown=1),
+     "(11:20) (Shotgun) #P pass short right to #P for 6 yards, TOUCHDOWN."),
+    # Intercepted: the engine snaps next where the real play's next snap was (KC's 35), so the
+    # pick and the return stay where they were.
+    (2, dict(event="pass", clock=660, yl=45, interception=1),
+     "(11:00) #P pass deep left intended for #P INTERCEPTED by #P at KC 10. #P to KC 35 for 25 yards (#P)."),
+    (None, dict(event="run", clock=650, yl=65, yards=3, own_yards=3, home_off=0), "(10:50) #P to KC 38 for 3 yards."),
+    # A punt from six yards farther back lands where the real one did.
+    (9, dict(event="punt", clock=600, yl=75), "(10:00) #P punts 56 yards to KC 19, Center-#P, fair catch by #P."),
+    (13, dict(event="kickoff", clock=900, yl=35),
+     "#P kicks 62 yards from KC 35 to DEN 3. #P to DEN 25 for 22 yards (#P; #P)."),
+    # A flag keeps its kind, who committed it and the formation (the hurry is the simulated
+    # offence's); the play it wiped out moves to the simulated spot.
+    (19, dict(event="penalty", clock=540, yl=20, penalty=1, pen_yards=-10),
+     "(9:00) (Shotgun) #P pass short left to #P pushed ob at KC 19 for 1 yard (#P; #P). PENALTY on DEN-#P, "
+     "Offensive Holding, 10 yards, enforced at KC 20 - No Play."),
+    # Near a goal line the yards are the simulated game's...
+    (18, dict(event="penalty", clock=520, yl=97, penalty=1, pen_yards=-2),
+     "(8:40) (Shotgun) PENALTY on DEN-#P, False Start, 2 yards, enforced at DEN 3 - No Play."),
+    # ...and a play wiped out at the 1 would have scored.
+    (19, dict(event="penalty", clock=500, yl=1, penalty=1, pen_yards=-10),
+     "(8:20) (Shotgun) #P pass short left to #P for 1 yard, TOUCHDOWN NULLIFIED by Penalty. PENALTY on DEN-#P, "
+     "Offensive Holding, 10 yards, enforced at KC 1 - No Play."),
+    # The parser doesn't read it: written from the log alone.
+    (len(PLAYS), dict(event="run", clock=480, yl=50, yards=2, own_yards=2), "(8:00) #P to KC 48 for 2 yards."),
+    (len(PLAYS) + 1, dict(event="run", clock=470, yl=45, yards=5, own_yards=5),
+     "(7:50) #P left end to KC 40 for 5 yards (#P; #P)."),
+    # Played from models: a real one's of the same kind and result.
+    (None, dict(event="field_goal", clock=240, yl=28, kick_distance=45),
+     "(4:00) #P 45 yard field goal is No Good, Wide Right, Center-#P, Holder-#P."),
+    (None, dict(event="extra_point", clock=230, yl=15, xp_good=1), "#P extra point is GOOD, Center-#P, Holder-#P."),
+    (None, dict(event="two_point", clock=230, yl=2), "TWO-POINT CONVERSION ATTEMPT. #P pass to #P is incomplete. "
+     "ATTEMPT FAILS."),
+    (None, dict(event="spike", clock=30, yl=40), "(:30) (No Huddle) #P spiked the ball to stop the clock."),
+]
+
+
+def simulated_log() -> pd.DataFrame:
+    log = log_of([{"home_off": 1, "own_yards": np.nan, "no_huddle": 0, **row} for _, row, _ in SIMULATED])
+    return log.assign(game="2025_01_KC_DEN#0", source=[np.nan if s is None else s for s, _, _ in SIMULATED])
+
+
+def test_simulated_events_are_written_from_the_real_plays_behind_them():
+    log, sources = simulated_log(), sources_of(SOURCES, SEASONS)
+    off, de = D.sim_teams(log)
+    counts: dict = {}
+    text = D.write(log, D.sim_details(log, sources, seed=0, counts=counts), off, de)
+    for got, (_, _, want) in zip(text, SIMULATED):
+        assert got == want
+    assert counts[("pass", "as drawn")] == 2 and counts[("pass", "told from the log")] == 1
+    assert counts[("run", "unread")] == 1 and counts[("field_goal", "like a real one")] == 1
+    # A real play the parser doesn't read is written from its log alone on the real side too.
+    real = D.real_texts(sources_of([UNREAD, PLAYS[0]], [2025, 2025]).assign(home_off=1))
+    assert list(real["full"]) == ["(8:04) #P to OFF 25 for no gain.",
+                                  "(12:34) (Shotgun) #P pass short right to #P to OFF 45 for 8 yards (#P)."]
+    # The same seed, the same text; masked as the measure has it.
+    again = D.sim_texts(log, sources, seed=0)
+    assert list(again["full"]) == [D.mask(t, o, e) for t, o, e in zip(text, off, de)]
+    assert again["full"][0] == "(12:00) (No Huddle, Shotgun) #P pass short right to #P to OFF 35 for 8 yards (#P)."
+    # The real game behind each, for the measure's folds (none for what the log alone wrote).
+    assert list(again["real_game"][[0, 3, 4, 10, 12]].fillna("-")) == ["real0", "real2", "-", "-", "real14"]

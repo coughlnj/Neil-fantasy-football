@@ -110,7 +110,8 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
     """Write every event of the regular-season games of `test_seasons` in the official
     play-by-play's style, real and replayed `reps` times with their players (as run_players
     replays them, fitted on `seasons`), and tell them apart with a text classifier
-    (describe.measure)."""
+    (describe.measure). Each simulated event is written with the details of the real play
+    behind it (describe.sim_details)."""
     seasons, test_seasons = list(seasons or range(2021, 2027)), list(test_seasons)
     t = time.time()
     events, games = load_events(pbp_dir, seasons)
@@ -126,13 +127,19 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
     Ro.replay_players(model, H.name_teams(events, games), games, exp, test_seasons, reps=reps, seed=seed,
                       log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"), passers=Ro.dropback_records(pp),
                       logs=logs)
-    sim = D.sim_texts(pd.concat(logs, ignore_index=True))
-    pbp = read_pbp(pbp_dir, test_seasons)[["game_id", "play_id", "desc"]].rename(columns={"game_id": "game"})
+    pbp = read_pbp(pbp_dir, seasons)[["game_id", "play_id", "desc"]].rename(columns={"game_id": "game"})
+    # The real events the engine drew from, by their number in the simulated log's `source`.
+    sources = model.sources.merge(events.merge(pbp, on=["game", "play_id"], how="left"), on=["game", "play_id"],
+                                  how="left")
+    counts: dict = {}
+    sim = D.sim_texts(pd.concat(logs, ignore_index=True), sources, seed=seed, counts=counts)
     real = events[events["season"].isin(test_seasons) & events["game"].isin(games["game"])]
     real = D.real_texts(real.merge(pbp, on=["game", "play_id"], how="left"))
     log(f"wrote {len(real)} real events and {len(sim)} simulated ({time.time() - t:.0f}s)")
+    ways = pd.Series(counts).unstack(fill_value=0)
+    log("simulated events by how they were written:\n" + ways.to_string())
     table, words = D.measure(real, sim, seed=seed, log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
-    return {"table": table, "words": words, "real": real, "sim": sim}
+    return {"table": table, "words": words, "real": real, "sim": sim, "ways": ways}
 
 
 def main(argv=None):
@@ -176,7 +183,7 @@ def main(argv=None):
             out["sim"].to_csv(os.path.join(args.out, "sim.csv.gz"), index=False)
         print("\n== can a text classifier tell them apart? AUC (0.5 = cannot tell; sd over folds)")
         print("A: official text against the writer's text of the same real events (what the writer misses)")
-        print("B: the writer's text of real events against simulated ones, from their logs alone "
+        print("B: the writer's text of real events against simulated ones, each with the real play's details "
               "(what the engine misses)")
         print("C: official text against the writer's text of simulated events (both together)")
         print(out["table"].round(3).to_string())

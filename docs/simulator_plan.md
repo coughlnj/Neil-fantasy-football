@@ -566,14 +566,19 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
-- **Descriptions** (`scrimmage/describe.py`; phase 5 step 1). Each event can be written as
-  the official play-by-play's line: the clock and the formation, the play's set phrases, the
-  spot where it ended and the yards, touchdowns, turnovers and safeties, kicks, flags and
-  timeouts. A simulated event is written from its log alone: a pass's length from its air
-  yards, returns to where the next snap is, a flag against the side its yards go against.
-  Every player is "#P", and directions, tacklers, kicks' lengths and what each flag was for
-  are left out. Each simulated snap's log row keeps its own yards (`own_yards`, to where the
-  play ended, as the official text counts them) beside `yards`, which runs to the next snap.
+- **Descriptions** (`scrimmage/describe.py`; phase 5 steps 1 and 2). Each event can be
+  written as the official play-by-play's line: the clock and the formation, the play's set
+  phrases, the spot where it ended and the yards, touchdowns, turnovers and safeties, kicks,
+  flags and timeouts. Each simulated snap, flag, punt and kickoff logs the real event the
+  engine drew it from (`source`, its row in `GameModel.sources`) and is written with that
+  play's details, moved to where the simulated game had it: a pass's length and direction, a
+  run's direction and gap, who tackled the ball carrier or how they went out of bounds, a
+  flag's kind and formation, a kick's length, where it landed and the return. Field goals,
+  tries, kneels and spikes take a real one's details, of the same kind and result. The yards,
+  spots, clock, score and timeouts stay the simulated game's. Timeouts, and events whose real
+  play the reader can't read, are written from their log alone. Every player is "#P" (until
+  step 3). Each simulated snap's log row keeps its own yards (`own_yards`, to where the play
+  ended, as the official text counts them) beside `yards`, which runs to the next snap.
 
 ## Known gaps, biggest first
 
@@ -581,7 +586,8 @@ Measured by `check`, which prints most of these, on the 2025–26 replays (each 
 twice, averaged over two seeds) against the real games. Figures are per game, real
 first, and after step 6 unless marked; neither step 7 nor phase 2 steps 1 to 4 moved
 gaps 1 and 2 by much. Gap 3 comes from replaying every 2021–26 game (`teams`), and so does
-gap 5; gap 6 from replaying them with their players (`players`).
+gap 5; gap 6 from replaying them with their players (`players`); gap 7 from the text of the
+2025–26 replays (`describe`).
 
 1. **Too many plays:** 121.2 against 123.2 (rush and pass plays in regulation: 120.4
    against 122.5), 21.0 drives against 21.5, 7.3 punts against 7.6. Steps 1–3 of
@@ -792,7 +798,10 @@ gap 5; gap 6 from replaying them with their players (`players`).
    frequent: 11.5 a game in 2021–23, 12.9 in 2024, 12.7 in 2025 and 13.9 so far in
    2026. The engine draws them at the rate of 2021–26 as a whole (12.2 a game, as those
    seasons averaged). It also has no pool for two kinds: 0.43 a game on plays listed
-   as other plays, and 0.10 on extra points, field goals and two-point tries. On
+   as other plays, and 0.10 on extra points, field goals and two-point tries. Written
+   with their real ones' formation (phase 5 step 2), no simulated flag reads "(Kick
+   formation)" (0.41% of 2025–26's flags), and 71% read "(Shotgun)" against 68% of
+   2025–26's, as 2021–26's flags did (70%; 74% and 73% in 2023 and 2024). On
    scrimmage plays the two teams' flag counts in a game correlate +0.10 in real games
    and +0.05 in the engine. Officiating crews' flag rates differ by about 10% (sd),
    which would explain most of that. Step 7 measured this but added no crew factor: it
@@ -856,6 +865,15 @@ gap 5; gap 6 from replaying them with their players (`players`).
    percentile and 12.6% above his 90th), go more with his second wide receiver's (+0.327
    against +0.273) and more against his own defence's (−0.100 against −0.048), and a first
    wide receiver's go more against the other defence's (−0.166 against −0.114).
+7. **Kicks the engine doesn't play** (phase 5 step 2). A punt the kicking side
+   recovers after a muff: 0.77% of 2025–26's punts, about once in 18 games. The punt pool
+   keeps only punts after which the other side had the ball or scored, so the engine always
+   hands the ball over, and its punts are muffed 1.4% and 1.1% of the time (two seeds; real
+   1.8%). A blocked field goal that is returned or recovered: the engine plays every miss as
+   the other side's ball at the spot of the kick or the 20, so it writes only blocks after
+   which nothing happened, and 1.0% and 1.2% of its field goals read "BLOCKED" (real 1.8%,
+   nearly half of them with a recovery). Neither moves scoring by much; both show in the
+   text.
 
 ## Plan
 
@@ -5969,8 +5987,8 @@ flags, timeouts):
 - the real descriptions against the writer's own text of the same real plays, written from
   their log and the details their play-by-play holds: what the writer misses;
 - the writer's text of the real plays against its text of the simulated ones, each written from
-  what both hold (in step 1 their logs alone): what the engine misses, as the text shows it
-  (mostly the play classifier's gaps);
+  what both hold (in step 1 their logs alone; from step 2 each with its real play's details):
+  what the engine misses, as the text shows it (mostly the play classifier's gaps);
 - the real descriptions against the writer's text of the simulated plays: both together.
 
 Until step 3 players' names and jersey numbers are masked (each player reads "#P") and team
@@ -6099,23 +6117,144 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
        real ones: gap 2.
      - Step 4 writes the sentences the writer doesn't yet (injuries, linemen reporting as
        eligible, reviews, the 10-second runoff, a fourth timeout).
-2. **The real play behind each simulated one.** The engine draws each snap, punt, kickoff and
-   flag from real ones of its situation. Each simulated event now records the real one it drew
-   (each pool keeps its plays' source), and the writer takes from it what the engine doesn't
-   play:
-   - a pass's direction, and the direction and gap of a run or a scramble;
-   - whether the ball carrier was tackled, by how many defenders and in which roles, or pushed
-     or ran out of bounds;
-   - a flag's kind, who committed it (by role), whether it was declined or offset, and the
-     formation it was called in (step 1: the log has none for a simulated flag);
-   - a kick's length and where it landed, the return, and fair catches, touchbacks, downed,
-     out-of-bounds and blocked kicks, muffs and laterals (step 1: the engine counts a kickoff
-     out of bounds as a touchback).
+2. **The real play behind each simulated one.** Done. The engine draws each snap, punt,
+   kickoff and flag from real ones of its situation. Each simulated event now records the real
+   one it drew, and the writer tells it with that play's details, moved to where the simulated
+   game had it: a pass's length and direction, a run's or a scramble's direction and gap, how
+   the ball carrier went down (tackled, by one defender or two, or pushed or run out of
+   bounds), a flag's kind, the side that committed it, whether it was declined or offset and
+   the formation it came in, a kick's length, where it landed and the return, and fair
+   catches, touchbacks, downed, out-of-bounds and blocked kicks, muffs and laterals. What the
+   simulated game changed (the yards, spots, clock, score and timeouts) stays its own. Field
+   goals, extra points, two-point tries, kneels and spikes, which the engine plays from
+   models, take a real one's details of the same kind and result (a miss wide right, a
+   two-point pass broken up). Timeouts hold nothing beyond their log. Two seeds:
+   - the official text against the writer's text of simulated events (C) falls from 1.00 to
+     0.51 to 0.59 by kind of event (field goals and tries from 0.63 to 0.54 and 0.55), near
+     what the writer misses on real ones (A, 0.50 to 0.57);
+   - the writer's text of real events against simulated ones (B) is 0.50 to 0.55 for every
+     kind of event. Flags fall from 0.86 to 0.54 and 0.55 with their formation, and a kickoff
+     out of bounds reads as one: "Touchback. PENALTY." on 0.02% and 0.03% of simulated
+     kickoffs (step 1 3.2% and 3.5%, real none);
+   - drawn at its real play's own yard line and from the same season, a simulated play reads
+     word for word as the writer's text of the real one, the clock and the offence's hurry
+     aside (156 of 156 in 32 simulated 2025 games).
+   - **The change.**
+     - The engine (`models.py`, `engine.py`). Each pool of real events (plays, last-second
+       throws, flags, punts, kickoffs) keeps each one's row in the log it was fitted on, and
+       the model keeps those events' game and play id (`GameModel.sources`). Each simulated
+       snap, flag, punt and kickoff logs the real event it drew (`source`). Field goals,
+       tries, kneels, spikes and timeouts, which come from models, log none. Over 60 games
+       each names a real event of its own kind that ended as it did (a catch, an
+       incompletion, an interception, a lost fumble), and with the pools' sources taken out
+       every number of the games and every other column of the log are as they were.
+     - `describe.sim_details(log, sources)` takes each simulated event's details from its
+       real play:
+       - A snap keeps every detail, its spots moved by the difference between the simulated
+         and real yard lines. The engine draws snaps by situation: the median one is drawn at
+         its real play's own yard line, 80% within 4 yards of it. One that ended as its real
+         play did (the same yards, touchdown and safety) is that play, moved: 99% of them.
+       - A snap that didn't (a real touchdown run from farther out, stopped short; a catch
+         drawn near the goal line that now scores) keeps the play's look (its length,
+         direction, gap and how the carrier went down) and takes the rest from the log:
+         0.4% of runs and sacks, 0.7% of passes and scrambles.
+       - After an interception or a lost fumble the engine snaps where the real play's next
+         snap was, so the return stays where it was and only the play's first part moves.
+       - A flag keeps its kind, the side that committed it, whether it was declined or
+         offset, and its formation, with the simulated offence's hurry. The play it wiped out
+         moves to the simulated spot: one that now reaches the goal line is a touchdown
+         nullified by the penalty, and a touchdown from closer in is stopped short. Its yards
+         and where it was enforced are the simulated game's.
+       - A punt lands where its real one did (the engine snaps next where that one's next
+         snap was), its length counted from the simulated line; one that would fly under 10
+         yards is written from the log. A kickoff is its real one: the engine snaps where
+         that one's next snap was. A free kick after a safety is a real returned free kick
+         from the 20, moved to end where the simulated game snaps next.
+       - Field goals, extra points, two-point tries, kneels and spikes take a real one's
+         details of the same kind and result, a field goal's of about the same length, from
+         the simulated game's season: two-point tries read "(Pass formation)" or "(Run
+         formation)" 18% to 22% of the time in 2021–22 and at most 1.1% since 2024. Only real
+         ones read whole, with nothing after them that moved the ball, are drawn.
+       - Two tacklers: since 2025 the official text writes them "(A, B)" after a loss (99%
+         and 98% of the time) and "(A; B)" otherwise (97% and 99%); before 2025 either way,
+         with a comma 80% to 97% of the time after a loss and 27% to 42% otherwise. A drawn
+         play's are written as the simulated game's season writes them.
+       - A play the reader can't read is written from its log alone: 0.2% of passes and 0.6%
+         of runs, mostly aborted snaps and a note of who is at quarterback (step 4's rows). A
+         real one is too, now (`_read`; in step 1 it was written from what little was read),
+         so that what the reader misses reads alike on both sides.
+       - Each event's details name the real event they come from.
+     - `describe` joins each pool's real events to their play-by-play and prints how the
+       simulated events were written.
+     - The measure's folds keep each real game whole on both sides: a simulated event goes
+       with the real game its details come from. Otherwise a real kickoff learned on one side
+       was met again on the other, as a simulated one's details, and kickoffs' B fell below
+       chance (0.43).
+   - **Results** (two seeds; 80,243 real events, and 161,224 and 160,690 simulated). AUC by
+     kind of event, seed 0 / seed 1; the sd over folds is 0.001 to 0.020:
 
-   What the simulated game changed (the yards, spots, clock, score and timeouts) stays the
-   simulated game's. Field goals, extra points, two-point tries, kneels, spikes and timeouts,
-   which the engine plays from models, take their details from real ones of the same kind and
-   result (a miss wide right, a two-point pass broken up).
+     | Events | Real | Simulated | A: the writer | B: the engine | C: both |
+     |--------|-----:|----------:|--------------:|--------------:|--------:|
+     | Passes and spikes | 31,008 | 62,552 / 62,151 | 0.539 / 0.538 | 0.511 / 0.517 | 0.542 / 0.552 |
+     | Runs and kneels | 24,018 | 49,307 / 49,361 | 0.571 / 0.574 | 0.512 / 0.523 | 0.578 / 0.585 |
+     | Sacks and scrambles | 4,123 | 8,094 / 8,045 | 0.537 / 0.538 | 0.511 / 0.513 | 0.546 / 0.550 |
+     | Punts | 3,493 | 7,354 / 7,385 | 0.513 / 0.513 | 0.525 / 0.520 | 0.535 / 0.528 |
+     | Kickoffs | 4,966 | 9,866 / 9,742 | 0.516 / 0.517 | 0.501 / 0.496 | 0.516 / 0.513 |
+     | Field goals and tries | 4,420 | 8,603 / 8,558 | 0.510 / 0.508 | 0.526 / 0.537 | 0.536 / 0.549 |
+     | Flags | 4,418 | 8,308 / 8,411 | 0.542 / 0.543 | 0.539 / 0.552 | 0.569 / 0.577 |
+     | Timeouts | 3,570 | 7,140 / 7,037 | 0.502 / 0.502 | 0.544 / 0.553 | 0.545 / 0.555 |
+
+     Seed 0's simulated events, by how they were written: 99.1% of passes as drawn (0.7% told
+     from the log, 0.2% unread), 99.0% of runs (0.4%, 0.6%), 99.2% of sacks and 99.3% of
+     scrambles; 99.9% of flags (6 unread), 99.6% of punts (25 unread, 5 that would have flown
+     under 10 yards) and 99.5% of kickoffs (of the 48 free kicks after a safety, 46 a real one
+     moved; 4 unread). All 10,504 field goals, tries, kneels and spikes took a real one's
+     details.
+   - **What gives each side away** (the runs of words that weigh most):
+     - B, punts: "RECOVERED by OFF-#P". 0.77% of real punts are muffed and recovered by the
+       kicking side, which the engine doesn't play (gap 7).
+     - B, flags: "(Kick formation)", 0.41% of real flags, which come on tries and field goals
+       where the engine draws none; and "(Shotgun)", 71.0% and 70.8% of simulated flags
+       against 67.8% of real ones, as the pool's 2021–26 flags have it (gap 4).
+     - B, field goals and tries, and timeouts: the clock in a half's last seconds, as in step
+       1 (gap 2). And a blocked field goal is drawn only where nothing followed it: 1.0% and
+       1.2% of simulated field goals read "BLOCKED", 1.8% of real ones (gap 7).
+     - B, the rest: single yard lines, yards and clocks, near chance; snaps at (:00) (gap 2).
+       What the real plays bring comes about as often as in real games: two tacklers on 40.9%
+       and 40.8% of simulated runs (real 41.2%) and 10.9% of passes (11.5%), passes pushed
+       out of bounds 10.0% of the time (9.8%), punts fair caught 27.5% and 28.4% (27.8%),
+       kickoffs for a touchback 18.4% and 18.3% (18.7%).
+     - C: A's tells and B's together. The sentences the writer doesn't write yet ("was
+       injured during the play", "reported in as eligible"; step 4), and the texts written
+       from the log alone, which official ones never read like: "#P punts, Center-#P." with
+       no length (0.4% and 0.3% of simulated punts), "pass short to" (0.06% and 0.08% of
+       passes).
+   - **Speed and tests.**
+     - `describe` takes 4¼ minutes: the fit 45 seconds, the players' tables and replays 2¼
+       minutes, writing 27 seconds (step 1: 10; simulated events are now written from their
+       real plays) and the classifier 45.
+     - `tests/test_describe.py`: 16 simulated events written from the real plays behind them
+       (a catch drawn ten yards farther out, a touchdown run stopped short, a catch that now
+       scores, an interception whose return stays where it was, a punt from farther back, a
+       kickoff, a flag that wiped out a catch, one near a goal line, a play wiped out at the
+       1 that would have scored, a play the reader can't read, two tacklers as 2021 wrote
+       them, a field goal wide right, an extra point, a failed two-point try, a spike, and a
+       run the log alone writes); the same seed, the same text; the real game behind each;
+       and a real play the reader can't read written from its log alone too.
+       `tests/test_scrimmage.py`: each simulated snap, flag, punt and kickoff names a real
+       event of its kind that ended as it did, the rest none, and taking the sources out of
+       the pools changes no draw. The full suite passes (241 tests).
+   - **What's left.**
+     - Punts the kicking side recovers and blocked field goals that are returned or
+       recovered, which the engine doesn't play: gap 7. Flags on tries and kicks, which it
+       doesn't draw, and flags' formation as 2021–26 had it: gap 4. Field goals, timeouts
+       and snaps in a half's last seconds: gap 2.
+     - The reader leaves 0.2% of real passes and 0.6% of runs unread, written from their
+       logs alone on both sides: mostly aborted snaps and a note of who is at quarterback
+       (step 4's rows), and some rarer kicks (a punt downed by a team with no player named,
+       a blocked punt out of bounds, an onside kick nobody tried to return).
+     - Step 3 names the players; step 4 writes the sentences the writer doesn't yet.
+
 3. **Names.** Every player is named as the official text names them: jersey number, initial
    and surname, from the week's roster and the play-by-play's own spellings. That covers:
    - the passer, the target and the ball carrier, from the player layer, now recorded play by

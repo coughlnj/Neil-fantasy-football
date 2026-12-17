@@ -1244,6 +1244,10 @@ class GameModel:
     # A second play that succeeded (play_success) where the first had too replaces it only
     # this share of the time. 1: whenever it is better. See SWAP_SUCCESS.
     swap_success: float = 1.0
+    # The real events the pools hold, by the number in their "source" column (their row in
+    # the log fitted on): each one's game and play_id, so that a simulated event can be told
+    # from the real one it drew (phase 5 step 2). None: pools without sources.
+    sources: pd.DataFrame | None = None
 
 
 PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
@@ -1623,7 +1627,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "pen_yards": live["pen_yards"].to_numpy(np.int16), "air_yards": live["air_yards"].fillna(0).to_numpy(np.int16),
         "no_huddle": live["no_huddle"].to_numpy(np.int8), "shotgun": live["shotgun"].to_numpy(np.int8),
         "next_first": ((live["next_down"] == 1) & continues).to_numpy(np.int8),
-        "yl0": live["yl"].to_numpy(np.int16),
+        "yl0": live["yl"].to_numpy(np.int16), "source": live.index.to_numpy(np.int64),
     }
     if "target" in live:            # a pass thrown to a receiver (not thrown away), for players.Box
         columns["target"] = live["target"].fillna(0).to_numpy(np.int8)
@@ -1722,6 +1726,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "pen_yards": hail_rows["pen_yards"].to_numpy(np.int16), "air_yards": hail_rows["air_yards"].fillna(0).to_numpy(np.int16),
         "no_huddle": hail_rows["no_huddle"].to_numpy(np.int8), "shotgun": hail_rows["shotgun"].to_numpy(np.int8),
         "next_first": np.zeros(len(hail_rows), np.int8), "yl0": hail_rows["yl"].to_numpy(np.int16),
+        "source": hail_rows.index.to_numpy(np.int64),
         "play_action": look_tags(hail_rows)[0], "personnel": look_tags(hail_rows)[1],
         **({"target": hail_rows["target"].fillna(0).to_numpy(np.int8)} if "target" in hail_rows else {}),
     }, min_size=10)
@@ -1738,7 +1743,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     moved = np.where(flags["next_home_off"] == flags["home_off"], flags["yl"] - flags["next_yl"], flags["pen_yards"])
     moved = np.where(np.isfinite(moved), moved, flags["pen_yards"])
     penalties = build_pool(flag_bucket, 4, {
-        "yards": moved.astype(np.int16), "first_down": fresh.to_numpy(), "pre_snap": pre, "seconds": flag_seconds})
+        "yards": moved.astype(np.int16), "first_down": fresh.to_numpy(), "pre_snap": pre, "seconds": flag_seconds,
+        "source": flags.index.to_numpy(np.int64)})
     penalty_rate = float(len(flags) / (len(flags) + rp.sum()))
 
     # Punts: where the other side takes over, return touchdowns, time used.
@@ -1750,7 +1756,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     zone = np.searchsorted([50, 60, 70, 80], punted["yl"].to_numpy(), side="left")
     punts = build_pool(zone, 5, {"next_yl": punted["next_yl"].fillna(75).to_numpy(float), "return_td": returned.to_numpy(),
                                  "seconds": punted["elapsed"].fillna(9).clip(0, 25).to_numpy(float),
-                                 "penalty": punted["penalty"].to_numpy(np.int8)})
+                                 "penalty": punted["penalty"].to_numpy(np.int8),
+                                 "source": punted.index.to_numpy(np.int64)})
 
     # Kickoffs under the current rules: where the receiving team starts.
     ko = e[(e["event"] == "kickoff") & e["season"].isin(recent_seasons)]
@@ -1760,7 +1767,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     ko, rec_td, kept = ko[ok], rec_td[ok], kept[ok]
     kickoffs = {"start": ko["next_yl"].fillna(65).to_numpy(float), "return_td": rec_td.to_numpy(),
                 "recovered": kept.to_numpy(), "seconds": ko["elapsed"].fillna(0).clip(0, 15).to_numpy(float),
-                "penalty": ko["penalty"].to_numpy(np.int8)}
+                "penalty": ko["penalty"].to_numpy(np.int8), "source": ko.index.to_numpy(np.int64)}
 
     # Tries after touchdowns.
     pats = e[e["event"].isin(["extra_point", "two_point"]) & e["season"].isin(recent_seasons)]
@@ -1962,4 +1969,5 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      sack_game_sd=SACK_GAME_SD,
                      swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,
                      punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known,
-                     ending_beta=ending_beta, urgent_ending=urgent_ending, urgent_clock=urgent_clock)
+                     ending_beta=ending_beta, urgent_ending=urgent_ending, urgent_clock=urgent_clock,
+                     sources=log[["game", "play_id"]].copy() if "play_id" in log else None)

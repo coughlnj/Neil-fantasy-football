@@ -339,10 +339,7 @@ def _write(r: dict, d: dict, off: str, de: str) -> str:
         # A fumble, a lateral or a flag enforced where it was committed moves the ball after
         # the play's first part: the log's yards are then to where it ended up, and the
         # details have the first part's own.
-        moved = any(k in ("fumble", "lateral", "muff")
-                    or (k == "flag" and f.get("how") == "enforced" and np.isfinite(f.get("at", np.nan)))
-                    for k, f in d.get("after", []))
-        parts.append(_snap(r, play, off, de, kind, event, moved))
+        parts.append(_snap(r, play, off, de, kind, event, _moves(d.get("after", []))))
     elif kind in ("punt", "blocked_punt"):
         parts.append(_punt(r, play, off, de))
     elif kind == "kickoff":
@@ -584,10 +581,7 @@ def log_details(log: pd.DataFrame) -> list[dict]:
     tags = np.where(shotgun & hurry, "No Huddle, Shotgun",
                     np.where(shotgun, "Shotgun", np.where(hurry, "No Huddle", "")))
     event = log["event"].to_numpy()
-    same = log["game"].eq(log["game"].shift(-1)).to_numpy()
-    next_yl = np.where(same, log["yl"].shift(-1).to_numpy(float), np.nan)
-    flipped = same & (log["home_off"].shift(-1).to_numpy(float) != col("home_off"))
-    there = np.where(flipped, 100 - next_yl, next_yl)       # the next snap, in this event's frame
+    there, flipped = _next_snap(log)
     yl, air = col("yl"), col("air_yards")
     own = col("own_yards") if "own_yards" in log else col("yards")
     complete, pick, fumble = col("complete", 0) == 1, col("interception", 0) == 1, col("fumble_lost", 0) == 1
@@ -642,6 +636,15 @@ def log_details(log: pd.DataFrame) -> list[dict]:
     return out
 
 
+def _next_snap(log: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Where the next event of each event's game is, in this event's frame (NaN after a game's
+    last), and whether the other side has the ball then."""
+    same = log["game"].eq(log["game"].shift(-1)).to_numpy()
+    next_yl = np.where(same, log["yl"].shift(-1).to_numpy(float), np.nan)
+    flipped = same & (log["home_off"].shift(-1).to_numpy(float) != log["home_off"].to_numpy(float))
+    return np.where(flipped, 100 - next_yl, next_yl), flipped
+
+
 def _return(at: float, there: float, scored: bool) -> list:
     """A return after a turnover at `at` (this event's frame) to where the next snap is: run
     back toward the offence's own goal line, up the frame."""
@@ -650,6 +653,418 @@ def _return(at: float, there: float, scored: bool) -> list:
     if not (np.isfinite(at) and np.isfinite(there)):
         return []
     return [("carry", {"yards": there - at, "end": there})]
+
+
+# --------------------------------------------------------------------------- simulated events
+# A simulated snap, flag, punt or kickoff was drawn from a real one (the log's `source`, a row
+# of `sources`): it is written with that play's details, moved to where the simulated game
+# had it. Field goals, tries, kneels and spikes, which the engine plays from models, take the
+# details of a real one of the same kind and result.
+KINDS = {"pass": ("catch", "incomplete", "pick"), "run": ("run",), "sack": ("sack",), "scramble": ("scramble",),
+         "punt": ("punt", "blocked_punt"), "kickoff": ("kickoff",)}
+MODELLED = ("field_goal", "extra_point", "two_point", "kneel", "spike")
+SOURCE_COLUMNS = ["game", "season", "event", "offence", "defence", "yl", "yards", "touchdown", "safety", "fg_made",
+                  "kick_distance", "xp_good", "two_pt_good", "desc"]
+NAMED = ("passer", "target", "carrier", "interceptor", "kicker", "punter", "center", "holder", "fc", "downer",
+         "blocker", "by", "muffer", "player")
+FREE = ("tk", "hit", "defended", "forced", "res")          # free text that may name players
+SPOT_KEYS = ("end", "at", "touched", "out", "out2", "kfrom", "impetus", "tbspot", "land")
+PLAIN_TAGS = (None, "Shotgun", "No Huddle", "No Huddle, Shotgun")
+SHORTEST_PUNT = 10              # a punt moved shorter than this (and than it was) is written from the log
+# Two tacklers after a play's yards, "for 3 yards (A; B)". Since 2025 the official text
+# writes them "(A, B)" after a loss and "(A; B)" otherwise; before, either way.
+TWO_TACKLERS = re.compile(rf"for (-?)(?:\d+ yards?|no gain) \({NAME}([;,]) {NAME}")
+
+
+def _unnamed(x):
+    """Details with the real play's players left out (#P): a simulated game has its own."""
+    if isinstance(x, dict):
+        return {k: UNKNOWN if k in NAMED and isinstance(v, str) else MASK_NAME.sub(UNKNOWN, v)
+                if k in FREE and isinstance(v, str) else _unnamed(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return type(x)(_unnamed(v) for v in x)
+    return x
+
+
+def _spot_key(k, v) -> bool:
+    return k in SPOT_KEYS and isinstance(v, (int, float, np.floating)) and not isinstance(v, bool)
+
+
+def _shifted(x, delta: float):
+    """Details with every spot moved `delta` yards along the log's frame."""
+    if isinstance(x, (list, tuple)):
+        return type(x)(_shifted(v, delta) for v in x)
+    if not isinstance(x, dict):
+        return x
+    out = {k: v + delta if _spot_key(k, v) else _shifted(v, delta) for k, v in x.items()}
+    if delta and "at_text" in out:
+        out["at_text"] = None                 # written from the spot again ("end zone" when in it)
+    return out
+
+
+def _spots(x) -> list:
+    if isinstance(x, (list, tuple)):
+        return [s for v in x for s in _spots(v)]
+    if not isinstance(x, dict):
+        return []
+    return [float(v) for k, v in x.items() if _spot_key(k, v)] + [s for v in x.values() for s in _spots(v)]
+
+
+def _tag(real: str | None, hurry: bool) -> str | None:
+    """A simulated snap's formation: whether the real play was in the shotgun, and whether
+    the simulated offence hurried. A kick's formation and the rarer ones stay as they were."""
+    if real not in PLAIN_TAGS:
+        return real
+    gun = real in ("Shotgun", "No Huddle, Shotgun")
+    return "No Huddle, Shotgun" if gun and hurry else "Shotgun" if gun else "No Huddle" if hurry else None
+
+
+def _moves(after: list) -> bool:
+    """Whether the ball moved after the play's first part (as `_write` has it)."""
+    return any(k in ("fumble", "lateral", "muff")
+               or (k == "flag" and f.get("how") == "enforced" and np.isfinite(f.get("at", np.nan))) for k, f in after)
+
+
+def _read(event: str, d: dict, complete: float = np.nan, pick: float = np.nan) -> bool:
+    """Whether a real play's details (`parse`) read as an event of its kind: a flag on a
+    flag, and a pass that ended as its log has it (`complete`, `pick`). An event whose real
+    play doesn't is written from its log alone, real or simulated, so that what the reader
+    misses reads alike on both sides of the measure."""
+    if event == "penalty":
+        return any(k == "flag" for k, _ in d["after"])
+    if event not in KINDS and event not in MODELLED:
+        return True                                     # timeouts are written from the log
+    p = d["play"]
+    if p is None or p["kind"] not in KINDS.get(event, (event,)):
+        return False
+    return event != "pass" or p["kind"] == ("pick" if pick == 1 else "catch" if complete == 1 else "incomplete")
+
+
+def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts: dict | None = None) -> list[dict]:
+    """The details of each simulated event (a simulated log with `source`) from the real one
+    behind it. `sources` holds the real events by their number in `source` (model.sources
+    joined to the real log and its play-by-play's `desc`, SOURCE_COLUMNS).
+
+    - A snap keeps its real play's details, moved to the simulated spot. From a turnover on,
+      the engine snaps where the real play's next snap was, so what followed the turnover
+      stays where it was. A play that ended differently (a touchdown from farther out, one
+      stopped short, a safety) keeps the play's look (direction, length, the hits) and is
+      told from the log.
+    - A flag keeps its kind, who committed it and the formation; the play it wiped out moves
+      to the simulated spot (a touchdown if it now reaches the goal line).
+    - A punt lands where the real one did, from the simulated line; a kickoff is the real one
+      (the simulated game snaps where it did), and a free kick after a safety is a real one,
+      moved to where the simulated game snaps next.
+    - Field goals, tries, kneels and spikes take a real one's of the same kind and result
+      (and a field goal's of about the same length) from the simulated game's season, drawn
+      with `seed`.
+
+    Two tacklers are written "(A, B)" or "(A; B)" as the simulated game's season writes them
+    (after a loss or not). An event whose real play isn't read, or doesn't match the log, is
+    written from its log alone (log_details), as a real one is (`_read`). Each event's details
+    name the real event they come from ("source", a row of `sources`). `counts`, when given,
+    gathers how each event was written."""
+    log = log.reset_index(drop=True)
+    n = len(log)
+    base = log_details(log)
+
+    def col(c, fill=np.nan):
+        return log[c].to_numpy(float) if c in log else np.full(n, fill)
+
+    event, source = log["event"].to_numpy(), col("source")
+    there, _ = _next_snap(log)
+    rows = log.reindex(columns=["yl", "own_yards", "touchdown", "safety", "complete", "interception", "fumble_lost",
+                                "def_td", "pen_yards", "no_huddle", "fg_made", "kick_distance", "xp_good",
+                                "two_pt_good"]).to_numpy(float)
+    # A kickoff right after a safety is the free kick (timeouts between them aside).
+    plays = log[log["event"] != "timeout"]
+    after_safety = plays["game"].eq(plays["game"].shift(1)) & plays["safety"].shift(1).eq(1)
+    free_kick = np.zeros(n, dtype=bool)
+    free_kick[plays.index[after_safety.to_numpy() & (plays["event"] == "kickoff").to_numpy()]] = True
+
+    real = sources.reindex(columns=SOURCE_COLUMNS)
+    real_event, real_yl = real["event"].to_numpy(), real["yl"].to_numpy(float)
+    real_yards, real_td = real["yards"].to_numpy(float), real["touchdown"].to_numpy(float) == 1
+    real_sf = real["safety"].to_numpy(float) == 1
+    desc, off, de = real["desc"].to_numpy(), real["offence"].to_numpy(), real["defence"].to_numpy()
+    # Each simulated game's season (the latest real one after it), and how each season wrote
+    # two tacklers.
+    real_season = real["season"].to_numpy(float)
+    latest = np.nanmax(real_season) if np.isfinite(real_season).any() else np.nan
+    season = pd.to_numeric(log["game"].astype(str).str.split("_").str[0], errors="coerce").to_numpy(float)
+    season = np.fmin(season, latest)
+    style = _tackle_style(real)
+    parsed: dict = {}
+
+    def details(j):
+        if j not in parsed:
+            parsed[j] = _unnamed(parse(desc[j], off[j], de[j]))
+        return parsed[j]
+
+    rng = np.random.default_rng(seed)
+    pools = _real_tries(real) if np.isin(event, MODELLED).any() or free_kick.any() else {}
+    out = []
+    for i in range(n):
+        ev, how, d = event[i], "log", None
+        (yl, own, td, sf, complete, pick, fumble, def_td, pen, hurry, fg_made, kick_distance, xp_good,
+         two_pt_good) = rows[i]
+        j = int(source[i]) if np.isfinite(source[i]) else -1
+        if 0 <= j < len(real) and real_event[j] == ev and isinstance(desc[j], str):
+            r = details(j)
+            p = r["play"]
+            head = {"tag": _tag(r["tag"], hurry == 1), "clock": r.get("clock", True)}
+            delta = yl - real_yl[j]
+            if not _read(ev, r, complete, pick):
+                how = "unread"
+            elif ev in ("pass", "run", "sack", "scramble"):
+                if pick == 1 or fumble == 1:
+                    # The engine snaps next where the real play's next snap was: what followed
+                    # the turnover stays where it was, and only the play's first part moves.
+                    if p["kind"] == "pick" or 0 < yl - p.get("yards", 0.0) < 100:
+                        d, how = {**head, "play": p, "after": r["after"]}, "as drawn"
+                    else:
+                        d, how = _told_from_log(r, rows[i], head, delta, there[i]), "told from the log"
+                else:
+                    moved = _moves(r["after"])
+                    if td == real_td[j] and sf == real_sf[j] and (
+                            (td == 1 and not moved) or (np.isfinite(own) and np.isfinite(real_yards[j])
+                                                        and round(own) == round(real_yards[j]))):
+                        d = {**head, **_shifted({"play": p, "after": r["after"]}, delta)}
+                        if all(0 <= s <= 100 for s in _spots(d["after"]) if np.isfinite(s)):
+                            how = "as drawn"
+                        else:
+                            d = None
+                    if d is None:
+                        d, how = _told_from_log(r, rows[i], head, delta, there[i]), "told from the log"
+            elif ev == "penalty":
+                d, how = _flag_from(r, head, yl, delta, pen), "as drawn"
+            elif ev == "punt":
+                if p["kind"] == "punt" and p["dist"] + delta < min(SHORTEST_PUNT, p["dist"]):
+                    how = "punt too short"
+                else:
+                    if p["kind"] == "punt":
+                        p = {**p, "dist": p["dist"] + delta}
+                    d = {"tag": r["tag"], "clock": r.get("clock", True), "play": p, "after": r["after"]}
+                    how = "as drawn"
+            elif ev == "kickoff":
+                if free_kick[i]:
+                    d = _free_kick(pools.get("free_kick"), there[i], td == 1, rng)
+                    how = "free kick" if d is not None else "log"
+                    if d is None and base[i]["play"] is not None:      # from the 20, as the log has it
+                        d = {**base[i], "play": {**base[i]["play"], "kfrom": 20.0}}
+                else:
+                    d, how = {"tag": r["tag"], "clock": r.get("clock", False), "play": p, "after": r["after"]}, \
+                        "as drawn"
+        elif ev in MODELLED and pools.get(ev):
+            result = {"field_goal": fg_made, "extra_point": xp_good, "two_point": two_pt_good}.get(ev, 1.0)
+            d = _like(pools[ev], result == 1, kick_distance if ev == "field_goal" else np.nan, season[i], rng)
+            how = "like a real one" if d is not None else "log"
+        if how in ("as drawn", "told from the log"):
+            d = {**d, "source": j}
+        if d is not None and "source" in d and style:
+            d = _restyled(d, style, real_season[d["source"]], season[i], rng)
+        if counts is not None:
+            counts[(ev, how)] = counts.get((ev, how), 0) + 1
+        out.append(d if d is not None else base[i])
+    return out
+
+
+def _tackle_style(real: pd.DataFrame) -> dict:
+    """By (season, after a loss), the share of two tacklers the official text wrote "(A, B)"
+    rather than "(A; B)"."""
+    m = (real["desc"].notna() & real["season"].notna()).to_numpy()
+    found = real["desc"][m].str.extractall(TWO_TACKLERS)
+    if found.empty:
+        return {}
+    seasons = real["season"][m].astype(float).reindex(found.index.get_level_values(0)).to_numpy()
+    table = pd.DataFrame({"season": seasons, "loss": found[0].eq("-").to_numpy(), "comma": found[1].eq(",").to_numpy()})
+    return table.groupby(["season", "loss"])["comma"].mean().to_dict()
+
+
+def _restyled(d: dict, style: dict, then: float, now: float, rng: np.random.Generator) -> dict:
+    """A real play's two tacklers (and its returners') written "(A, B)" or "(A; B)" as often
+    as the simulated season writes them, after a loss or not (`style`, _tackle_style); `then`
+    is the real play's season, `now` the simulated game's."""
+    def fix(x):
+        tk = x.get("tk") if isinstance(x, dict) else None
+        if not isinstance(tk, str) or not ("; " in tk or ", " in tk):
+            return x
+        loss = _num(x.get("yards")) < 0
+        a, b = style.get((then, loss), np.nan), style.get((now, loss), np.nan)
+        comma = ", " in tk
+        # Of those written one way then, the share the simulated season writes the other way.
+        if comma and b < a:
+            flip = 1 - b / a
+        elif not comma and b > a:
+            flip = (b - a) / (1 - a)
+        else:
+            flip = 0.0
+        if not flip > 0 or rng.random() >= flip:
+            return x
+        return {**x, "tk": tk.replace(", ", "; ") if comma else tk.replace("; ", ", ")}
+
+    if not (np.isfinite(then) and np.isfinite(now)) or then == now:
+        return d
+    return {**d, "play": fix(d.get("play")),
+            "after": [(k, fix(f) if k in ("carry", "lateral") else f) for k, f in d.get("after", [])]}
+
+
+def _told_from_log(r: dict, row, head: dict, delta: float, there: float) -> dict:
+    """A simulated snap that ended unlike the real play it drew (a touchdown from farther
+    out, one stopped short, a safety): the play's look from the real one (its kind, length,
+    side, direction, hits and passes defended, how it went out of bounds), how it ended from
+    the log, a tackler where the ball carrier was stopped in the field, and the real flags
+    that still fall in the field."""
+    yl, own, td, sf, _, _, fumble, def_td = row[:8]
+    p = r["play"]
+    play = {k: p[k] for k in ("kind", "passer", "target", "carrier", "interceptor", "length", "side", "dir", "hit",
+                              "defended") if k in p}
+    end = yl - own
+    if p["kind"] in ("catch", "run", "scramble", "sack"):
+        play.update(yards=own, td=td == 1, safety=sf == 1)
+        if td != 1:
+            # Stopped short of the goal line: by a tackler, unless he ran out of bounds.
+            play["ob"] = p.get("ob")
+            alone = play["ob"] and sf != 1 and p["kind"] != "sack"
+            play["tk"] = p.get("tk") or (None if alone else UNKNOWN)
+    after = []
+    if fumble == 1:
+        lost = next((f for k, f in r["after"] if k == "fumble"), {})
+        after.append(("fumble", {**{k: lost[k] for k in ("carrier", "forced", "hit") if k in lost},
+                                 "recovery": {"side": "def", "cap": "RECOVERED", "at": end}}))
+        after += _return(end, there, def_td == 1)
+    for k, f in r["after"]:
+        if k == "flag":
+            # A flag enforced at a spot moved the ball after a play that didn't score.
+            f = _shifted(f, delta)
+            if not np.isfinite(f.get("at", np.nan)) or (1 <= f["at"] <= 99 and td != 1):
+                after.append(("flag", f))
+    return {**head, "play": play, "after": after}
+
+
+def _flag_from(r: dict, head: dict, yl: float, delta: float, pen: float) -> dict:
+    """A simulated flag from the real one: its kind, who committed it, whether it was declined
+    or offset, and the play it wiped out, moved to the simulated spot. The yards are the
+    simulated game's where it moved the ball otherwise (near a goal line)."""
+    d = {**head, **_shifted({"play": r["play"], "after": r["after"]}, delta)}
+    p = d["play"]
+    if p is not None and p["kind"] in ("catch", "run", "scramble", "sack", "kneel"):
+        yards = p.get("yards", 0.0)
+        if p["kind"] != "sack" and yl - yards <= 0:
+            # It would have reached the goal line from here.
+            d["play"] = {**{k: v for k, v in p.items() if k not in ("tk", "ob")}, "yards": yl, "td": True, "null": True}
+        elif p.get("td"):
+            # A touchdown from closer in, wiped out: from here it stops short.
+            d["play"] = {**p, "td": False, "null": False, "tk": p.get("tk") or UNKNOWN}
+        elif yl - yards >= 100:
+            d["play"] = {**p, "yards": yl - 99}
+    elif p is not None and p["kind"] == "pick" and np.isfinite(p.get("at", np.nan)):
+        d["play"] = {**p, "at": min(p["at"], 99.0)}
+    after, enforced = [], []
+    for k, f in d["after"]:
+        if k == "flag":
+            f = dict(f)
+            if f.get("where") == "in End Zone" or f.get("safety"):
+                f.update(where=None, safety=False, at=yl)          # the engine has no safety from a flag
+            if np.isfinite(f.get("at", np.nan)):
+                f["at"] = float(np.clip(f["at"], 1, 99))
+            if f.get("how") == "enforced":
+                enforced.append(f)
+        elif k in ("carry", "lateral") and np.isfinite(f.get("end", np.nan)):
+            f = {**f, "end": float(np.clip(f["end"], 1, 99))}
+        after.append((k, f))
+    moved = int(round(abs(pen)))
+    if len(enforced) == 1 and moved and enforced[0]["y"] != moved:
+        enforced[0]["y"] = moved
+    d["after"] = after
+    return d
+
+
+def _real_tries(real: pd.DataFrame) -> dict:
+    """Real field goals, tries, kneels and spikes read whole (every sentence; after the play
+    only flags that didn't move the ball), by kind: their details, result (made, good) and a
+    field goal's length; and the real free kicks after a safety that were returned (no flag,
+    no muff), with the return's end."""
+    pools: dict = {}
+    events = real["event"].to_numpy()
+    for ev in MODELLED:
+        idx = np.flatnonzero(events == ev)
+        keep, result, dist, seasons = [], [], [], []
+        for j in idx:
+            d = _unnamed(parse(real["desc"].iat[j], real["offence"].iat[j], real["defence"].iat[j]))
+            p = d["play"]
+            # Read whole, and nothing after the play but flags that didn't move the ball.
+            still = all(k == "flag" and not f.get("noplay") and not np.isfinite(f.get("at", np.nan))
+                        for k, f in d["after"])
+            if p is None or p["kind"] != ev or d["other"] or not still or p.get("recovery"):
+                continue
+            if ev == "field_goal":
+                made = real["fg_made"].iat[j] == 1
+                if made != (p.get("res") == "GOOD"):
+                    continue
+            elif ev == "extra_point":
+                made = real["xp_good"].iat[j] == 1
+                if made != (p.get("res") == "GOOD"):
+                    continue
+            elif ev == "two_point":
+                made = real["two_pt_good"].iat[j] == 1
+                if made != p.get("good", not made) or "how" not in p:
+                    continue
+            else:
+                made = True
+            keep.append({"tag": d["tag"], "clock": d.get("clock", ev not in NO_CLOCK), "play": p,
+                         "after": d["after"], "source": int(j)})
+            result.append(made)
+            dist.append(float(real["kick_distance"].iat[j]) if ev == "field_goal" else np.nan)
+            seasons.append(float(real["season"].iat[j]))
+        pools[ev] = (keep, np.array(result, dtype=bool), np.array(dist), np.array(seasons))
+    kicks, ends = [], []
+    for j in np.flatnonzero(events == "kickoff"):
+        d = _unnamed(parse(real["desc"].iat[j], real["offence"].iat[j], real["defence"].iat[j]))
+        p = d["play"]
+        if (p is None or p["kind"] != "kickoff" or p.get("kfrom") != 20 or p.get("onside") or p.get("res")
+                or d["other"] or [k for k, _ in d["after"]] != ["carry"]):
+            continue
+        c = d["after"][0][1]
+        if c.get("td") or not np.isfinite(c.get("end", np.nan)) or not isinstance(p.get("land"), float):
+            continue
+        kicks.append({**d, "source": int(j)})
+        ends.append(c["end"])
+    pools["free_kick"] = (kicks, np.array(ends))
+    return pools
+
+
+def _like(pool, result: bool, dist: float, season: float, rng: np.random.Generator) -> dict | None:
+    """A real one's details, of the same result and from `season` where it has any (and, for
+    a field goal, about as long)."""
+    keep, results, dists, seasons = pool
+    idx = np.flatnonzero(results == result)
+    if (seasons[idx] == season).any():
+        idx = idx[seasons[idx] == season]
+    if np.isfinite(dist):
+        for width in (2, 4, 8, 16):
+            near = idx[np.abs(dists[idx] - dist) <= width]
+            if len(near):
+                idx = near
+                break
+    return keep[int(rng.choice(idx))] if len(idx) else None
+
+
+def _free_kick(pool, there: float, scored: bool, rng: np.random.Generator) -> dict | None:
+    """A free kick after a safety: a real one returned, moved to where the simulated game snaps
+    next (the engine plays it as a kickoff landing 12 yards farther downfield)."""
+    if pool is None or not len(pool[0]) or scored or not np.isfinite(there):
+        return None
+    kicks, ends = pool
+    j = int(rng.integers(len(kicks)))
+    move = there - ends[j]
+    d = kicks[j]
+    p = {**d["play"], **{k: d["play"][k] + move for k in ("land", "impetus") if k in d["play"]}}
+    p["dist"] = p["land"] - p["kfrom"]
+    if not (SHORTEST_PUNT <= p["dist"] and p["land"] < 100):
+        return None
+    return {"tag": d["tag"], "clock": d.get("clock", False), "play": p, "after": _shifted(d["after"], move),
+            "source": d["source"]}
 
 
 def mask(text: str, off: str, de: str) -> str:
@@ -665,7 +1080,7 @@ def mask(text: str, off: str, de: str) -> str:
 GROUPS = {"passes": ("pass", "spike"), "runs": ("run", "kneel"), "sacks and scrambles": ("sack", "scramble"),
           "punts": ("punt",), "kickoffs": ("kickoff",), "kicks and tries": ("field_goal", "extra_point", "two_point"),
           "flags": ("penalty",), "timeouts": ("timeout",)}
-COMPARISONS = {"A": ("official", "full"), "B": ("log", "log"), "C": ("official", "log")}
+COMPARISONS = {"A": ("official", "full"), "B": ("full", "full"), "C": ("official", "full")}
 
 
 def sim_teams(log: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
@@ -680,24 +1095,39 @@ def sim_teams(log: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 def real_texts(log: pd.DataFrame) -> pd.DataFrame:
     """Real events (a log with `offence`, `defence` and the official `desc`) as text, names and
     teams masked: the official description, the writer's from the log and the details the
-    description holds ('full'), and the writer's from the log alone ('log')."""
+    description holds ('full'; from the log alone where the play isn't read, as for a
+    simulated event: `_read`), and the writer's from the log alone ('log')."""
     log = log[log["offence"].notna() & log["defence"].notna()].reset_index(drop=True)
     off, de = log["offence"].to_numpy(), log["defence"].to_numpy()
-    full = write(log, [parse(s, o, e) for s, o, e in zip(log["desc"], off, de)], off, de)
-    alone = write(log, log_details(log), off, de)
+    base = log_details(log)
+    ended = [log[c].to_numpy(float) if c in log else np.full(len(log), np.nan) for c in ("complete", "interception")]
+    details = [parse(s, o, e) for s, o, e in zip(log["desc"], off, de)]
+    details = [d if _read(ev, d, c, k) else b for d, b, ev, c, k in zip(details, base, log["event"], *ended)]
+    full = write(log, details, off, de)
+    alone = write(log, base, off, de)
     official = [mask(s if isinstance(s, str) else "", o, e) for s, o, e in zip(log["desc"], off, de)]
     return pd.DataFrame({"game": log["game"], "event": log["event"], "official": official,
                          "full": [mask(s, o, e) for s, o, e in zip(full, off, de)],
                          "log": [mask(s, o, e) for s, o, e in zip(alone, off, de)]})
 
 
-def sim_texts(log: pd.DataFrame) -> pd.DataFrame:
-    """Simulated events as the writer has them from their log alone, names and teams masked."""
+def sim_texts(log: pd.DataFrame, sources: pd.DataFrame | None = None, seed: int = 0,
+              counts: dict | None = None) -> pd.DataFrame:
+    """Simulated events as text, names and teams masked: the writer's from their log and the
+    real plays behind them ('full', with `sources`: sim_details; 'real_game' the game of the
+    real play each one's details come from), and from their log alone ('log')."""
     log = log.reset_index(drop=True)
     off, de = sim_teams(log)
     alone = write(log, log_details(log), off, de)
-    return pd.DataFrame({"game": log["game"], "event": log["event"],
-                         "log": [mask(s, o, e) for s, o, e in zip(alone, off, de)]})
+    out = {"game": log["game"], "event": log["event"], "log": [mask(s, o, e) for s, o, e in zip(alone, off, de)]}
+    if sources is not None:
+        details = sim_details(log, sources, seed, counts)
+        full = write(log, details, off, de)
+        out["full"] = [mask(s, o, e) for s, o, e in zip(full, off, de)]
+        drawn = np.array([d.get("source", -1) for d in details])
+        games = sources.reindex(columns=["game"])["game"].to_numpy(object)
+        out["real_game"] = np.where(drawn >= 0, games[np.maximum(drawn, 0)], None)
+    return pd.DataFrame(out)
 
 
 def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows: int = 20000, paired: bool = False,
@@ -746,23 +1176,32 @@ def measure(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed: int = 0
 
     - A: official descriptions against the writer's text of the same real events, from their
       log and their details: what the writer misses;
-    - B: the writer's text of real events against its text of simulated ones, both from
-      their logs alone: what the engine misses, as the text shows it;
+    - B: the writer's text of real events against its text of simulated ones, each from its
+      log and the details of the real play (for a simulated event, the one behind it): what
+      the engine misses, as the text shows it;
     - C: official descriptions against the writer's text of simulated events: both together.
 
+    Each game's texts are kept in one fold, and so are a simulated event's and the real
+    play's whose details it took (`real_game`): a real play can't be learned on one side and
+    met again, copied, on the other. Simulated texts without the real plays behind them are
+    compared as written from their logs alone (B against the real ones written so too).
     Returns a table of AUCs (and their sd over folds) by group, and the word sequences that
     most tell each side apart, by (group, comparison)."""
     rows, words = [], {}
+    full = "full" in sim
     for group, events in GROUPS.items():
         r, s = real[real["event"].isin(events)], sim[sim["event"].isin(events)]
         row = {"group": group, "real": len(r), "sim": len(s)}
+        fold = "sim:" + s["game"].astype(str)
+        if "real_game" in s:
+            fold = fold.where(s["real_game"].isna(), s["real_game"].astype(str))
         for name, (left, right) in COMPARISONS.items():
             if name == "A":
                 out = text_test(r[left], r[right], r["game"], r["game"], folds, seed, max_rows, paired=True)
             else:
-                b = s if right in s else r
-                out = text_test(r[left], b[right], "real:" + r["game"].astype(str), "sim:" + b["game"].astype(str),
-                                folds, seed, max_rows)
+                if not full:
+                    left, right = ("log" if left == "full" else left), "log"
+                out = text_test(r[left], s[right], r["game"].astype(str), fold, folds, seed, max_rows)
             row[name], row[f"{name}_sd"] = out["auc"], out["auc_sd"]
             words[(group, name)] = (out["a"], out["b"])
         rows.append(row)

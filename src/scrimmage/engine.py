@@ -31,10 +31,11 @@ LOG_COLUMNS = ["game", "qtr", "clock", "half_sec", "game_sec", "home_off", "off_
                "event", "by_off", "down", "togo", "yl", "yards", "complete", "interception", "fumble_lost", "touchdown",
                "def_td", "safety", "oob", "first_down", "penalty", "pen_yards", "fg_made", "kick_distance", "xp_good",
                "two_pt_good", "no_huddle", "shotgun", "play_action", "personnel", "clock_before", "air_yards",
-               "touchback", "pre_snap", "own_yards"]
+               "touchback", "pre_snap", "own_yards", "source"]
 # NaN where an event has none. `yards` is where the next snap is (penalties after the play
-# included); `own_yards` the play's own, as the official play-by-play counts them.
-UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel", "own_yards")
+# included); `own_yards` the play's own, as the official play-by-play counts them; `source`
+# the real event a snap, flag, punt or kickoff was drawn from (its number in model.sources).
+UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel", "own_yards", "source")
 STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards", "pass_td", "interceptions", "sacks",
          "rush_att", "rush_yards", "rush_td", "fumbles_lost", "fg_att", "fg_made", "punts", "return_td", "defence_td",
          "safeties", "timeouts"]
@@ -389,7 +390,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         start[safety_kick] = np.clip(start[safety_kick] - 12, 30, 80)
         ret, kept, secs = ko["return_td"][row], ko["recovered"][row], ko["seconds"][row]
         record(g, "kickoff", touchdown=ret.astype(int), touchback=(secs == 0).astype(int), clock_before=STOPPED,
-               penalty=ko["penalty"][row])
+               penalty=ko["penalty"][row], source=ko["source"][row] if "source" in ko else np.nan)
         free_kick[g] = False
         last_off[g] = -1
         crossed = run_clock(g, secs)
@@ -727,7 +728,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             moved = yl[k] - spot
             fresh = model.penalties.columns["first_down"][row] | (moved >= togo[k])
             record(k, "penalty", penalty=1, pen_yards=moved, first_down=fresh.astype(int), pre_snap=pre.astype(int),
-                   clock_before=state[flag], no_huddle=hurry[flag].astype(int))
+                   clock_before=state[flag], no_huddle=hurry[flag].astype(int),
+                   source=model.penalties.columns["source"][row] if "source" in model.penalties.columns else np.nan)
             crossed = run_clock(k, model.penalties.columns["seconds"][row])
             togo[k] -= moved
             yl[k] = spot
@@ -757,7 +759,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             k, t = g[punt], off[punt]
             row = model.punts.draw(np.searchsorted([50, 60, 70, 80], yl[k], side="left"), rng.random(len(k)))
             back = model.punts.columns["return_td"][row]
-            record(k, "punt", def_td=back.astype(int), clock_before=state[punt], penalty=model.punts.columns["penalty"][row])
+            record(k, "punt", def_td=back.astype(int), clock_before=state[punt], penalty=model.punts.columns["penalty"][row],
+                   source=model.punts.columns["source"][row] if "source" in model.punts.columns else np.nan)
             stats["punts"][t, k] += 1
             run_clock(k, model.punts.columns["seconds"][row])
             cstate[k] = STOPPED
@@ -902,7 +905,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
                def_td=house.astype(int), safety=safety.astype(int), oob=oob, first_down=first.astype(int), penalty=penalty,
                pen_yards=column("pen_yards"), air_yards=column("air_yards"), no_huddle=hurry.astype(int),
                shotgun=column("shotgun"), play_action=column("play_action").astype(float),
-               personnel=column("personnel").astype(float), clock_before=state, own_yards=own)
+               personnel=column("personnel").astype(float), clock_before=state, own_yards=own,
+               source=column("source").astype(float))
         add_box(k, t, event, gain, complete, intercepted, fumbled, scored)
         if on_play is not None:
             on_play(k, t, {"event": event, "complete": complete, "interception": intercepted, "fumble_lost": fumbled,

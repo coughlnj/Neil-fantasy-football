@@ -1,3 +1,4 @@
+import copy
 import os
 
 import numpy as np
@@ -148,6 +149,31 @@ def test_the_log_keeps_each_plays_own_yards(fitted):
     assert (plain["own_yards"] == plain["yards"]).mean() > 0.99
     flagged = snaps[(snaps["penalty"] == 1) & (snaps["pen_yards"] != 0)]
     assert (flagged["own_yards"] != flagged["yards"]).mean() > 0.5
+
+
+def test_the_log_names_the_real_play_behind_each_event(fitted):
+    events, model = fitted
+    stats, log = simulate(model, 60, np.random.default_rng(7), quality=(0.1, -0.1), log_games=60)
+    drawn = log["event"].isin(["pass", "run", "sack", "scramble", "penalty", "punt", "kickoff"])
+    assert log.loc[drawn, "source"].notna().all() and log.loc[~drawn, "source"].isna().all()
+    # Each is a real event of its kind: its row in the log the model was fitted on.
+    assert (model.sources["play_id"].to_numpy() == events["play_id"].to_numpy()).all()
+    real = events.loc[log.loc[drawn, "source"].astype(int)]
+    assert (real["event"].to_numpy() == log.loc[drawn, "event"].to_numpy()).all()
+    # A snap ends as the real play did.
+    snaps = log[log["event"].isin(["pass", "run", "sack", "scramble"])]
+    real = events.loc[snaps["source"].astype(int)]
+    for c in ("complete", "interception", "fumble_lost"):
+        assert (real[c].to_numpy() == snaps[c].to_numpy()).all()
+    # Pools without their sources play the same games.
+    bare = copy.deepcopy(model)
+    for pool in (bare.plays, bare.hail, bare.penalties, bare.punts):
+        del pool.columns["source"]
+    del bare.kickoffs["source"]
+    again, plain = simulate(bare, 60, np.random.default_rng(7), quality=(0.1, -0.1), log_games=60)
+    assert all(np.array_equal(stats[k], again[k]) for k in stats)
+    assert plain["source"].isna().all()
+    pd.testing.assert_frame_equal(log.drop(columns="source"), plain.drop(columns="source"))
 
 
 def test_run_out():
