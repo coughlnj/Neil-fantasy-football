@@ -5110,7 +5110,7 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
      correlations are within 2 sd of real (22 in the run before the fix). What's left is gap 6
      and phase 4's means.
 
-### Phase 4: markets and projections
+### Phase 4: markets and projections (done; step 5 waits for a props key)
 
 Phase 3 made players' points spread and move together as real ones' do; this phase sets where
 each player's points are centred. A slate gives every player a projection (ETR's mean, floor
@@ -5921,15 +5921,94 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
    their chance of going over (passing, rushing and receiving yards; receptions; attempts;
    touchdowns). They become targets for the lines behind the player's points, as step 2's
    projection is for the points. Needs an odds feed with props: The Odds API's needs an API
-   key, and nflverse has none. Without one this step waits, and the phase closes without it (no
-   key as of 16 December 2026).
+   key, and nflverse has none. Without one this step waits: the phase closed without it on 17
+   December 2026, and the step runs once a key is on hand.
 
 ### Phase 5: a play-by-play that reads like the real one
 
-- Descriptions in the official style, for example "(12:34) (Shotgun) J.Allen pass
-  short right to K.Coleman to BUF 45 for 8 yards (T.Smith)." This includes formation,
-  tacklers and penalty text.
-- Measure: a classifier on the description text.
+Phases 1 to 4 made Scrimmage's games play like real ones; this phase makes them read like
+them. The official play-by-play describes each play in a line of set phrases, for example
+"(12:34) (Shotgun) 17-J.Allen pass short right to 0-K.Coleman to BUF 45 for 8 yards
+(23-T.Smith)." Scrimmage's log holds what the engine plays: the clock, the down, the yards, how
+the play ended and the offence's look. It doesn't hold who threw to whom, which way a run went,
+who made the tackle or what a flag was for. This phase writes every simulated event in the
+official style. It changes how games read, not how they play: the engine's draws stay as they
+are, and each step's tests play games before and after it and get the same numbers.
+
+Measured with `python -m scrimmage describe` (step 1). It writes the descriptions of the
+2025–26 regular-season games, each replayed twice with its line, each team's habits and the
+players who played in it, as `players` does. Then a text classifier (logistic regression on the
+words of each description and their pairs and triples, each game kept in one fold, as in
+`check`) tries to tell real from simulated. There are three comparisons, each by event type
+(passes, runs, sacks and scrambles, punts, kickoffs, kicks after a touchdown and field goals,
+flags, timeouts):
+
+- the real descriptions against the writer's own text of the same real plays, written from
+  their log and the details their play-by-play holds: what the writer misses;
+- the writer's text of the real plays against its text of the simulated ones: what the engine
+  misses, as the text shows it (mostly the play classifier's gaps);
+- the real descriptions against the writer's text of the simulated plays: both together.
+
+Until step 3 players' names, jersey numbers and team codes are masked to roles and sides (the
+passer, a receiver, a defender; the offence, the defence), so the classifier reads the phrasing,
+the numbers and their order. From step 3 they are left in. The AUC reads as in `check`: 0.5
+means the classifier cannot tell.
+
+The phase has five steps, fixed now. What the measure shows beyond them goes to the known gaps.
+
+1. **Descriptions, and the measure.** A writer (`scrimmage/describe.py`) turns each event of
+   the log, with a table of its play's details, into the official text:
+   - the clock and the formation;
+   - the play's set phrases for passes, runs, sacks, scrambles, kneels, spikes, punts,
+     kickoffs, field goals, extra points, two-point tries, flags and timeouts;
+   - the spot where it ended in the official form (BUF 45, 50) and the yards (for no gain,
+     for -3 yards, for 1 yard);
+   - touchdowns, turnovers and safeties as the official text marks them.
+
+   A real play's details come from its own play-by-play. A simulated play has only what its
+   log holds: its air yards give a pass's length, and the rest is left out. With the writer
+   comes the measure above.
+2. **The real play behind each simulated one.** The engine draws each snap, punt, kickoff and
+   flag from real ones of its situation. Each simulated event now records the real one it drew
+   (each pool keeps its plays' source), and the writer takes from it what the engine doesn't
+   play:
+   - a pass's direction, and the direction and gap of a run or a scramble;
+   - whether the ball carrier was tackled, by how many defenders and in which roles, or pushed
+     or ran out of bounds;
+   - a flag's kind, who committed it (by role), and whether it was declined or offset;
+   - a kick's length and where it landed, the return, and fair catches, touchbacks, downed,
+     out-of-bounds and blocked kicks, muffs and laterals.
+
+   What the simulated game changed (the yards, spots, clock, score and timeouts) stays the
+   simulated game's. Field goals, extra points, two-point tries, kneels, spikes and timeouts,
+   which the engine plays from models, take their details from real ones of the same kind and
+   result (a miss wide right, a two-point pass broken up).
+3. **Names.** Every player is named as the official text names them: jersey number, initial
+   and surname, from the week's roster and the play-by-play's own spellings. That covers:
+   - the passer, the target and the ball carrier, from the player layer, now recorded play by
+     play;
+   - the defenders who tackle, sack, hit the quarterback, defend a pass, intercept, and force
+     or recover a fumble;
+   - the kicker, punter, long snapper, holder and returners;
+   - the player flagged.
+
+   Each is the real play's player in that role, mapped onto the simulated side's player in the
+   same role (position, and depth by snaps in earlier games). Measured with names left in, and
+   by defenders' lines real against simulated: tackles, sacks, passes defended and
+   interceptions by role.
+4. **The game's own rows.** A game's text has rows besides its plays:
+   - its start and end, and the end of each quarter;
+   - timeouts, numbered as the officials number them;
+   - injuries, where the player layer takes a player out (and the player absent after);
+   - replay reviews and challenges, as often as real games have them;
+   - linemen reporting as eligible, and aborted and direct snaps.
+
+   Each play also starts where the last one ended. Measured on whole drives' text as well as
+   single plays.
+5. **Play-by-play files.** A simulated game is written in nflverse's columns: the description
+   and every column `events_from_pbp` reads. Whatever reads real games then reads simulated
+   ones. Read back, a simulated game gives its own event log again, and the game, drive and
+   play classifiers score as they do on the log.
 
 ### Phase 6: the opponent field
 
@@ -5954,5 +6033,5 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
 | nflverse snap counts and player IDs | Who took an offensive snap in each game; NFL player IDs through `players.csv` | Have: 2021–2026 (phase 3) |
 | nflverse participation and FTN charting | Who was on the field, personnel, play-action | Have: participation 2021–2025 (published after each season; from 2016 upstream), FTN charting 2022–2026 (play-action from step 4) |
 | nflverse schedule | Every game's spread, total and moneylines, the coming week's included | Have (phase 4) |
-| ETR projections | Mean, floor, ceiling, ownership | Have: 6 December 2026 (13 versions through the week) and 13 December 2026 (6), each new week as it's uploaded |
+| ETR projections | Mean, floor, ceiling, ownership | Have: weeks 10 to 14 of 2026 (15 November to 13 December; 6 and 13 December in 13 and 5 versions through the week), each new week as it's uploaded |
 | Odds feed with player props | Prop lines and prices | Needs an API key |
