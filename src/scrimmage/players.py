@@ -485,7 +485,9 @@ class Box:
     def on_play(self, games, side, play):
         """Credit each play's players; returns who they were (IDs, None for none): the passer
         (the quarterback in, on every play), the receiver of a thrown pass and the ball
-        carrier of a run, a scramble or a catch."""
+        carrier of a run, a scramble or a catch; and who left the game after it ("left": the
+        regulars whose exit comes before the side's next play, their IDs joined by ";"). A
+        quarterback who leaves does so before a play (QB_EXIT), which the passer shows."""
         self.team_plays[games, side] += 1
         event = np.asarray(play["event"])
         levels = situation(play, len(games))
@@ -530,7 +532,20 @@ class Box:
         if thrown.any():
             caught[t] = receiver
         return {"passer": self._ids(games, side, qb), "receiver": self._ids(games, side, caught),
-                "carrier": self._ids(games, side, np.where(ran | complete, carrier, -1))}
+                "carrier": self._ids(games, side, np.where(ran | complete, carrier, -1)),
+                "left": self._leaving(games, side)}
+
+    def _leaving(self, games, side) -> np.ndarray:
+        """The players whose last play this is: their exit comes before the side's next play
+        (IDs joined by ";", None for none)."""
+        k = self.team_plays[games, side][:, None]
+        ex = self.exit_at[games, side]
+        rows, slots = np.nonzero((ex >= k) & (ex < k + 1))
+        out = np.full(len(games), None, dtype=object)
+        for r, s in zip(rows, slots):
+            pid = self.rosters.player[games[r], side[r], s]
+            out[r] = pid if out[r] is None else f"{out[r]};{pid}"
+        return out
 
     def _ids(self, games, side, slot) -> np.ndarray:
         """The players in these slots (None where -1)."""

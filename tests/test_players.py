@@ -825,7 +825,7 @@ def test_the_log_names_each_plays_players(fitted):
     assert all(np.array_equal(box.stats[k], box0.stats[k]) for k in P.STATS)
     side = np.where(log["home_off"] == 1, 0, 1)
     snaps = log["event"].isin(["pass", "run", "sack", "scramble"]).to_numpy()
-    # The quarterback in throws (the relief once he has left) and is named on every snap.
+    # The quarterback in throws (the relief once the starter has left) and is named on every snap.
     assert log["passer"][snaps].isin(["qb0", "qb1", "qbr0", "qbr1"]).all() and log["passer"][snaps].eq(
         np.char.add("qb", side[snaps].astype(str))).mean() > 0.9
     assert log["passer"][~snaps & (log["event"] != "two_point")].isna().all()
@@ -847,3 +847,39 @@ def test_the_log_names_each_plays_players(fitted):
     good = (log["event"] == "two_point") & (log["two_pt_good"] == 1)
     assert good.sum() > 0 and (log["receiver"][good].notna() ^ log["carrier"][good].notna()).all()
     assert log["passer"][good & log["receiver"].notna()].notna().all()
+
+
+@needs_data
+def test_the_log_names_who_left_after_each_play(fitted):
+    """The engine logs the regulars whose last play it was ("left"): each one who leaves the
+    game is named once, on their side's last play before they are gone, and is never on the
+    ball after it; logging it changes no draw."""
+    _, model = fitted
+    n = 80
+    r = P.Rosters.from_frame(pd.concat([roster_rows(g, s) for g in range(n) for s in (0, 1)]), n)
+
+    def play(log_games):
+        box = P.Box(r, np.random.default_rng(5), exit_rate={k: 4 * v for k, v in P.EXIT_RATE.items()})
+        stats, log = simulate(model, n, np.random.default_rng(6), log_games=log_games, on_play=box.on_play,
+                              on_try=box.on_try)
+        return box, stats, log
+    box, stats, log = play(n)
+    box0, stats0, _ = play(0)
+    assert all(np.array_equal(stats[k], stats0[k]) for k in stats)
+    assert all(np.array_equal(box.stats[k], box0.stats[k]) for k in P.STATS)
+    side = np.where(log["home_off"] == 1, 0, 1)
+    game = log["game"].astype(int).to_numpy()
+    named = [(g, s, p, i) for i, (g, s, v) in enumerate(zip(game, side, log["left"]))
+             if isinstance(v, str) for p in v.split(";")]
+    assert len({(g, s, p) for g, s, p, _ in named}) == len(named) > 20
+    # Those who left are those whose exit came after a play of their side, its last included (hurt
+    # on the game's last snap); a quarterback's shows in who throws next.
+    ex, plays = box.exit_at, box.team_plays[..., None]
+    gone = {(g, s, r.player[g, s, k]) for g, s, k in zip(*np.nonzero((ex >= 1) & (ex < plays + 1)))
+            if r.position[g, s, k] != "QB"}
+    assert {(g, s, p) for g, s, p, _ in named} == gone
+    for g, s, p, i in named:
+        assert log["event"][i] in ("pass", "run", "sack", "scramble")
+        later = (game == g) & (side == s) & (np.arange(len(log)) > i)
+        assert not (log["receiver"][later] == p).any() and not (log["carrier"][later] == p).any()
+        assert not str(p).startswith("qb")

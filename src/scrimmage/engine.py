@@ -31,13 +31,14 @@ LOG_COLUMNS = ["game", "qtr", "clock", "half_sec", "game_sec", "home_off", "off_
                "event", "by_off", "down", "togo", "yl", "yards", "complete", "interception", "fumble_lost", "touchdown",
                "def_td", "safety", "oob", "first_down", "penalty", "pen_yards", "fg_made", "kick_distance", "xp_good",
                "two_pt_good", "no_huddle", "shotgun", "play_action", "personnel", "clock_before", "air_yards",
-               "touchback", "pre_snap", "own_yards", "source", "passer", "receiver", "carrier"]
+               "touchback", "pre_snap", "own_yards", "source", "passer", "receiver", "carrier", "left"]
 # NaN where an event has none. `yards` is where the next snap is (penalties after the play
 # included); `own_yards` the play's own, as the official play-by-play counts them; `source`
 # the real event a snap, flag, punt or kickoff was drawn from (its number in model.sources);
-# `passer`, `receiver` and `carrier` the players on_play and on_try picked (their IDs).
+# `passer`, `receiver` and `carrier` the players on_play and on_try picked (their IDs), and
+# `left` those whose last play it was (on_play's: the regulars the player layer takes out).
 UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel", "own_yards", "source", "passer",
-         "receiver", "carrier")
+         "receiver", "carrier", "left")
 STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards", "pass_td", "interceptions", "sacks",
          "rush_att", "rush_yards", "rush_td", "fumbles_lost", "fg_att", "fg_made", "punts", "return_td", "defence_td",
          "safeties", "timeouts"]

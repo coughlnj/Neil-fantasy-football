@@ -1257,6 +1257,18 @@ def _next(log: pd.DataFrame, col: str) -> pd.Series:
     return log.groupby("game")[col].shift(-1)
 
 
+SNAPPED = SCRIMMAGE + ["punt", "field_goal", "penalty"]
+
+
+def _next_play(log: pd.DataFrame, col: str) -> pd.Series:
+    """The next event's `col` in the same game, timeouts passed over (NaN on a timeout's row).
+    A timeout's spot and side are the next snap's, so where a kick or a turnover left the ball
+    is the next row's either way; whether a snap came next, and not the next half's kickoff,
+    is the next play's."""
+    plays = log[log["event"] != "timeout"]
+    return plays.groupby("game")[col].shift(-1).reindex(log.index)
+
+
 def before_snaps(e: pd.DataFrame) -> pd.DataFrame:
     """Each snap of a scrimmage play, punt or field goal on downs 1-4, with the situation as
     the previous play left it. That is when the defence, and then the offence, decide
@@ -1588,7 +1600,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         diff=log["off_score"] - log["def_score"],
         next_event=_next(log, "event"), next_home_off=_next(log, "home_off"), next_yl=_next(log, "yl"),
         next_down=_next(log, "down"), next_clock_before=_next(log, "clock_before"), next_qtr=_next(log, "qtr"),
-        next_half_sec=_next(log, "half_sec"),
+        next_half_sec=_next(log, "half_sec"), next_play=_next_play(log, "event"),
     )
     same_off = e["next_home_off"] == e["home_off"]
     rp = e["event"].isin(["pass", "sack", "scramble", "run"]) & e["down"].between(1, 4) & e["yl"].between(1, 99)
@@ -1613,7 +1625,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     turnover = (live["interception"] == 1) | (live["fumble_lost"] == 1)
     continues = drive_goes_on(live)
     gain = pool_gain(live).astype(np.int16)
-    flipped = (live["next_home_off"] != live["home_off"]) & live["next_event"].isin(SCRIMMAGE + ["punt", "field_goal", "penalty"])
+    # Where the other side snapped next (a timeout between them aside).
+    flipped = (live["next_home_off"] != live["home_off"]) & live["next_play"].isin(SNAPPED)
     after = np.where(turnover & flipped & live["next_yl"].notna(), live["next_yl"], np.nan)
     kind = (live["event"] == "run").to_numpy(int)
     late = late_situation(live["qtr"], live["half_sec"], live["game_sec"], live["diff"])
@@ -1751,7 +1764,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     punted = e[(e["event"] == "punt") & e["yl"].between(1, 99)]
     other = punted["next_home_off"] != punted["home_off"]
     returned = punted["def_td"] == 1
-    usable = (other & punted["next_yl"].notna()) | returned
+    # Where the other side snapped next: not a punt that ended a half (the next half's kickoff).
+    usable = (other & punted["next_yl"].notna() & punted["next_play"].isin(SNAPPED)) | returned
     punted, returned, other = punted[usable], returned[usable], other[usable]
     zone = np.searchsorted([50, 60, 70, 80], punted["yl"].to_numpy(), side="left")
     punts = build_pool(zone, 5, {"next_yl": punted["next_yl"].fillna(75).to_numpy(float), "return_td": returned.to_numpy(),
@@ -1763,7 +1777,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     ko = e[(e["event"] == "kickoff") & e["season"].isin(recent_seasons)]
     rec_td = ko["touchdown"] == 1
     kept = (ko["next_home_off"] != ko["home_off"]) & ~rec_td        # the kicking team has the ball next
-    ok = rec_td | ko["next_yl"].notna()
+    ok = rec_td | (ko["next_yl"].notna() & ko["next_play"].isin(SNAPPED))     # not one that ended a half
     ko, rec_td, kept = ko[ok], rec_td[ok], kept[ok]
     kickoffs = {"start": ko["next_yl"].fillna(65).to_numpy(float), "return_td": rec_td.to_numpy(),
                 "recovered": kept.to_numpy(), "seconds": ko["elapsed"].fillna(0).clip(0, 15).to_numpy(float),

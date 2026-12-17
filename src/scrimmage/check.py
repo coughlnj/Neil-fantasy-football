@@ -115,7 +115,10 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
     (describe.measure), names and team codes left in and taken out. Each simulated event is
     written with the details of the real play behind it and the simulated game's players
     (describe.sim_details, names.Names); the defenders' lines by role compare what the texts
-    credit each defensive role with (describe.defender_lines)."""
+    credit each defensive role with (describe.defender_lines). Each game's own rows and notes,
+    a game (describe.own_rows), its injuries (describe.injuries), and how often each play starts
+    where the texts before it left the ball (describe.continuity) compare the official text of
+    the real games with the simulated ones'."""
     seasons, test_seasons = list(seasons or range(2021, 2027)), list(test_seasons)
     t = time.time()
     events, games = load_events(pbp_dir, seasons)
@@ -149,8 +152,13 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
                                      log=lambda msg: log(f"masked: {msg} ({time.time() - t:.0f}s)"))
     lines = D.defender_lines(real, sim, names)
     log(f"defenders' lines ({time.time() - t:.0f}s)")
+    rows = pd.concat({"real": D.own_rows(real, "official"), "sim": D.own_rows(sim, "full")}, axis=1)
+    hurt = pd.concat({"real": D.injuries(real, "official"), "sim": D.injuries(sim, "full")}, axis=1)
+    path = pd.concat({"real": D.continuity(real, "official"), "writer": D.continuity(real, "full"),
+                      "sim": D.continuity(sim, "full")}, axis=1)
+    log(f"rows, injuries and the ball's path ({time.time() - t:.0f}s)")
     return {"table": table, "words": words, "masked": masked, "masked_words": masked_words, "lines": lines,
-            "real": real, "sim": sim, "ways": ways}
+            "real": real, "sim": sim, "ways": ways, "rows": rows, "injuries": hurt, "path": path}
 
 
 def main(argv=None):
@@ -208,6 +216,13 @@ def main(argv=None):
             print(f"{group}, {name}: {first} | {second}")
         print("\n== defenders' lines by role, a team-game: real (official text) against simulated")
         print(out["lines"].round(3).to_string())
+        print("\n== the game's own rows and notes, a game: real (official text) against simulated")
+        print(out["rows"].round(3).to_string())
+        print("\n== injuries: real (official text) against simulated")
+        print(out["injuries"].round(3).to_string())
+        print("\n== plays that start where the texts before them left the ball: real (official text), the "
+              "writer's text of real plays, simulated")
+        print(out["path"].round(4).to_string())
         return
     if args.command == "players":
         out = run_players(args.pbp_dir, args.nflverse_dir, args.seasons, reps=args.reps, seed=args.seed)

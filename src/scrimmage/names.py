@@ -8,14 +8,14 @@ the same role:
 - the passer, the target and the ball carrier are the player layer's picks, which the engine
   logs play by play (`passer`, `receiver`, `carrier`);
 - everyone else is the player of the same position group and depth on the simulated side, in
-  the replayed game, as the real player was on his side in the real play's game; returners
+  the replayed game, as the real player was on their side in the real play's game; returners
   and kickoff kickers by their order among their team's.
 
 `build` makes the table of each regular-season game's players: those who played in it (snap
 counts) and those its text names, with
 
 - the official name: the jersey and spelling the game's own text gives the player; for one it
-  doesn't name, the week's roster jersey and the spelling the text gives him elsewhere (that
+  doesn't name, the week's roster jersey and the spelling the text gives them elsewhere (that
   season with that team first), else players.csv's short name;
 - the position group (GROUP), from the week's roster, else the snap counts' position;
 - the depth in the group: by snaps a game in the group's unit (offence, defence, kicking) in
@@ -38,7 +38,7 @@ import numpy as np
 import pandas as pd
 
 # A name in the official text: jersey, initial, surname (2021's text adds a suffix to two).
-TOKEN = re.compile(r"(?:(\d{1,2})-)?([A-Z][a-z]{0,2})\.((?:St\. |Van |)[A-Z][A-Za-z'\-]*)"
+TOKEN = re.compile(r"(?:(\d{1,2})-)?([A-Z][a-z]{0,2})\.((?:St\. |Van |Vander |De |)[A-Z][A-Za-z'\-]*)"
                    r"(?: (?:III|II|IV)(?![A-Za-z]))?")
 UNKNOWN = "#P"
 GROUP = {"QB": "QB", "RB": "RB", "HB": "RB", "FB": "RB", "WR": "WR", "TE": "TE",
@@ -59,7 +59,8 @@ SPECIAL = RETURNS + ("KO",)
 # A real player no table names (rare): the group of the role the field gives him.
 FIELD_GROUP = {"passer": "QB", "target": "WR", "carrier": "RB", "interceptor": "CB", "kicker": "K", "punter": "P",
                "center": "LS", "holder": "P", "fc": "PR", "muffer": "PR", "downer": "CB", "blocker": "DL",
-               "by": "LB", "player": "OL", "tk": "LB", "hit": "DL", "defended": "CB", "forced": "LB", "res": "DL"}
+               "by": "LB", "player": "OL", "tk": "LB", "hit": "DL", "defended": "CB", "forced": "LB", "res": "DL",
+               "to": "RB", "who": "OL"}
 
 
 def _norm(s) -> str:
@@ -196,7 +197,7 @@ def resolve(tokens: pd.DataFrame, games: pd.DataFrame, roster: pd.DataFrame, sna
 
 
 def _earlier(frame: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
-    """For each row (a player's game for a team), the mean of `cols` over his earlier games for
+    """For each row (a player's game for a team), the mean of `cols` over their earlier games for
     that team that season (NaN with none)."""
     f = frame.sort_values(["season", "team", "player", "week"], kind="stable")
     g = f.groupby(["season", "team", "player"], sort=False)
@@ -388,7 +389,8 @@ class Names:
         return self._nearest(self._returners.get((game, team, kind), []), rank, taken)
 
     def cast(self, real_game: str, real_teams: tuple, sim_game: str, sim_teams: tuple, names: list,
-             seeds: dict | None = None, rng: np.random.Generator | None = None) -> dict:
+             seeds: dict | None = None, rng: np.random.Generator | None = None, out=(),
+             ids: dict | None = None) -> dict:
         """The simulated side's player for each name a real play gives: `names` is [(name, field,
         side, returns)] in the order the play has them (side 0 the offence and 1 the defence, as
         the field implies; returns "PR" or "KR" for a returner, "KO" for a kickoff's kicker, else
@@ -397,12 +399,14 @@ class Names:
         (`real_teams`: offence, defence), played by the simulated side's player of that role in
         the simulated game (`sim_teams`); two names are never one player. A name no table holds
         is the role its field gives (FIELD_GROUP); an unnamed tackler (UNKNOWN) a role drawn as
-        real tacklers' are (with `rng`). Returns {name: official name in the simulated game}."""
+        real tacklers' are (with `rng`). Players `out` of the game (their IDs) play no role.
+        Returns {name: official name in the simulated game}; `ids`, when given, gets each name's
+        (team, player)."""
         seeds = seeds or {}
-        taken = set(p for p in seeds.values() if p)
-        out: dict = {}
+        taken = set(p for p in seeds.values() if p) | set(out)
+        cast: dict = {}
         for name, field, side, returns in names:
-            if name in out:
+            if name in cast:
                 continue
             player, team = None, None
             if seeds.get(name):
@@ -435,5 +439,7 @@ class Names:
             if player is None:
                 continue
             taken.add(player)
-            out[name] = self.text(sim_game, team, player) or UNKNOWN
-        return out
+            cast[name] = self.text(sim_game, team, player) or UNKNOWN
+            if ids is not None:
+                ids[name] = (team, player)
+        return cast

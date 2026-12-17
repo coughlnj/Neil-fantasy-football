@@ -105,8 +105,10 @@ moneyline's (see phase 4).
 `describe` reads the games as text (phase 5, `scrimmage/describe.py`): every event of the
 2025–26 regular-season games, real and replayed twice with their players as in `players`, is
 written in the official play-by-play's style, players' names included, and a text classifier
-tells real from simulated, by kind of event (see phase 5). It also sets the defenders' lines
-the texts credit by role against real ones.
+tells real from simulated, by kind of event and by whole drives (see phase 5). It also sets
+the defenders' lines the texts credit by role against real ones, counts each game's own rows
+and notes (timeouts, injuries, replay reviews and challenges, linemen reporting as eligible),
+and how often each play starts where the texts before it left the ball.
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -587,6 +589,14 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   replayed game: position group and depth by snaps in earlier games, returners and kickoff
   kickers by their order. The table behind it holds each 2021–26 game's players with their
   official names, built from the rosters, the snap counts and the play-by-play's own text.
+- **The game's own rows** (`scrimmage/describe.py`; phase 5 step 4). A game's text starts with
+  "GAME", ends with "END GAME" and has "END QUARTER n" after each quarter, and its timeouts
+  are numbered as the officials number them. A drawn play keeps its replay review or
+  challenge where the simulated game could have had it, and its linemen reporting as
+  eligible, direct or aborted snap and measurement. A player the player layer takes out (the
+  engine logs who left after each play, `left`) was injured on their last play; a drawn
+  play's injury takes its player out for a while, and most come back, with the official
+  text's note. Each play starts where the texts before it left the ball.
 
 ## Known gaps, biggest first
 
@@ -594,7 +604,7 @@ Measured by `check`, which prints most of these, on the 2025–26 replays (each 
 twice, averaged over two seeds) against the real games. Figures are per game, real
 first, and after step 6 unless marked; neither step 7 nor phase 2 steps 1 to 4 moved
 gaps 1 and 2 by much. Gap 3 comes from replaying every 2021–26 game (`teams`), and so does
-gap 5; gap 6 from replaying them with their players (`players`); gaps 7 and 8 from the text of
+gap 5; gap 6 from replaying them with their players (`players`); gaps 7 to 9 from the text of
 the 2025–26 replays (`describe`).
 
 1. **Too many plays:** 121.2 against 123.2 (rush and pass plays in regulation: 120.4
@@ -881,7 +891,10 @@ the 2025–26 replays (`describe`).
    the other side's ball at the spot of the kick or the 20, so it writes only blocks after
    which nothing happened, and 1.0% and 1.2% of its field goals read "BLOCKED" (real 1.8%,
    nearly half of them with a recovery). Neither moves scoring by much; both show in the
-   text.
+   text. Nor does the engine draw a flag on a kick (gap 4): it draws flags only before a
+   scrimmage snap, so "(Punt formation) PENALTY" (0.21 a game in 2025–26), "(Field Goal
+   formation)" (0.05) and "(Kick formation)" (0.04) never read in its text, and "formation)
+   PENALTY" is among the words that point to real whole drives (phase 5 step 4).
 8. **Players' own habits in the drawn plays** (phase 5 step 3). A simulated play is a real
    one, drawn by situation from the whole league, told with the simulated side's players. Each
    player takes the role of the real play's one, so what was that player's own goes with the
@@ -894,15 +907,44 @@ the 2025–26 replays (`describe`).
      snapper ("Center-48-M.Fraboni, out of bounds" real), and players flagged more than their
      role's average.
    - Defenders: the star pass rushers and tacklers make more than their role's average
-     ("(1-M.Parsons)", "(95-M.Garrett)" read real), and a two-way player plays only his listed
-     side. By role the lines match: 64.5 tackles a team-game real against 65.0 and 64.5.
+     ("(1-M.Parsons)", "(95-M.Garrett)" read real), and a two-way player plays only their
+     listed side. By role the lines match: 64.5 tackles a team-game real against 65.0 and 64.5.
+   - Linemen reporting as eligible are a team's habit (phase 5 step 4). In 2025 HOU's
+     linemen reported 10.2 times a game, PIT's 9.3, ARI's 7.2 and MIA's 6.9, and the top five
+     teams made 42.6% of the reports. A drawn play's report goes with its situation, not the
+     simulated team, and "57-B.Fisher reported in" reads real: with the reports taken out of
+     both sides' texts, runs' B drops 0.016 (seed 0).
    - The text's own drift: the official text names a defender on more incompletions each
      season (28.6% in 2021, 33.3% in 2026), so the drawn plays credit 3.7 passes defended a
-     team-game against 2025–26's 4.0.
+     team-game against 2025–26's 4.0. Its notes drift too (phase 5 step 4): linemen reported
+     as eligible 2.3 to 3.2 times a game in 2021–24, 5.8 in 2025 and 3.9 in 2026 (simulated
+     3.4 and 3.5 against 2025–26's 5.0); direct snaps 0.28 in 2024 and 0.55 to 0.63 since
+     (0.47 and 0.41 against 0.59); "(Virtual Measurement)" is written from 2025 on (0.02
+     against 0.08), and a ruling "assisted by replay" only in 2026. Aborted snaps go the other
+     way: 0.36 a game over 2021–26, 0.32 in 2025–26, simulated 0.37 and 0.40.
 
    Drawing each play from real plays of the players on the field, or moving a play's
    direction, length and tackler toward the simulated player's own, would carry them. It
    changes how games read, not how they play.
+9. **The officials' rows the engine doesn't play** (phase 5 step 4). A drawn play brings its
+   replay review or challenge, and the text keeps it where the simulated game could have had
+   it; the engine itself plays none of them.
+   - A lost challenge costs the engine no timeout, so the text keeps a challenge only where
+     the team has a timeout to spare for those it calls later in the half: challenges 0.39
+     and 0.37 a game against 0.57, and timeouts a lost challenge cost 0.17 and 0.16 against
+     0.27.
+   - A review goes with where the play ended, and a drawn play keeps its replay notes only
+     where it went as drawn: a touchdown reversed at the 1 doesn't fit a play that now ends
+     elsewhere. Replay reviews 0.51 and 0.48 a game against 0.69; rulings reversed 0.55 and
+     0.53 against 0.83.
+   - A fourth timeout in a half ("Timeout #4", 0.03 a game) and a runoff (0.08) aren't
+     played.
+   - A player's return to the game is written only for players the simulated game injured:
+     1.80 and 1.78 a game against 2.36. 18% to 23% of the official text's returns since 2024
+     follow no injury note.
+
+   Playing challenges and reviews in the engine (a challenge's timeout, a review's chance by
+   how the play ended) would carry them. Together the missing rows come to about one a game.
 
 ## Plan
 
@@ -6003,7 +6045,9 @@ them. The official play-by-play describes each play in a line of set phrases, fo
 the play ended and the offence's look. It doesn't hold who threw to whom, which way a run went,
 who made the tackle or what a flag was for. This phase writes every simulated event in the
 official style. It changes how games read, not how they play: the engine's draws stay as they
-are, and each step's tests play games before and after it and get the same numbers.
+are, and each step's tests play games before and after it and get the same numbers. (Step 4
+makes one exception, a fix the text found: kicks and turnovers that handed the engine the wrong
+spot.)
 
 Measured with `python -m scrimmage describe` (step 1). It writes the descriptions of the
 2025–26 regular-season games, each replayed twice with its line, each team's habits and the
@@ -6455,7 +6499,7 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
      - The full suite passes (246 tests).
    - **What's left.** Players' own habits in the drawn plays (gap 8). The rows besides plays
      (injuries, linemen reporting as eligible, quarter ends): step 4.
-4. **The game's own rows.** A game's text has rows besides its plays:
+4. **The game's own rows.** Done. A game's text has rows besides its plays:
    - its start and end, and the end of each quarter;
    - timeouts, numbered as the officials number them;
    - injuries, where the player layer takes a player out (and the player absent after);
@@ -6464,6 +6508,178 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
 
    Each play also starts where the last one ended. Measured on whole drives' text as well as
    single plays.
+
+   The writer now reads and writes all of these, and every simulated game has them:
+   - "GAME" before a game's first event, "END QUARTER n" after each quarter's last and "END
+     GAME" after its last, in both sides' texts (the real event log leaves them out).
+   - Timeouts numbered as the officials number them, a team's first to third of the half
+     ("Timeout #2 by KC at 09:50."), counting one a lost challenge cost.
+   - Replay reviews and challenges as the drawn play had them, with the ruling as first made
+     where a review reversed it, kept only where the play went as drawn. A challenge is kept
+     where the team could have made it: with a timeout left and, if it failed, one to spare
+     for those the team calls later in the half. In the last two minutes of a half and in
+     overtime the replay official reviews the call instead. A failed challenge costs a
+     timeout ("(Timeout #1.)"), and the team's later timeouts in the half are numbered past
+     it.
+   - Injuries. A player the player layer takes out "was injured during the play" on their
+     last play (the engine now logs who left after each play) and is out for good. A drawn
+     play's injury falls on the simulated side's player of the injured one's role, who is out
+     from the next event and comes back as real players do: 57% of 2025–26's injured players
+     came back (the defence's 62%, the offence's 51%) after a median of 9 events, with "**
+     Injury Update: KC-87-T.Kelce has returned to the game." at the end of the play they come
+     back on. A player out plays no role in the drawn plays.
+   - Linemen reporting as eligible, direct snaps and aborted snaps as the drawn play had
+     them. A play huddled in the real game that the simulated offence hurried keeps its
+     report as often as real hurried plays have one: 0.12 times as often under center
+     (2021–26: 0.66% of hurried snaps against 5.51% of huddled ones) and 0.29 times in the
+     shotgun (0.17% against 0.59%).
+   - Measurements as the drawn play had them. A real player's return and a runoff are left
+     out: the simulated game has its own.
+   - Notes go where the official text puts them: an injury after the play's own parts and
+     before its flags and the replay's notes, a return after the injuries.
+
+   Read back, 99.87% of 2025's 44,953 events are read through, and 99.98% of those come back
+   word for word (names and team codes masked, as in step 1; timeouts 99.6%). 2026's 35,063
+   events: 99.88% and 99.96% (timeouts 99.0%). Step 1 read 92% through.
+
+   Each play starts where the texts before it in its game left the ball
+   (`describe.ball_path`, `continuity`), as often as in real games:
+
+   | Text | Plays whose start and the ball before it the text tells | Start where the ball was |
+   |------|--------------------------------------------------------:|-------------------------:|
+   | Real, official | 54,031 | 99.74% |
+   | Real, the writer's | 54,098 | 99.72% |
+   | Simulated (seed 0 / seed 1) | 108,524 / 108,792 | 99.80% / 99.78% |
+
+   Getting there took:
+   - Offsetting flags leave the ball where they were enforced (where the play started if it
+     was no play). A text not read through leaves the ball unknown.
+   - After a turnover the engine snaps where the real play's next snap was. A drawn
+     turnover whose real text ends elsewhere (a flag after it), or whose next snap the
+     engine didn't know, is told from the log: a pass picked off where the other side snaps
+     next and downed there, a fumble recovered where the play ended and run back to there.
+     A fumble recovered where the next snap is has no return sentence, and a pick has "for
+     no gain": of 2024–26's lost fumbles not run back, 501 read with no return and 46 "for
+     no gain"; of its picks, 15 and 330.
+   - A snap aborted and lost is drawn as the real one: the fumble moves with the line, the
+     recovery and the return stay where they were. These were written from the log alone,
+     so "FUMBLES, RECOVERED by" with no one forcing it read 0.15 times a game, against 0.03
+     real; now 0.055. The rest are mostly real laterals at the end of a half, told from the
+     log.
+   - Kicks and turnovers that handed the engine the wrong spot: the one change to how games
+     play (below).
+
+   - **Results** (two seeds; 82,673 real events and game rows, and 165,892 and 166,348
+     simulated; 10,347 real drives, 21,199 and 21,347 simulated). AUC by kind of event, seed
+     0 / seed 1, names left in, and B and C with names taken out; the sd over folds is 0.002
+     to 0.021:
+
+     | Events | A: the writer | B: the engine | C: both | B, masked | C, masked |
+     |--------|--------------:|--------------:|--------:|----------:|----------:|
+     | Passes and spikes | 0.500 / 0.500 | 0.537 / 0.537 | 0.539 / 0.538 | 0.514 / 0.515 | 0.515 / 0.517 |
+     | Runs and kneels | 0.500 / 0.500 | 0.577 / 0.579 | 0.578 / 0.580 | 0.516 / 0.528 | 0.516 / 0.529 |
+     | Sacks and scrambles | 0.500 / 0.500 | 0.555 / 0.552 | 0.556 / 0.552 | 0.530 / 0.530 | 0.530 / 0.530 |
+     | Punts | 0.500 / 0.500 | 0.558 / 0.554 | 0.558 / 0.554 | 0.531 / 0.520 | 0.532 / 0.521 |
+     | Kickoffs | 0.500 / 0.500 | 0.547 / 0.535 | 0.548 / 0.536 | 0.508 / 0.502 | 0.509 / 0.502 |
+     | Field goals and tries | 0.500 / 0.500 | 0.523 / 0.527 | 0.524 / 0.527 | 0.529 / 0.536 | 0.528 / 0.536 |
+     | Flags | 0.500 / 0.500 | 0.548 / 0.552 | 0.548 / 0.552 | 0.533 / 0.537 | 0.533 / 0.538 |
+     | Timeouts | 0.500 / 0.500 | 0.536 / 0.543 | 0.536 / 0.544 | 0.540 / 0.541 | 0.540 / 0.542 |
+     | Whole drives | 0.506 / 0.506 | 0.571 / 0.575 | 0.573 / 0.578 | 0.559 / 0.561 | 0.560 / 0.562 |
+
+     - A is 0.500 for every kind of event: the writer now misses nothing the classifier
+       finds (step 3: 0.501 to 0.579). So C comes down to B (step 3's C: 0.537 to 0.613).
+       On whole drives A is 0.506: texts written from the log alone.
+     - B is within noise of step 3's, except runs (0.551 and 0.553 then) and punts (0.537
+       and 0.545). Runs carry linemen reporting as eligible, a team's habit (gap 8): with
+       the reports taken out of both sides' texts, runs' B drops 0.016 (seed 0). Punts' tells
+       are gap 7's: the kicking side recovering a muff ("RECOVERED by").
+     - Whole drives, B: "57-B.Fisher reported in" and "(Punt formation) PENALTY" point to
+       real drives; "(:00)", "(:01)" (gap 2) and backs' own gaps ("middle to CHI", "guard
+       to DET", gap 8) to simulated ones.
+
+     The game's own rows and notes, a game (real against seed 0 / seed 1):
+
+     | Row | Real | Simulated |
+     |-----|-----:|----------:|
+     | Quarter ends | 3.06 | 3.05 / 3.07 |
+     | Timeouts | 7.44 | 7.40 / 7.45 |
+     | Timeout #3 | 1.57 | 1.50 / 1.50 |
+     | Timeout #4 | 0.03 | 0 / 0 |
+     | Timeouts a lost challenge cost | 0.27 | 0.17 / 0.16 |
+     | Injuries | 3.23 | 3.18 / 3.07 |
+     | Returns to the game | 2.36 | 1.80 / 1.78 |
+     | Replay reviews | 0.69 | 0.51 / 0.48 |
+     | Challenges | 0.57 | 0.39 / 0.37 |
+     | Rulings reversed | 0.83 | 0.55 / 0.53 |
+     | Linemen reporting as eligible | 5.00 | 3.37 / 3.49 |
+     | Direct snaps | 0.59 | 0.47 / 0.41 |
+     | Aborted snaps | 0.32 | 0.37 / 0.40 |
+     | Measurements | 0.08 | 0.02 / 0.02 |
+     | Runoffs | 0.08 | 0 / 0 |
+
+     Injured players come back 57% and 58% of the time (real 57%), after a median of 8
+     events (real 9), and are named while out 0.1% and 0.2% of the time (real 0.4%).
+     Reviews, challenges, a fourth timeout, runoffs and returns with no injury before them
+     are what the engine doesn't play (gap 9). Eligible reports, direct snaps and
+     measurements follow the text's drift (gap 8): the drawn plays come from all of
+     2021–26, which wrote fewer of them than 2025–26. So do aborted snaps the other way
+     (0.36 a game in 2021–26).
+   - **The change.**
+     - `describe.py` reads the sentences before a play (linemen reporting as eligible, a
+       direct snap, an aborted snap) and the game's notes after it: injuries, returns to the
+       game, replay reviews and challenges with the ruling as first made, "The ruling on the
+       field stands.", the timeout a lost challenge cost, a ruling assisted by replay,
+       measurements, runoffs and a defensive two-point try. It writes them back.
+       - `with_game_rows` adds each game's own rows. `drive_texts` joins each drive's texts
+         (its plays, timeouts and notes) for the whole-drive measure.
+       - `sim_details` gives each simulated game its notes: `_Timeouts` numbers the timeouts
+         and keeps the challenges the team could make, `_Absences` writes injuries and
+         returns and keeps players out, `_huddled` keeps eligible reports on hurried plays,
+         and `_placed` puts added notes where the official text does.
+       - `ball_path` and `continuity` follow the ball, with the fixes above.
+       - `own_rows` and `injuries` count the rows and notes a game.
+     - The engine logs who left the game after each play (`left`, from the player layer's
+       `on_play`); logging it changes no draw.
+     - `names.py` reads names with a two-word surname ("St. ", "Van ", "Vander ", "De ").
+     - **The one change to how games play** (`models.py`). A kickoff's or a punt's pool row
+       hands the engine where the other side snapped next, and a turnover where the real
+       play's next snap was. Both read the real log's next event, and a timeout or the end
+       of a half could come between. Now they read the next play, timeouts passed over
+       (`_next_play`). A kickoff or a punt is in its pool only if a snap or a return
+       touchdown came next, and a turnover followed by a timeout hands over where the next
+       snap was.
+       - Before: 53 of 2023–25's 8,720 kickoffs were followed by another kickoff (the half
+         had ended), and their pool rows read the next half's kickoff spot (mostly the 35),
+         20 of them as kept by the kicking side. 8 punts were followed by a kickoff, and 7
+         of 2,008 turnovers by a timeout (these fell back to the turnover's spot).
+       - Fitted on 2024–25 and played over four runs of 1,500 games: 43 of 5,599 kickoff
+         rows go (11 of the 42 that read as kept by the kicking side). The kicking side
+         keeps the ball after a kickoff 0.090 times a game instead of 0.104, receivers start
+         past midfield 3.11% of the time instead of 3.61%, and games score 47.03 points
+         instead of 47.23 (± 0.20).
+     - `check.py`: `describe` prints the rows, the injuries and the ball's path.
+   - **Speed and tests.**
+     - `describe` takes about 9 minutes (two seeds side by side): the fit 50 seconds, the
+       replays 2⅓ minutes, the names table 20 seconds, writing 30 seconds, and the
+       classifier 4¼ minutes (single plays and whole drives, names left in and taken out).
+     - `tests/test_describe.py`: the game's own sentences read and written back; game rows
+       and drives; the ball's path (offsetting flags, a text not read through); the rows
+       and injuries counted; challenges (a timeout needed, a lost one costs it, the replay
+       official in the last two minutes); turnovers that read to the next snap; snaps
+       aborted and lost; notes where the official text puts them; eligible reports on
+       hurried plays; injuries that take players out and bring some back.
+     - `tests/test_players.py`: the log names who left after each play, once, on their
+       side's last play before they are gone (the game's last snap included).
+     - `tests/test_scrimmage.py`: kicks and turnovers hand over where the other side snapped
+       next. The test that a strong offence's catches go farther with shares of 0 now plays
+       2,400 games instead of 800: the gain is about 0.9 yards (± 0.06 a run at 2,400, ±
+       0.11 at 800) against its bar of 0.8, and at 800 games it fell short on some seeds
+       before this step's change as well as after.
+     - The full suite passes (258 tests).
+   - **What's left.** The officials' rows the engine doesn't play (gap 9); teams' habits
+     and the text's drift (gap 8); flags in kick formations (gap 7). Texts written from the
+     log alone: about 0.15% of simulated texts and 0.13% of the writer's texts of real
+     events.
 5. **Play-by-play files.** A simulated game is written in nflverse's columns: the description
    and every column `events_from_pbp` reads. Whatever reads real games then reads simulated
    ones. Read back, a simulated game gives its own event log again, and the game, drive and

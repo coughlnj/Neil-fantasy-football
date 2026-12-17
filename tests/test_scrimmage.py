@@ -176,6 +176,28 @@ def test_the_log_names_the_real_play_behind_each_event(fitted):
     pd.testing.assert_frame_equal(log.drop(columns="source"), plain.drop(columns="source"))
 
 
+def test_kicks_and_turnovers_hand_over_where_the_other_side_snapped_next(fitted):
+    """A kickoff, a punt or a turnover gives the engine where the other side snapped next in
+    the real game: past a timeout, and never the next half's kickoff after one that ended a
+    half (which would start the receiving side at the kicking side's 35)."""
+    events, model = fitted
+    log = pd.DataFrame({"game": ["g"] * 5 + ["h"],
+                        "event": ["kickoff", "timeout", "run", "kickoff", "kickoff", "pass"]})
+    assert list(M._next_play(log, "event").fillna("-")) == ["run", "-", "kickoff", "kickoff", "-", "-"]
+    nxt = M._next_play(events, "event")
+    snapped = nxt.isin(M.SNAPPED).to_numpy()
+    ko, pu = model.kickoffs["source"], model.punts.columns["source"]
+    assert (snapped[ko] | (events["touchdown"].to_numpy()[ko] == 1)).all()
+    assert (snapped[pu] | (events["def_td"].to_numpy()[pu] == 1)).all()
+    ended = np.flatnonzero(((events["event"] == "kickoff") & (nxt == "kickoff")).to_numpy())
+    assert len(ended) and not np.isin(ended, ko).any()
+    plays = model.plays.columns
+    lost = (plays["interception"] == 1) | (plays["fumble_lost"] == 1)
+    then = M._next(events, "event").to_numpy()[plays["source"]] == "timeout"
+    past = lost & then & snapped[plays["source"]]
+    assert past.any() and np.isfinite(plays["after_turnover"][past]).all()
+
+
 def test_run_out():
     """The victory-formation arithmetic: kneels left before fourth down, each burning about
     1.5 seconds and then 39 of play clock unless the defence has a timeout to stop it."""
@@ -483,8 +505,9 @@ def test_quality_changes_how_a_play_ends_only_part_of_the_time(fitted):
     calm = dataclasses.replace(model, team_sd=0.0, game_sd=0.0)
 
     def offence(share, q, seed):
+        # 2,400 games: with shares of 0 catches go about 0.9 yards farther (± 0.06 a run).
         m = dataclasses.replace(calm, swap_complete=share, swap_turnover=share)
-        _, log = simulate(m, 800, np.random.default_rng(seed), quality=(q, 0.0), log_games=800)
+        _, log = simulate(m, 2400, np.random.default_rng(seed), quality=(q, 0.0), log_games=2400)
         e = log[(log["home_off"] == 1) & log["event"].isin(["pass", "sack", "scramble", "run"])]
         passes = e[e["event"] == "pass"]
         lost = ((e["interception"] == 1) | (e["fumble_lost"] == 1)).mean()

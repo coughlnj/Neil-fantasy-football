@@ -36,7 +36,7 @@ import re
 import numpy as np
 import pandas as pd
 
-NAME = r"(?:\d{1,2}-)?[A-Z][a-z]{0,2}\.(?:St\. |Van |)[A-Z][A-Za-z'\-]*(?: (?:III|II|IV)(?![A-Za-z]))?"
+NAME = r"(?:\d{1,2}-)?[A-Z][a-z]{0,2}\.(?:St\. |Van |Vander |De |)[A-Z][A-Za-z'\-]*(?: (?:III|II|IV)(?![A-Za-z]))?"
 TEAM = r"[A-Z]{2,3}"
 SPOT = r"(?:[A-Z]{2,3} -?\d{1,2}|50)"
 YARDS = r"(?:no gain|-?\d+ yards?)"
@@ -59,6 +59,10 @@ END = (rf"(?: (?P<ob>pushed ob|ran ob) at (?P<obspot>{SPOT})| to (?P<spot>{SPOT}
        rf"(?: \((?P<tk>[^()]*)\))?(?: \[(?P<hit>[^\]]*)\])?\.$")
 AIM = r"(?: (?P<length>short|deep) (?P<side>left|middle|right))?"
 RECOVERY = rf"(?P<cap>RECOVERED|recovered) by (?P<team>{TEAM})-(?P<by>{NAME}) at (?P<at>{SPOT}|end zone)"
+# A snap fumbled before the play could start: the play itself, its recovery and any advance after.
+ABORTED = re.compile(rf"^(?P<carrier>{NAME}) FUMBLES(?P<ab> \(Aborted\))? at (?P<fat>{SPOT})"
+                     rf"(?:, touched at (?P<touched>{SPOT}))?(?:, ball out of bounds at (?P<out>{SPOT}))?"
+                     rf"(?:, (?:{RECOVERY}|and recovers at (?P<own>{SPOT}|end zone)))?\.$")
 PLAYS = {
     "catch": re.compile(rf"^(?P<passer>{NAME}) pass{AIM} to (?P<target>{NAME})" + END),
     "incomplete": re.compile(rf"^(?P<passer>{NAME}) pass incomplete{AIM}(?: to (?P<target>{NAME}))?"
@@ -83,13 +87,14 @@ PLAYS = {
                           rf"(?:, impetus ends at (?P<impetus>{SPOT}))?(?P<short>, short of landing zone)?"
                           rf"(?:, (?P<res>Touchback to the (?P<tbspot>{SPOT})|Touchback|out of bounds|"
                           rf"fair catch by (?P<fc>{NAME})))?\.$"),
-    "field_goal": re.compile(rf"^(?P<kicker>{NAME}) (?P<dist>\d+) yard field goal is (?P<res>GOOD|No Good, "
-                             rf"[A-Za-z ]+|BLOCKED(?: \([^()]*\))?), Center-(?P<center>{NAME}), "
+    "field_goal": re.compile(rf"^(?P<kicker>{NAME}) (?P<dist>\d+) yard field goal is (?P<res>GOOD(?:, NULLIFIED by "
+                             rf"Penalty)?|No Good, [A-Za-z ]+|BLOCKED(?: \([^()]*\))?), Center-(?P<center>{NAME}), "
                              rf"Holder-(?P<holder>{NAME})(?:, {RECOVERY})?\.$"),
     "extra_point": re.compile(rf"^(?P<kicker>{NAME}) extra point is (?P<res>GOOD|No Good, [A-Za-z ]+|"
                               rf"Blocked(?: \([^()]*\))?|Aborted), Center-(?P<center>{NAME}), "
                               rf"Holder-(?P<holder>{NAME})\.$"),
     "timeout": re.compile(rf"^Timeout #(?P<n>\d) by (?P<team>{TEAM}) at (?P<at>\d\d:\d\d)\.$"),
+    "aborted": ABORTED,
     # Last: anyone carrying the ball (a run, or a fake kick).
     "run": re.compile(rf"^(?P<carrier>{NAME})(?: (?P<dir>{DIR}))?" + END),
 }
@@ -117,7 +122,40 @@ FLAG = re.compile(rf"^(?P<cap>PENALTY|Penalty) on (?P<team>{TEAM})(?:-(?P<player
                   rf"(?P<y>\d+) yards?, enforced (?:at (?P<at>{SPOT})|"
                   rf"(?P<where>between downs|in End Zone))(?P<sf>, SAFETY)?|placed at (?P<placed>{SPOT}))"
                   rf"(?P<noplay> - No Play)?\.$")
-REVERSED = re.compile(r"the play was REVERSED\.$")
+# Before the play: linemen reporting as eligible, a direct snap, a snap the quarterback aborted.
+PRE = {
+    "eligible": re.compile(rf"^(?P<who>{NAME}(?:, {NAME})*(?: and {NAME})?) reported in as eligible\.$"),
+    "direct": re.compile(rf"^Direct snap to (?P<to>{NAME})\.$"),
+    "aborted": re.compile(rf"^(?P<passer>{NAME}) Aborted\.$"),
+}
+# The game's own notes on a play, read wherever they come: injuries, replay reviews and challenges,
+# a timeout a lost challenge cost, measurements and runoffs, and a defensive try.
+NOTES = {
+    "injury": re.compile(rf"^(?P<team>{TEAM})-(?P<player>{NAME}) was injured during the play\.$"),
+    "returned": re.compile(rf"^\*\* Injury Update: (?P<team>{TEAM})-(?P<player>{NAME}) has returned to the game\.$"),
+    "review": re.compile(r"^(?:The Replay Official reviewed|(?P<team>[A-Z][A-Za-z ]+) challenged) the "
+                         r"(?P<ruling>[A-Za-z ]+) ruling, and the play was (?P<result>Upheld|REVERSED)\.$"),
+    "stands": re.compile(r"^The ruling on the field stands\.$"),
+    "charged": re.compile(r"^\(Timeout #(?P<n>\d)\.\)$"),
+    "assisted": re.compile(r"^The (?P<what>[a-z ]+) was assisted by replay\.$"),
+    "measured": re.compile(r"^\(Virtual Measurement\)\.$"),
+    "runoff": re.compile(r"^(?P<secs>\d+)-second runoff(?: (?P<how>avoided|declined))?\.$"),
+    "scored": re.compile(r"^TOUCHDOWN\.$"),
+    "dtry": re.compile(r"^DEFENSIVE TWO-POINT ATTEMPT\.$"),
+    "dtry_play": re.compile(rf"^(?P<player>{NAME}) (?P<how>intercepted the try attempt|recovered the blocked kick|"
+                            rf"recovered a fumble)\.$"),
+    "try_result": re.compile(r"^ATTEMPT (?P<result>SUCCEEDS|FAILS)\.$"),
+}
+TRY = "TWO-POINT CONVERSION ATTEMPT."
+# The teams as the official text names a team that challenged a ruling.
+TEAM_NAMES = {"ARI": "Arizona", "ATL": "Atlanta", "BAL": "Baltimore", "BUF": "Buffalo", "CAR": "Carolina",
+              "CHI": "Chicago", "CIN": "Cincinnati", "CLE": "Cleveland", "DAL": "Dallas", "DEN": "Denver",
+              "DET": "Detroit", "GB": "Green Bay", "HOU": "Houston", "IND": "Indianapolis", "JAX": "Jacksonville",
+              "KC": "Kansas City", "LV": "Las Vegas", "LAC": "Los Angeles Chargers", "LA": "Los Angeles Rams",
+              "MIA": "Miami", "MIN": "Minnesota", "NE": "New England", "NO": "New Orleans", "NYG": "New York Giants",
+              "NYJ": "New York Jets", "PHI": "Philadelphia", "PIT": "Pittsburgh", "SF": "San Francisco",
+              "SEA": "Seattle", "TB": "Tampa Bay", "TEN": "Tennessee", "WAS": "Washington"}
+TEAM_CODES = {v: k for k, v in TEAM_NAMES.items()}
 MASK_NAME = re.compile(NAME)
 
 
@@ -164,25 +202,36 @@ def sentences(text: str) -> list[str]:
 # ------------------------------------------------------------------------------------- parse
 def parse(desc: str, off: str, de: str) -> dict:
     """The details of a real description. `off` and `de` are its log's offence and defence
-    (at a kickoff the receiving side has the ball). Returns {"tag", "play": the play's kind and
-    fields, "after": [(kind, fields)] for what followed it, "other": [sentences not read]}."""
-    d: dict = {"tag": None, "play": None, "after": [], "other": []}
+    (at a kickoff the receiving side has the ball). Returns {"tag", "pre": [(kind, fields)] for
+    what came before the play (linemen reporting as eligible, a direct snap, an aborted snap),
+    "play": the play's kind and fields, "after": [(kind, fields)] for what followed it, in order
+    (fumbles, returns, flags, and the game's notes: injuries, reviews...), "other": [sentences
+    not read]}. A review or challenge that reversed the ruling ends the play as first ruled,
+    kept whole as "overruled" ({"tag", "pre", "play", "after"}, the review last); the play as
+    ruled then follows, with its own formation."""
+    d: dict = {"tag": None, "pre": [], "play": None, "after": [], "other": []}
     if not isinstance(desc, str):
         return d
     head = HEAD.match(desc)
     d["tag"], d["clock"] = head.group("tag"), head.group("clock") is not None
     parts = sentences(desc[head.end():])
-    if parts[:1] == ["TWO-POINT CONVERSION ATTEMPT."]:
-        d["play"] = _try(parts[1:3])
-        parts = parts[3:]
-    reversed_ = False
-    for s in parts:
-        if REVERSED.search(s):              # a challenge or a review changed the ruling: the play follows
-            d["play"], d["after"], reversed_ = None, [], True
-            d["other"].append(s)
-            continue
+    i, restated = 0, False
+    while i < len(parts):
+        s = parts[i]
+        i += 1
+        if restated:                        # the play as ruled after a reversal: its own formation
+            h = HEAD.match(s)
+            d["tag"], s, restated = h.group("tag"), s[h.end():], False
         if d["play"] is None:
-            play = _play(s[HEAD.match(s).end():] if reversed_ else s, off, de)
+            if s == TRY:
+                d["play"] = _try(parts[i:i + 2])
+                i += 2
+                continue
+            pre = _pre(s)
+            if pre is not None:
+                d["pre"].append(pre)
+                continue
+            play = _play(s, off, de)
             if play is not None:
                 d["play"] = play
                 continue
@@ -190,12 +239,56 @@ def parse(desc: str, off: str, de: str) -> dict:
         if m:
             d["after"].append(("flag", _flag(m, off, de)))
             continue
+        note = _note(s, off, de)
+        if note is not None:
+            d["after"].append(note)
+            if note[0] == "review" and note[1]["result"] == "REVERSED":
+                d["overruled"] = {k: d[k] for k in ("tag", "pre", "play", "after")}
+                d.update(tag=None, pre=[], play=None, after=[])
+                restated = True
+            continue
         clause = _after(s, off, de) if d["play"] is not None else None
         if clause is not None:
             d["after"].append(clause)
         else:
             d["other"].append(s)
     return d
+
+
+def _side(team: str | None, off: str, de: str):
+    """"off" or "def" for a team code (the code itself if it's neither side's)."""
+    return "off" if team == off else "def" if team == de else team
+
+
+def _pre(s: str) -> tuple[str, dict] | None:
+    for kind, pattern in PRE.items():
+        m = pattern.match(s)
+        if m:
+            return kind, _fields(m)
+    return None
+
+
+def _note(s: str, off: str, de: str) -> tuple[str, dict] | None:
+    for kind, pattern in NOTES.items():
+        m = pattern.match(s)
+        if m is None:
+            continue
+        g = _fields(m)
+        if kind in ("injury", "returned"):
+            return kind, {"side": _side(g["team"], off, de), "player": g["player"]}
+        if kind == "review":
+            who = None                      # the replay official; else the side that challenged
+            if "team" in g:
+                who = _side(TEAM_CODES[g["team"]], off, de) if g["team"] in TEAM_CODES else g["team"]
+            return kind, {"challenger": who, "ruling": g["ruling"], "result": g["result"]}
+        if kind == "charged":
+            return kind, {"n": int(g["n"])}
+        if kind == "runoff":
+            return kind, {"secs": int(g["secs"]), "how": g.get("how")}
+        if kind == "try_result":
+            return kind, {"good": g["result"] == "SUCCEEDS"}
+        return kind, g
+    return None
 
 
 def _fields(m: re.Match) -> dict:
@@ -229,9 +322,11 @@ def _play(s: str, off: str, de: str) -> dict | None:
             return {"kind": kind, **_carry_fields(g, off, de)}
         if kind == "sack":
             return {"kind": kind, "passer": g["passer"], "tk": g.get("tk"), "ob": "sob" in g,
-                    "yards": yards_of(g["yards"]), "safety": "sf" in g}
+                    "yards": yards_of(g["yards"]), "safety": "sf" in g,
+                    "end": 100.0 if "spot" not in g else yl_of(g["spot"], off, de)}
         if kind == "kneel":
-            return {"kind": kind, "passer": g["passer"], "yards": yards_of(g["yards"])}
+            return {"kind": kind, "passer": g["passer"], "yards": yards_of(g["yards"]),
+                    "end": yl_of(g["spot"], off, de)}
         if kind == "pick":
             return {**g, "kind": kind, "at": yl_of(g["at"], off, de), "at_text": g["at"]}
         if kind in ("punt", "kickoff"):
@@ -245,9 +340,18 @@ def _play(s: str, off: str, de: str) -> dict | None:
         if kind in ("blocked_punt", "field_goal"):
             out = {k: g[k] for k in ("punter", "blocker", "center", "kicker", "holder", "res") if k in g}
             out.update(kind=kind, tb="tb" in g, recovery=_recovery(g, off, de) if "team" in g else None)
+            if "dist" in g:
+                out["dist"] = float(g["dist"])
             return out
         if kind == "timeout":
             return {"kind": kind, "n": int(g["n"]), "side": "off" if g["team"] == off else "def", "at": g["at"]}
+        if kind == "aborted":
+            out = {"kind": kind, "carrier": g["carrier"], "ab": "ab" in g, "at": yl_of(g["fat"], off, de),
+                   "recovery": _recovery(g, off, de) if ("team" in g or "own" in g) else None}
+            for k in ("touched", "out"):
+                if k in g:
+                    out[k] = yl_of(g[k], off, de)
+            return out
         return {**g, "kind": kind}
     return None
 
@@ -329,22 +433,36 @@ def _num(x) -> float:
 
 def _write(r: dict, d: dict, off: str, de: str) -> str:
     event = r["event"]
-    play = d.get("play") or {}
     if event == "timeout":
-        return _timeout(r, off, de)
-    kind = play.get("kind")
+        return " ".join([_timeout(r, off, de, d.get("lost_challenges", 0))] +
+                        [_after_text(k, f, off, de) for k, f in d.get("after", [])])
+    over = d.get("overruled")
+    kind = ((over or d).get("play") or {}).get("kind")
     clock = d.get("clock", event not in NO_CLOCK and kind not in ("kickoff", "two_point"))
-    head = clock_text(r["clock"]) + " " if clock else ""
-    if d.get("tag"):
-        head += f"({d['tag']}) "
-    parts = []
+    parts = [clock_text(r["clock"])] if clock else []
+    if over:
+        # The play as first ruled, with its own numbers, then the play as ruled after the review.
+        parts += [f"({over['tag']})"] if over.get("tag") else []
+        parts += _part(r, over, off, de, own=True)
+    parts += [f"({d['tag']})"] if d.get("tag") else []
+    parts += _part(r, d, off, de)
+    return " ".join(p for p in parts if p).strip()
+
+
+def _part(r: dict, d: dict, off: str, de: str, own: bool = False) -> list:
+    """What came before the play, the play and what followed it. With `own`, the play's yards
+    and how it ended are its details' own (a ruling a review reversed), not the log's."""
+    event = r["event"]
+    play = d.get("play") or {}
+    kind = play.get("kind")
+    parts = [_pre_text(k, f) for k, f in d.get("pre", [])]
     if event == "two_point" or kind == "two_point":
-        parts.append(_two_point(r, play, event))
+        parts.append(_two_point(r, play, "overruled" if own else event))
     elif kind in ("catch", "incomplete", "pick", "run", "scramble", "sack", "kneel", "spike"):
         # A fumble, a lateral or a flag enforced where it was committed moves the ball after
         # the play's first part: the log's yards are then to where it ended up, and the
         # details have the first part's own.
-        parts.append(_snap(r, play, off, de, kind, event, _moves(d.get("after", []))))
+        parts.append(_snap(r, play, off, de, kind, event, own or _moves(d.get("after", []))))
     elif kind in ("punt", "blocked_punt"):
         parts.append(_punt(r, play, off, de))
     elif kind == "kickoff":
@@ -355,9 +473,29 @@ def _write(r: dict, d: dict, off: str, de: str) -> str:
         res = play.get("res") or ("GOOD" if r["xp_good"] == 1 else "No Good")
         parts.append(f"{_name(play.get('kicker'))} extra point is {res}, Center-{_name(play.get('center'))}, "
                      f"Holder-{_name(play.get('holder'))}.")
+    elif kind == "aborted":
+        parts.append(_aborted(play, off, de))
     for kind_after, fields in d.get("after", []):
         parts.append(_after_text(kind_after, fields, off, de))
-    return (head + " ".join(p for p in parts if p)).strip()
+    return parts
+
+
+def _pre_text(kind: str, f: dict) -> str:
+    if kind == "eligible":
+        return f"{f.get('who') or UNKNOWN} reported in as eligible."
+    if kind == "direct":
+        return f"Direct snap to {_name(f.get('to'))}."
+    if kind == "aborted":
+        return f"{_name(f.get('passer'))} Aborted."
+    return ""
+
+
+def _aborted(p: dict, off: str, de: str) -> str:
+    """A snap fumbled before the play could start, and its recovery."""
+    text = f"{_name(p.get('carrier'))} FUMBLES{' (Aborted)' if p.get('ab') else ''} at {spot(p['at'], off, de)}"
+    text += f", touched at {spot(p['touched'], off, de)}" if "touched" in p else ""
+    text += f", ball out of bounds at {spot(p['out'], off, de)}" if "out" in p else ""
+    return text + (f", {_recovery_text(p['recovery'], off, de)}." if p.get("recovery") else ".")
 
 
 def _end_text(end: float, yards: float, c: dict, off: str, de: str) -> str:
@@ -368,7 +506,7 @@ def _end_text(end: float, yards: float, c: dict, off: str, de: str) -> str:
     gain = f" for {yards_text(yards)}" if c.get("has_yards", True) else ""
     if c.get("td"):
         return f"{gain}, TOUCHDOWN{' NULLIFIED by Penalty' if c.get('null') else ''}{tk}{hit}."
-    if c.get("safety") or end >= 100:
+    if c.get("safety"):
         return f" tackled in End Zone{gain}, SAFETY{tk}{hit}."
     if c.get("ob") in ("pushed ob", "ran ob"):
         return f" {c['ob']} at {spot(end, off, de)}{gain}{tk}{hit}."
@@ -426,7 +564,7 @@ def _snap(r: dict, p: dict, off: str, de: str, kind: str, event: str, moved: boo
     if kind == "sack":
         tk = f" ({p['tk']})" if p.get("tk") else ""
         ob = " ob" if p.get("ob") else ""
-        if safety or end >= 100:
+        if safety:
             return f"{passer} sacked{ob} in End Zone for {yards_text(yards, '0 yards')}, SAFETY{tk}."
         return f"{passer} sacked{ob} at {spot(end, off, de)} for {yards_text(yards, '0 yards')}{tk}."
     return f"{passer} kneels to {spot(end, off, de)} for {yards_text(yards)}."
@@ -487,8 +625,9 @@ def _kickoff(p: dict, off: str, de: str) -> str:
 
 def _field_goal(r: dict, p: dict, off: str, de: str) -> str:
     res = p.get("res") or ("GOOD" if r["fg_made"] == 1 else "No Good")
+    # The log's length; a kick a flag wiped out has its details' own.
     dist = _num(r["kick_distance"])
-    dist = dist if np.isfinite(dist) else r["yl"] + 17
+    dist = dist if np.isfinite(dist) else p.get("dist", r["yl"] + 17)
     text = (f"{_name(p.get('kicker'))} {int(round(dist))} yard field goal is {res}, Center-{_name(p.get('center'))}, "
             f"Holder-{_name(p.get('holder'))}")
     text += f", {_recovery_text(p['recovery'], off, de)}" if p.get("recovery") else ""
@@ -521,6 +660,41 @@ def _after_text(kind: str, c: dict, off: str, de: str) -> str:
         text += f", touched at {spot(c['touched'], off, de)}" if "touched" in c else ""
         text += f", ball out of bounds at {spot(c['out'], off, de)}" if "out" in c else ""
         return text + (f", {_recovery_text(c['recovery'], off, de)}." if c.get("recovery") else ".")
+    return _note_text(kind, c, off, de)
+
+
+def _team(side, off: str, de: str) -> str:
+    return off if side == "off" else de if side == "def" else str(side)
+
+
+def _note_text(kind: str, c: dict, off: str, de: str) -> str:
+    if kind == "injury":
+        return f"{_team(c.get('side'), off, de)}-{_name(c.get('player'))} was injured during the play."
+    if kind == "returned":
+        return f"** Injury Update: {_team(c.get('side'), off, de)}-{_name(c.get('player'))} has returned to the game."
+    if kind == "review":
+        by = c.get("challenger")
+        who = "The Replay Official reviewed" if by is None else \
+            f"{TEAM_NAMES.get(_team(by, off, de), _team(by, off, de))} challenged"
+        return f"{who} the {c['ruling']} ruling, and the play was {c['result']}."
+    if kind == "stands":
+        return "The ruling on the field stands."
+    if kind == "charged":
+        return f"(Timeout #{c['n']}.)"
+    if kind == "assisted":
+        return f"The {c['what']} was assisted by replay."
+    if kind == "measured":
+        return "(Virtual Measurement)."
+    if kind == "runoff":
+        return f"{c['secs']}-second runoff" + (f" {c['how']}." if c.get("how") else ".")
+    if kind == "scored":
+        return "TOUCHDOWN."
+    if kind == "dtry":
+        return "DEFENSIVE TWO-POINT ATTEMPT."
+    if kind == "dtry_play":
+        return f"{_name(c.get('player'))} {c['how']}."
+    if kind == "try_result":
+        return f"ATTEMPT {'SUCCEEDS' if c.get('good') else 'FAILS'}."
     return ""
 
 
@@ -529,7 +703,8 @@ def _two_point(r: dict, p: dict, event: str = "two_point") -> str:
     how = p.get("how")
     if how == "pass":
         ended = p.get("ended") or ("complete" if good else "incomplete")
-        body = f"{_name(p.get('passer'))} pass to {_name(p.get('target'))} is {ended}"
+        to = f" to {_name(p.get('target'))}" if p.get("target") or "passer" not in p else ""
+        body = f"{_name(p.get('passer'))} pass{to} is {ended}"
     elif how == "run":
         body = f"{_name(p.get('carrier'))} rushes" + (f" {p['dir']}" if p.get("dir") else "")
     elif how == "sack":
@@ -541,12 +716,13 @@ def _two_point(r: dict, p: dict, event: str = "two_point") -> str:
     return f"TWO-POINT CONVERSION ATTEMPT. {body}. ATTEMPT {'SUCCEEDS' if good else 'FAILS'}."
 
 
-def _timeout(r: dict, off: str, de: str) -> str:
-    """Timeout #n by TEAM at MM:SS: numbered by the caller's timeouts used in the half."""
+def _timeout(r: dict, off: str, de: str, lost: int = 0) -> str:
+    """Timeout #n by TEAM at MM:SS: numbered by the caller's timeouts used in the half (and
+    `lost`, those lost challenges cost it that its log doesn't count)."""
     by_off = r["by_off"] == 1
     left = _num(r["off_to"] if by_off else r["def_to"])
     allowed = 2 if r["qtr"] >= 5 else 3
-    n = int(allowed - left + 1) if np.isfinite(left) else 1
+    n = int(allowed - left + 1 + lost) if np.isfinite(left) else 1 + lost
     m, s = divmod(int(round(r["clock"])), 60)
     return f"Timeout #{n} by {off if by_off else de} at {m:02d}:{s:02d}."
 
@@ -610,7 +786,7 @@ def log_details(log: pd.DataFrame) -> list[dict]:
         if play is not None and play["kind"] in ("catch", "run", "scramble", "sack") and fumble[i]:
             end = yl[i] - own[i]
             after.append(("fumble", {"recovery": {"side": "def", "at": end}}))
-            after += _return(end, there[i], def_td[i])
+            after += _return(end, there[i], def_td[i], downed=True)
         if ev == "punt":
             play = {"kind": "punt"}
             if def_td[i]:
@@ -650,12 +826,14 @@ def _next_snap(log: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return np.where(flipped, 100 - next_yl, next_yl), flipped
 
 
-def _return(at: float, there: float, scored: bool) -> list:
+def _return(at: float, there: float, scored: bool, downed: bool = False) -> list:
     """A return after a turnover at `at` (this event's frame) to where the next snap is: run
-    back toward the offence's own goal line, up the frame."""
+    back toward the offence's own goal line, up the frame. With `downed` (a fumble), none where
+    the next snap is where it was recovered: 2024-26's lost fumbles read so 501 times, and "for
+    no gain" 46 times (picks: 15 times, and 330)."""
     if scored:
         return [("carry", {"td": True, "yards": 100.0 - at, "has_yards": bool(np.isfinite(at))})]
-    if not (np.isfinite(at) and np.isfinite(there)):
+    if not (np.isfinite(at) and np.isfinite(there)) or (downed and abs(there - at) < 0.5):
         return []
     return [("carry", {"yards": there - at, "end": there})]
 
@@ -665,14 +843,14 @@ def _return(at: float, there: float, scored: bool) -> list:
 # of `sources`): it is written with that play's details, moved to where the simulated game
 # had it. Field goals, tries, kneels and spikes, which the engine plays from models, take the
 # details of a real one of the same kind and result.
-KINDS = {"pass": ("catch", "incomplete", "pick"), "run": ("run",), "sack": ("sack",), "scramble": ("scramble",),
-         "punt": ("punt", "blocked_punt"), "kickoff": ("kickoff",)}
+KINDS = {"pass": ("catch", "incomplete", "pick"), "run": ("run", "aborted"), "sack": ("sack",),
+         "scramble": ("scramble",), "punt": ("punt", "blocked_punt"), "kickoff": ("kickoff",)}
 MODELLED = ("field_goal", "extra_point", "two_point", "kneel", "spike")
 SOURCE_COLUMNS = ["game", "play_id", "season", "event", "offence", "defence", "yl", "yards", "touchdown", "safety",
                   "fg_made", "kick_distance", "xp_good", "two_pt_good", "desc"]
 NAMED = ("passer", "target", "carrier", "interceptor", "kicker", "punter", "center", "holder", "fc", "downer",
-         "blocker", "by", "muffer", "player")
-FREE = ("tk", "hit", "defended", "forced", "res")          # free text that may name players
+         "blocker", "by", "muffer", "player", "to")
+FREE = ("tk", "hit", "defended", "forced", "res", "who")   # free text that may name players
 PLAYER = re.compile(rf"{NAME}|{UNKNOWN}")                   # a player named in free text, or one left out
 RETURN_KIND = {"punt": "PR", "kickoff": "KR"}
 SPOT_KEYS = ("end", "at", "touched", "out", "out2", "kfrom", "impetus", "tbspot", "land")
@@ -763,7 +941,15 @@ def _players_in(d: dict) -> list:
     [(name, field, side, returns)], side 0 the offence and 1 the defence as the field has it
     (the real game's rosters settle it where they can) and returns "PR" or "KR" for the
     returner of a punt or a kickoff, "KO" for a kickoff's kicker. A player left out (UNKNOWN)
-    is one too."""
+    is one too. A ruling a review reversed comes first, as in the text."""
+    out: list = []
+    for part in (d.get("overruled"), d):
+        if part:
+            out += _players_of(part)
+    return out
+
+
+def _players_of(d: dict) -> list:
     out: list = []
     p = d.get("play") or {}
     returns = RETURN_KIND.get(p.get("kind"))
@@ -798,6 +984,11 @@ def _players_in(d: dict) -> list:
             out.append((rec["by"], "by", 0 if rec.get("side") == "off" else 1 if rec.get("side") == "def" else side,
                         None))
 
+    for kind, f in d.get("pre", []):
+        if kind == "eligible":
+            out.extend((m, "who", 0, None) for m in PLAYER.findall(f.get("who") or ""))
+        else:
+            scan(f, 0)
     scan(p, kicking)
     first = True
     for kind, f in d.get("after", []):
@@ -808,11 +999,13 @@ def _players_in(d: dict) -> list:
             side = receiving if returns else 1 if p.get("kind") == "pick" else 0
             scan(f, side, returner=bool(returns) and first and kind == "carry")
             first = first and kind not in ("carry", "muff")
+        elif kind in ("injury", "returned", "dtry_play") and isinstance(f.get("player"), str) and f["player"]:
+            out.append((f["player"], "player", 0 if f.get("side") == "off" else 1, None))
     return out
 
 
 def _renamed(x, names: dict):
-    """Details with each player named as `names` has him (UNKNOWN for one it doesn't)."""
+    """Details with each player named as `names` has them (UNKNOWN for one it doesn't)."""
     if isinstance(x, dict):
         return {k: names.get(v, UNKNOWN) if k in NAMED and isinstance(v, str) and v else
                 PLAYER.sub(lambda m: names.get(m.group(0), UNKNOWN), v) if k in FREE and isinstance(v, str) else
@@ -823,11 +1016,12 @@ def _renamed(x, names: dict):
 
 
 def _cast(d: dict, names, real_game: str, real_teams: tuple, sim_game: str, sim_teams: tuple, picks,
-          current, rng: np.random.Generator) -> dict:
+          current, rng: np.random.Generator, out=(), ids: dict | None = None) -> dict:
     """A simulated event's details (from a real play in `real_game`) with the simulated game's
     players: the play's passer, target and ball carrier those the player layer picked (`picks`:
     passer, receiver, carrier; the passer `current` where it has none), everyone else the
-    simulated side's player of the real one's role (names.Names.cast)."""
+    simulated side's player of the real one's role (names.Names.cast), none of those `out` of
+    the game. `ids`, when given, gets each real name's simulated (team, player)."""
     found = _players_in(d)
     if not found:
         return d
@@ -839,7 +1033,7 @@ def _cast(d: dict, names, real_game: str, real_teams: tuple, sim_game: str, sim_
         name = p.get(field)
         if isinstance(name, str) and name and name != UNKNOWN and pick:
             seeds.setdefault(name, pick)
-    return _renamed(d, names.cast(real_game, real_teams, sim_game, sim_teams, found, seeds, rng))
+    return _renamed(d, names.cast(real_game, real_teams, sim_game, sim_teams, found, seeds, rng, out, ids))
 
 
 def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts: dict | None = None,
@@ -861,6 +1055,11 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
     - Field goals, tries, kneels and spikes take a real one's of the same kind and result
       (and a field goal's of about the same length) from the simulated game's season, drawn
       with `seed`.
+    - The game's notes: a play keeps the replay's notes, and the ruling a review reversed,
+      only where it went as drawn, and a challenge only where the team could make it
+      (_Timeouts); linemen reporting as eligible on a play the simulated offence hurried as
+      often as real hurried plays have them (_huddled); and with `names`, injuries and
+      returns to the game as the simulated game has them (_Absences).
 
     Two tacklers are written "(A, B)" or "(A; B)" as the simulated game's season writes them
     (after a loss or not). An event whose real play isn't read, or doesn't match the log, is
@@ -921,7 +1120,11 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
         return parsed[j]
 
     rng = np.random.default_rng(seed)
+    hurried = np.random.default_rng([seed, 5])
     pools = _real_tries(real, keep) if np.isin(event, MODELLED).any() or free_kick.any() else {}
+    timeouts = _Timeouts(log)
+    if keep:
+        absent = _Absences(log, names, sim_game, sim_off, np.random.default_rng([seed, 4]))
     out = []
     for i in range(n):
         ev, how, d = event[i], "log", None
@@ -933,22 +1136,49 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
             p = r["play"]
             head = {"tag": _tag(r["tag"], hurry == 1), "clock": r.get("clock", True)}
             delta = yl - real_yl[j]
+            # A ruling a review reversed reads only where the play still is as it was.
+            over = r.get("overruled") if _overruled_ok(r.get("overruled"), delta) else None
             if not _read(ev, r, complete, pick):
                 how = "unread"
             elif ev in ("pass", "run", "sack", "scramble"):
-                if pick == 1 or fumble == 1:
+                if p["kind"] == "aborted":
+                    # A snap aborted: as drawn where it ended as the real one did.
+                    if pick != 1 and fumble != 1 and td == real_td[j] and sf == real_sf[j] and np.isfinite(own) \
+                            and np.isfinite(real_yards[j]) and round(own) == round(real_yards[j]):
+                        d, how = {**head, **_shifted(_drawn(r, over), delta)}, "as drawn"
+                    elif fumble == 1 and pick != 1:
+                        # Lost: the fumble moves with the line, and the recovery and what followed
+                        # stay where they were (as after any turnover), unless that isn't where the
+                        # simulated game snaps next.
+                        moved = {**p, **{k: p[k] + delta for k in ("at", "touched", "out") if k in p}}
+                        d = {**head, **_drawn(r, over if delta == 0 else None), "play": moved}
+                        left = _end_of(d, yl)
+                        if not all(1 <= moved[k] <= 99 for k in ("at", "touched", "out") if k in moved) or (
+                                def_td != 1 and np.isfinite(left) and np.isfinite(there[i])
+                                and abs(left - there[i]) >= 0.5):
+                            d, how = _told_from_log(r, rows[i], head, delta, there[i]), "told from the log"
+                        else:
+                            how = "as drawn"
+                    else:
+                        how = "unread"
+                elif pick == 1 or fumble == 1:
                     # The engine snaps next where the real play's next snap was: what followed
                     # the turnover stays where it was, and only the play's first part moves.
+                    # Where the real one's next snap isn't known the engine snaps at the
+                    # turnover's spot, and the play is told from the log.
                     if p["kind"] == "pick" or 0 < yl - p.get("yards", 0.0) < 100:
-                        d, how = {**head, "play": p, "after": r["after"]}, "as drawn"
-                    else:
+                        d, how = {**head, **_drawn(r, over if delta == 0 else None)}, "as drawn"
+                        left = _end_of(d, yl)
+                        if def_td != 1 and np.isfinite(left) and np.isfinite(there[i]) and abs(left - there[i]) >= 0.5:
+                            d = None
+                    if d is None:
                         d, how = _told_from_log(r, rows[i], head, delta, there[i]), "told from the log"
                 else:
                     moved = _moves(r["after"])
                     if td == real_td[j] and sf == real_sf[j] and (
                             (td == 1 and not moved) or (np.isfinite(own) and np.isfinite(real_yards[j])
                                                         and round(own) == round(real_yards[j]))):
-                        d = {**head, **_shifted({"play": p, "after": r["after"]}, delta)}
+                        d = {**head, **_shifted(_drawn(r, over), delta)}
                         if all(0 <= s <= 100 for s in _spots(d["after"]) if np.isfinite(s)):
                             how = "as drawn"
                         else:
@@ -956,14 +1186,15 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
                     if d is None:
                         d, how = _told_from_log(r, rows[i], head, delta, there[i]), "told from the log"
             elif ev == "penalty":
-                d, how = _flag_from(r, head, yl, delta, pen), "as drawn"
+                d, how = _flag_from(_drawn(r, over if delta == 0 else None), head, yl, delta, pen), "as drawn"
             elif ev == "punt":
                 if p["kind"] == "punt" and p["dist"] + delta < min(SHORTEST_PUNT, p["dist"]):
                     how = "punt too short"
                 else:
                     if p["kind"] == "punt":
                         p = {**p, "dist": p["dist"] + delta}
-                    d = {"tag": r["tag"], "clock": r.get("clock", True), "play": p, "after": r["after"]}
+                    d = {"tag": r["tag"], "clock": r.get("clock", True),
+                         **_drawn(r, over if delta == 0 else None), "play": p}
                     how = "as drawn"
             elif ev == "kickoff":
                 if free_kick[i]:
@@ -972,7 +1203,7 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
                     if d is None and base[i]["play"] is not None:      # from the 20, as the log has it
                         d = {**base[i], "play": {**base[i]["play"], "kfrom": 20.0}}
                 else:
-                    d, how = {"tag": r["tag"], "clock": r.get("clock", False), "play": p, "after": r["after"]}, \
+                    d, how = {"tag": r["tag"], "clock": r.get("clock", False), **_drawn(r, r.get("overruled"))}, \
                         "as drawn"
         elif ev in MODELLED and pools.get(ev):
             result = {"field_goal": fg_made, "extra_point": xp_good, "two_point": two_pt_good}.get(ev, 1.0)
@@ -984,16 +1215,308 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
             how = "like a real one" if d is not None else "log"
         if how in ("as drawn", "told from the log"):
             d = {**d, "source": j}
+            if hurry == 1 and ev in SNAPS + ("penalty",):
+                d = _huddled(d, details(j).get("tag"), hurried)
+        if d is not None and d.get("overruled") and ev in SNAPS + ("penalty",):
+            d = {**d, "overruled": {**d["overruled"], "tag": _tag(d["overruled"].get("tag"), hurry == 1)}}
+        if d is not None:
+            d = timeouts.challenge(i, _sim_notes(d, how == "as drawn"))
+        elif ev == "timeout":
+            d = timeouts.numbered(i, base[i])
         if d is not None and "source" in d and style:
             d = _restyled(d, style, real_season[d["source"]], season[i], rng)
+        ids: dict = {}
         if keep and d is not None and "source" in d:
             s = d["source"]
             d = _cast(d, names, real_game[s], (off[s], de[s]), sim_game[i], (sim_off[i], sim_de[i]), picks[i],
-                      current[i], rng)
+                      current[i], rng, absent.out(i), ids)
+        if keep:
+            d = absent.notes(i, d if d is not None else base[i], ids)
         if counts is not None:
             counts[(ev, how)] = counts.get((ev, how), 0) + 1
         out.append(d if d is not None else base[i])
     return out
+
+
+# Linemen report as eligible in the huddle: 2021-26's hurried snaps have a report 0.12 times as
+# often as huddled ones under center (0.66% against 5.51%), and 0.29 times in the shotgun (0.17%
+# against 0.59%).
+ELIGIBLE_HURRIED = {False: 0.12, True: 0.29}
+
+
+def _huddled(d: dict, real_tag: str | None, rng: np.random.Generator) -> dict:
+    """A drawn play the simulated offence hurried to the line: if the real one was huddled, its
+    linemen's report as eligible is kept as often as real hurried plays have one
+    (ELIGIBLE_HURRIED, by whether it is in the shotgun)."""
+    if "No Huddle" in (real_tag or "") or not any(k == "eligible" for k, _ in d.get("pre", [])):
+        return d
+    if rng.random() < ELIGIBLE_HURRIED["Shotgun" in (d.get("tag") or "")]:
+        return d
+    return {**d, "pre": [(k, f) for k, f in d["pre"] if k != "eligible"]}
+
+
+def _drawn(r: dict, over=None) -> dict:
+    """The parts of a real play a simulated one keeps: what came before the play, the play,
+    what followed it and, with `over`, the ruling a review reversed."""
+    d = {"pre": r.get("pre", []), "play": r["play"], "after": r["after"]}
+    if over:
+        d["overruled"] = over
+    return d
+
+
+def _overruled_ok(over, delta: float) -> bool:
+    """Whether a ruling a review reversed still reads where the simulated game has the play:
+    where the real one was, or moved and still in the field, and neither a score nor a
+    touchback."""
+    if not over:
+        return False
+    if delta == 0:
+        return True
+    p = over.get("play") or {}
+    ended = [p] + [f for _, f in over.get("after", []) if isinstance(f, dict)]
+    if any(x.get("td") or x.get("safety") or x.get("tb") for x in ended) or \
+            any(k in ("touchback", "scored") for k, _ in over.get("after", [])):
+        return False
+    return all(1 <= s + delta <= 99 for s in _spots(over) if np.isfinite(s))
+
+
+REVIEW_NOTES = ("review", "stands", "charged", "assisted")
+
+
+def _sim_notes(d: dict, keep_review: bool) -> dict:
+    """A drawn play's notes as a simulated game has them: the real players' returns to the game
+    and the runoffs left out (the simulated game has its own), and the replay's notes and the
+    ruling a review reversed only where the play went as drawn."""
+    drop = ("returned", "runoff") + (() if keep_review else REVIEW_NOTES)
+    out = {**d, "after": [(k, f) for k, f in d.get("after", []) if k not in drop]}
+    over = out.pop("overruled", None)
+    if over and keep_review:
+        out["overruled"] = {**over, "after": [(k, f) for k, f in over.get("after", [])
+                                              if k not in ("returned", "runoff")]}
+    return out
+
+
+class _Timeouts:
+    """Each simulated game's timeouts as the officials number them. A challenge a drawn play
+    brings is kept where the team could have made it: with a timeout left and, if the challenge
+    failed, one to spare for those it calls later in the half. In the last two minutes of a half
+    and in overtime the replay official reviews the call instead. A failed challenge costs a
+    timeout, numbered as the next one of the half ("(Timeout #n.)"), and the team's later
+    timeouts in the half are numbered on past it."""
+
+    def __init__(self, log: pd.DataFrame):
+        n = len(log)
+
+        def col(c, fill=np.nan):
+            return log[c].to_numpy(float) if c in log else np.full(n, fill)
+
+        self.game = log["game"].astype(str).to_numpy()
+        self.qtr, self.clock = col("qtr"), col("clock")
+        self.half = np.where(self.qtr <= 2, 1, np.where(self.qtr <= 4, 2, 3))
+        self.home_off = col("home_off", 0) == 1
+        self.off_to, self.def_to = col("off_to"), col("def_to")
+        self.by_off = col("by_off", 0) == 1
+        called = log["event"].to_numpy() == "timeout"
+        key = pd.Series(self.game) + "|" + pd.Series(self.half).astype(str)
+        # The timeouts each team calls after each event in the same half.
+        self.later = {}
+        for home in (True, False):
+            mine = pd.Series((called & ((self.home_off == self.by_off) == home)).astype(int))
+            self.later[home] = (mine[::-1].groupby(key[::-1]).cumsum()[::-1] - mine).to_numpy()
+        self.lost: dict = {}
+
+    def challenge(self, i: int, d: dict) -> dict:
+        over = d.get("overruled") or {}
+        found = [("after", f) for k, f in d.get("after", []) if k == "review" and f.get("challenger") is not None]
+        found += [("overruled", f) for k, f in over.get("after", [])
+                  if k == "review" and f.get("challenger") is not None]
+        if not found:
+            return d
+        part, f = found[0]
+        failed = any(k == "charged" for k, _ in (d.get("after", []) if part == "after" else over.get("after", [])))
+        q = self.qtr[i]
+        if q >= 5 or (q in (2, 4) and self.clock[i] <= 120):
+            # The replay official reviews every call there: no challenge, and no timeout lost.
+            def booth(after):
+                return [(k, {**x, "challenger": None} if k == "review" else x) for k, x in after if k != "charged"]
+            if part == "overruled":
+                return {**d, "overruled": {**over, "after": booth(over.get("after", []))}}
+            return {**d, "after": booth(d["after"])}
+        ok = f["challenger"] in ("off", "def")
+        if ok:
+            home = bool(self.home_off[i]) == (f["challenger"] == "off")
+            key = (self.game[i], self.half[i], home)
+            left = (self.off_to[i] if f["challenger"] == "off" else self.def_to[i]) - self.lost.get(key, 0)
+            ok = left >= 1 and (not failed or left - 1 >= self.later[home][i])
+        if not ok:
+            if part == "overruled":
+                return {k: v for k, v in d.items() if k != "overruled"}
+            return {**d, "after": [(k, x) for k, x in d["after"] if k not in ("review", "stands", "charged")]}
+        if failed and part == "after":
+            n = int((2 if self.qtr[i] >= 5 else 3) - left + 1)
+            self.lost[key] = self.lost.get(key, 0) + 1
+            d = {**d, "after": [(k, {"n": n} if k == "charged" else x) for k, x in d["after"]]}
+        return d
+
+    def numbered(self, i: int, d: dict) -> dict:
+        """A timeout's details: the timeouts lost challenges cost its team in the half before it."""
+        lost = self.lost.get((self.game[i], self.half[i], bool(self.home_off[i]) == bool(self.by_off[i])), 0)
+        return {**d, "lost_challenges": lost} if lost else d
+
+
+# Injuries (step 4). In 2025-26's text 57% of the players injured on a play came back later in
+# the game (a note at the end of a later play), 62% of the defence's and 51% of the offence's,
+# after a median of 9 events (RETURN_AFTER: the share of returns by then, events after the
+# injury). A return that would come after the game's last event isn't written; before that the
+# chances are 66% and 54% (RETURN_CHANCE). A quarterback the player layer takes out
+# (players.QB_EXIT) was injured with the chance a team play of real ones' injuries that kept
+# them out (2.4% of their games, about 63 team plays each: QB_HURT) over the chance of leaving
+# there; benched or rested otherwise.
+RETURN_CHANCE = {"off": 0.54, "def": 0.66}
+RETURN_AFTER = ((0.0, 1), (0.05, 2), (0.1, 2), (0.2, 3), (0.3, 5), (0.4, 7), (0.5, 9), (0.6, 12), (0.7, 15),
+                (0.8, 19), (0.9, 26), (0.95, 37), (0.99, 60), (1.0, 81))
+QB_HURT = 0.00038
+
+
+class _Absences:
+    """Who is out of each simulated game, event by event, and the notes that say so.
+
+    - A player injured on a drawn play (the simulated player of the real one's role) is out
+      from the next event, and comes back as real players do (RETURN_CHANCE, RETURN_AFTER):
+      a note at the end of the event they come back on. They are back before the player layer
+      next has them on the ball; one who wasn't to come back at all, but whom the layer has
+      play on, wasn't injured: the injury isn't written.
+    - A player the layer takes out (the log's `left`, and a quarterback the relief replaced)
+      was injured on their last play, a quarterback with the chance QB_HURT gives; they are
+      out for good.
+
+    A player out plays no role in the drawn plays (names.Names.cast)."""
+
+    def __init__(self, log: pd.DataFrame, names, sim_game, sim_off, rng: np.random.Generator):
+        self.names, self.sim_game, self.sim_off, self.rng = names, sim_game, sim_off, rng
+        n = len(log)
+        self.game = log["game"].astype(str).to_numpy()
+        self.last = pd.Series(np.arange(n)).groupby(self.game).transform("max").to_numpy()
+        seen: dict = {}
+        for c in ("passer", "receiver", "carrier"):
+            if c in log:
+                for i, pid in enumerate(log[c].to_numpy(object)):
+                    if isinstance(pid, str) and pid:
+                        seen.setdefault((self.game[i], pid), set()).add(i)
+        self.seen = {k: np.array(sorted(v)) for k, v in seen.items()}
+        self.away: dict = {}          # game -> {player: (team, injured at, back at: the event of the note)}
+        self.back: dict = {}          # event -> [(team, player)] coming back at its end
+        self.exits = self._exits(log)
+
+    def _exits(self, log: pd.DataFrame) -> dict:
+        from .players import QB_EXIT, qb_exit_cell
+        out: dict = {}
+        if "left" in log:
+            for i, v in enumerate(log["left"].to_numpy(object)):
+                if isinstance(v, str) and v:
+                    out.setdefault(i, []).extend((pid, True) for pid in v.split(";"))
+        if "passer" not in log:
+            return out
+        passer = log["passer"].to_numpy(object)
+        rate = np.asarray(QB_EXIT, dtype=float).ravel()
+        diff = (log["off_score"] - log["def_score"]).to_numpy(float) if "off_score" in log else np.zeros(len(log))
+        side = log["game"].astype(str) + "|" + log["home_off"].astype(str)
+        for _, rows in pd.Series(np.arange(len(log))).groupby(side.to_numpy()):
+            thrown = [(i, passer[i]) for i in rows if isinstance(passer[i], str) and passer[i]]
+            if not thrown:
+                continue
+            starter = thrown[0][1]
+            last = max(i for i, x in thrown if x == starter)
+            relief = [i for i, x in thrown if i > last]
+            if not relief:
+                continue
+            j = relief[0]
+            cell = qb_exit_cell({"qtr": log["qtr"].to_numpy(float)[j:j + 1],
+                                 "half_sec": log["half_sec"].to_numpy(float)[j:j + 1], "diff": diff[j:j + 1]}, 1)[0]
+            chance = min(1.0, QB_HURT / rate[cell]) if cell >= 0 and rate[cell] > 0 else 1.0
+            out.setdefault(last, []).append((starter, bool(self.rng.random() < chance)))
+        return out
+
+    def out(self, i: int) -> set:
+        """The players out of event i's game during it."""
+        return {pid for pid, (_, start, until) in self.away.get(self.game[i], {}).items() if start < i <= until}
+
+    def _delay(self) -> int:
+        q, v = zip(*RETURN_AFTER)
+        return max(1, int(round(np.interp(self.rng.random(), q, v))))
+
+    def _hurt(self, i: int, team: str, pid: str) -> bool:
+        """A drawn injury: when the player comes back (False: not written)."""
+        away = self.away.setdefault(self.game[i], {})
+        if pid in away and away[pid][1] < i <= away[pid][2]:
+            return False
+        side = "off" if team == self.sim_off[i] else "def"
+        until = i + self._delay() if self.rng.random() < RETURN_CHANCE[side] else np.inf
+        seen = self.seen.get((self.game[i], pid))
+        later = seen[seen > i] if seen is not None else []
+        if len(later) and later[0] <= until:
+            if not np.isfinite(until) or later[0] - 1 <= i:
+                return False
+            until = later[0] - 1
+        if until > self.last[i]:
+            until = np.inf
+        away[pid] = (team, i, until)
+        if np.isfinite(until):
+            self.back.setdefault(int(until), []).append((team, pid))
+        return True
+
+    def _for_good(self, i: int, pid: str):
+        away = self.away[self.game[i]]
+        team, start, until = away[pid]
+        if np.isfinite(until) and (team, pid) in self.back.get(int(until), []):
+            self.back[int(until)].remove((team, pid))
+        away[pid] = (team, start, np.inf)
+
+    def notes(self, i: int, d: dict, ids: dict) -> dict:
+        """Event i's details with its injuries and returns as the simulated game has them (`ids`:
+        each real name's simulated (team, player), from the cast)."""
+        game = self.game[i]
+        away = self.away.setdefault(game, {})
+        texts = {self.names.text(self.sim_game[i], team, pid): (team, pid) for team, pid in ids.values()}
+        after = []
+        for k, f in d.get("after", []):
+            if k == "injury":
+                found = texts.get(f.get("player"))
+                if found is None or not self._hurt(i, *found):
+                    continue
+            after.append((k, f))
+        for pid, hurt in self.exits.get(i, []):
+            team = self.sim_off[i]
+            if pid in away and away[pid][1] <= i <= away[pid][2]:
+                self._for_good(i, pid)              # already out (or hurt on this play): for good now
+                continue
+            away[pid] = (team, i, np.inf)
+            text = self.names.text(self.sim_game[i], team, pid) if hurt else None
+            if text:
+                after = _placed(after, ("injury", {"side": "off", "player": text}), PLAY_PARTS + ("injury",))
+        for team, pid in self.back.pop(i, []):
+            text = self.names.text(self.sim_game[i], team, pid)
+            if text:
+                side = "off" if team == self.sim_off[i] else "def"
+                after = _placed(after, ("returned", {"side": side, "player": text}),
+                                PLAY_PARTS + ("injury", "returned"))
+        if after == list(d.get("after", [])):
+            return d
+        return {**d, "after": after}
+
+
+# The official text writes an injury after the play's own parts (returns, fumbles, laterals, a
+# touchback) and before its flags and the replay's notes (99% of 2025-26's), and a player's
+# return after those and the injuries.
+PLAY_PARTS = ("carry", "lateral", "fumble", "muff", "touchback")
+
+
+def _placed(after: list, part: tuple, before: tuple) -> list:
+    """`part` put into a play's `after` past its leading parts of the kinds `before`."""
+    i = 0
+    while i < len(after) and after[i][0] in before:
+        i += 1
+    return after[:i] + [part] + after[i:]
 
 
 def _tackle_style(real: pd.DataFrame) -> dict:
@@ -1041,41 +1564,62 @@ def _told_from_log(r: dict, row, head: dict, delta: float, there: float) -> dict
     out, one stopped short, a safety): the play's look from the real one (its kind, length,
     side, direction, hits and passes defended, how it went out of bounds), how it ended from
     the log, a tackler where the ball carrier was stopped in the field, and the real flags
-    that still fall in the field."""
+    that still fall in the field; linemen reporting as eligible, a direct snap and injuries
+    as the real play had them. A snap aborted and lost is fumbled as far behind the line as
+    the real one, recovered there by the defence and run back to where it snaps next."""
     yl, own, td, sf, _, _, fumble, def_td = row[:8]
     p = r["play"]
+    if p["kind"] == "aborted":
+        at = float(np.clip(p["at"] + delta, 1, 99))
+        if np.isfinite(there) and 1 <= there < at and def_td != 1:
+            at = there                  # recovered where the other side snaps next, not run back toward its goal
+        play = {"kind": "aborted", "carrier": p.get("carrier"), "ab": p.get("ab", False), "at": at,
+                "recovery": {"side": "def", "cap": "RECOVERED", "at": at, "by": UNKNOWN}}
+        after = [(k, {**f, "carrier": UNKNOWN}) for k, f in _return(at, there, def_td == 1, downed=True)]
+        after += [(k, f) for k, f in r["after"] if k == "injury"]
+        pre = [(k, f) for k, f in r.get("pre", []) if k in ("eligible", "direct", "aborted")]
+        return {**head, "pre": pre, "play": play, "after": after}
     play = {k: p[k] for k in ("kind", "passer", "target", "carrier", "interceptor", "length", "side", "dir", "hit",
                               "defended") if k in p}
     end = yl - own
+    after = []
+    if p["kind"] == "pick" and np.isfinite(there) and 1 <= there <= 99 and def_td != 1:
+        # Picked off where the other side snaps next, and downed there.
+        play["at"] = there
+        after += [(k, {**f, "carrier": play.get("interceptor")}) for k, f in _return(there, there, False)]
     if p["kind"] in ("catch", "run", "scramble", "sack"):
         play.update(yards=own, td=td == 1, safety=sf == 1)
         if td != 1:
-            # Stopped short of the goal line: by a tackler, unless he ran out of bounds.
+            # Stopped short of the goal line: by a tackler, unless the carrier ran out of bounds.
             play["ob"] = p.get("ob")
             alone = play["ob"] and sf != 1 and p["kind"] != "sack"
             play["tk"] = p.get("tk") or (None if alone else UNKNOWN)
-    after = []
     if fumble == 1:
         # Recovered and run back by a defender the real play doesn't name (UNKNOWN: one with names).
         lost = next((f for k, f in r["after"] if k == "fumble"), {})
         after.append(("fumble", {**{k: lost[k] for k in ("carrier", "forced", "hit") if k in lost},
                                  "recovery": {"side": "def", "cap": "RECOVERED", "at": end, "by": UNKNOWN}}))
-        after += [(k, {**f, "carrier": UNKNOWN}) for k, f in _return(end, there, def_td == 1)]
+        after += [(k, {**f, "carrier": UNKNOWN}) for k, f in _return(end, there, def_td == 1, downed=True)]
     for k, f in r["after"]:
         if k == "flag":
             # A flag enforced at a spot moved the ball after a play that didn't score.
             f = _shifted(f, delta)
             if not np.isfinite(f.get("at", np.nan)) or (1 <= f["at"] <= 99 and td != 1):
                 after.append(("flag", f))
-    return {**head, "play": play, "after": after}
+        elif k == "injury":
+            after.append((k, f))
+    pre = [(k, f) for k, f in r.get("pre", []) if k in ("eligible", "direct")]
+    return {**head, "pre": pre, "play": play, "after": after}
 
 
 def _flag_from(r: dict, head: dict, yl: float, delta: float, pen: float) -> dict:
     """A simulated flag from the real one: its kind, who committed it, whether it was declined
     or offset, and the play it wiped out, moved to the simulated spot. The yards are the
     simulated game's where it moved the ball otherwise (near a goal line)."""
-    d = {**head, **_shifted({"play": r["play"], "after": r["after"]}, delta)}
+    d = {**head, **_shifted({k: r[k] for k in ("pre", "play", "after", "overruled") if k in r}, delta)}
     p = d["play"]
+    if p is not None and p["kind"] == "field_goal" and "dist" in p:
+        d["play"] = {**p, "dist": p["dist"] + delta}
     if p is not None and p["kind"] in ("catch", "run", "scramble", "sack", "kneel"):
         yards = p.get("yards", 0.0)
         if p["kind"] != "sack" and yl - yards <= 0:
@@ -1236,11 +1780,11 @@ def _keys(game, play_id) -> np.ndarray:
 
 
 def real_texts(log: pd.DataFrame) -> pd.DataFrame:
-    """Real events (a log with `offence`, `defence` and the official `desc`) as text: the
-    official description, the writer's from the log and the details the description holds
-    ('full'; from the log alone where the play isn't read, as for a simulated event: `_read`),
-    and the writer's from the log alone ('log'), with each event's offence, defence and key
-    (its game and play id)."""
+    """Real events (a log with `offence`, `defence` and the official `desc`, each game's in
+    order) as text: the official description, the writer's from the log and the details the
+    description holds ('full'; from the log alone where the play isn't read, as for a simulated
+    event: `_read`), and the writer's from the log alone ('log'), with each event's offence,
+    defence, quarter and key (its game and play id); and each game's own rows (with_game_rows)."""
     log = log[log["offence"].notna() & log["defence"].notna()].reset_index(drop=True)
     off, de = log["offence"].to_numpy(), log["defence"].to_numpy()
     base = log_details(log)
@@ -1248,11 +1792,12 @@ def real_texts(log: pd.DataFrame) -> pd.DataFrame:
     details = [parse(s, o, e) for s, o, e in zip(log["desc"], off, de)]
     details = [d if _read(ev, d, c, k) else b for d, b, ev, c, k in zip(details, base, log["event"], *ended)]
     out = pd.DataFrame({"game": log["game"], "event": log["event"], "offence": off, "defence": de,
+                        "qtr": log["qtr"].to_numpy(float),
                         "official": [s if isinstance(s, str) else "" for s in log["desc"]],
                         "full": write(log, details, off, de), "log": write(log, base, off, de)})
     if "play_id" in log:
         out["key"] = _keys(log["game"], log["play_id"])
-    return out
+    return with_game_rows(out, ("official", "full", "log"))
 
 
 def sim_texts(log: pd.DataFrame, sources: pd.DataFrame | None = None, seed: int = 0,
@@ -1260,11 +1805,12 @@ def sim_texts(log: pd.DataFrame, sources: pd.DataFrame | None = None, seed: int 
     """Simulated events as text: the writer's from their log and the real plays behind them
     ('full', with `sources`: sim_details, its players the simulated game's with `names`;
     'real_game' the game of the real play each one's details come from, 'key' that play's),
-    and from their log alone ('log'), with each event's offence and defence."""
+    and from their log alone ('log'), with each event's offence, defence and quarter; and each
+    game's own rows (with_game_rows)."""
     log = log.reset_index(drop=True)
     off, de = sim_teams(log)
     out = {"game": log["game"], "event": log["event"], "offence": off, "defence": de,
-           "log": write(log, log_details(log), off, de)}
+           "qtr": log["qtr"].to_numpy(float), "log": write(log, log_details(log), off, de)}
     if sources is not None:
         details = sim_details(log, sources, seed, counts, names)
         out["full"] = write(log, details, off, de)
@@ -1274,7 +1820,79 @@ def sim_texts(log: pd.DataFrame, sources: pd.DataFrame | None = None, seed: int 
         out["real_game"] = np.where(drawn >= 0, games[at], None)
         if "play_id" in sources:
             out["key"] = np.where(drawn >= 0, _keys(sources["game"], sources["play_id"])[at], None)
-    return pd.DataFrame(out)
+    out = pd.DataFrame(out)
+    return with_game_rows(out, [c for c in ("full", "log") if c in out])
+
+
+# ------------------------------------------------------------------------ game rows and drives
+GAME_ROWS = ("game_start", "end_quarter", "game_end")
+
+
+def with_game_rows(frame: pd.DataFrame, cols) -> pd.DataFrame:
+    """Texts (each game's events in order, with their quarter, `qtr`) with the rows the official
+    play-by-play has besides its events: "GAME" before a game's first, "END QUARTER n" after
+    each quarter's last (the fourth's only before overtime) and "END GAME" after its last. Each
+    text column of `cols` reads the row's text; the row's other columns are those of the event
+    before it ("GAME": after it), but it tells no real play ('key', 'real_game')."""
+    frame = frame.reset_index(drop=True)
+    n = len(frame)
+    if n == 0:
+        return frame
+    game, qtr = frame["game"].astype(str).to_numpy(), frame["qtr"].to_numpy(float)
+    first = np.r_[True, game[1:] != game[:-1]]
+    last = np.r_[game[1:] != game[:-1], True]
+    nxt = np.r_[qtr[1:], np.nan]
+    quarter = ~last & (nxt != qtr) & ((qtr <= 3) | ((qtr == 4) & (nxt >= 5)))
+    parts = [frame.assign(_at=np.arange(n), _order=1)]
+    for at, kind, order in ((first, "game_start", 0), (quarter, "end_quarter", 2), (last, "game_end", 3)):
+        where = np.flatnonzero(at)
+        rows = frame.iloc[where].copy()
+        rows["event"] = kind
+        text = ["GAME" if kind == "game_start" else "END GAME" if kind == "game_end" else f"END QUARTER {int(q)}"
+                for q in qtr[where]]
+        for c in cols:
+            rows[c] = text
+        for c in ("key", "real_game"):
+            if c in rows:
+                rows[c] = None
+        parts.append(rows.assign(_at=where, _order=order))
+    out = pd.concat(parts, ignore_index=True).sort_values(["_at", "_order"], kind="stable")
+    return out.drop(columns=["_at", "_order"]).reset_index(drop=True)
+
+
+def drive_ids(frame: pd.DataFrame) -> np.ndarray:
+    """Each row's drive (texts in order, with_game_rows): a new one with each change of offence
+    (at a kickoff the receiving side has the ball) and each half. A timeout and a game's own
+    rows go with the drive under way ("GAME" with the first)."""
+    n = len(frame)
+    game = frame["game"].astype(str).to_numpy()
+    q = frame["qtr"].to_numpy(float)
+    half = np.where(q <= 2, 1, np.where(q <= 4, 2, 3))
+    off = frame["offence"].astype(str).to_numpy()
+    event = frame["event"].to_numpy()
+    idx = np.flatnonzero(~np.isin(event, ("timeout",) + GAME_ROWS))
+    g, h, o = game[idx], half[idx], off[idx]
+    ids = np.full(n, np.nan)
+    ids[idx] = np.cumsum(np.r_[True, (g[1:] != g[:-1]) | (h[1:] != h[:-1]) | (o[1:] != o[:-1])])
+    by = pd.Series(game)
+    ids = pd.Series(ids)
+    back = ids.groupby(by).bfill()
+    filled = ids.groupby(by).ffill().where(event != "game_start", back).fillna(back)
+    return filled.fillna(0).to_numpy().astype(int)
+
+
+def drive_texts(frame: pd.DataFrame, cols) -> pd.DataFrame:
+    """Whole drives' texts (drive_ids): for each text column of `cols`, the drive's rows joined in
+    order; with each drive's game, its number of rows and the real plays they tell ('keys', a
+    set: a real event's own, the play behind a simulated one)."""
+    f = frame.assign(_drive=drive_ids(frame))
+    grouped = f.groupby("_drive", sort=False)
+    out = grouped.agg(game=("game", "first"), rows=("event", "size"))
+    for c in cols:
+        out[c] = grouped[c].agg(lambda t: " ".join(x for x in t if isinstance(x, str) and x))
+    if "key" in f:
+        out["keys"] = grouped["key"].agg(lambda k: frozenset(x for x in k if isinstance(x, str) and x))
+    return out.reset_index(drop=True)
 
 
 def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows: int = 20000, paired: bool = False,
@@ -1284,8 +1902,9 @@ def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows:
     cross-validated AUC (0.5: can't tell), its sd over folds, the rows on each side, and the
     word sequences that most point to each side. With `paired`, a[i] and b[i] describe the
     same event and are drawn together. With `keys_a` and `keys_b` (the real play each text
-    tells), a fold's texts are left out of the others' training where they tell the same real
-    play: a copy is never learned on one side and met again on the other."""
+    tells, or the set of them: a drive's), a fold's texts are left out of the others' training
+    where they tell a real play its texts tell: a copy is never learned on one side and met
+    again on the other."""
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import roc_auc_score
@@ -1304,7 +1923,8 @@ def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows:
     keys = None
     if keys_a is not None and keys_b is not None:
         keys = np.r_[np.asarray(keys_a, dtype=object)[ia], np.asarray(keys_b, dtype=object)[ib]]
-        keys = np.array([k if isinstance(k, str) else "" for k in keys])
+        keys = np.array([frozenset([k]) if isinstance(k, str) and k else frozenset(k)
+                         if isinstance(k, (set, frozenset)) else frozenset() for k in keys], dtype=object)
 
     def fit(rows):
         vec = TfidfVectorizer(token_pattern=r"\S+", ngram_range=(1, 3), lowercase=False, min_df=2, sublinear_tf=True)
@@ -1315,8 +1935,8 @@ def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows:
     aucs = []
     for train, test in StratifiedGroupKFold(folds, shuffle=True, random_state=seed).split(x, y, groups):
         if keys is not None:
-            told = np.unique(keys[test])
-            train = train[~np.isin(keys[train], told[told != ""])]
+            told = frozenset().union(*keys[test])
+            train = train[np.array([not (k & told) for k in keys[train]], dtype=bool)]
         vec, clf = fit(train)
         aucs.append(roc_auc_score(y[test], clf.predict_proba(vec.transform(x[test]))[:, 1]))
     vec, clf = fit(np.arange(len(x)))
@@ -1328,7 +1948,7 @@ def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows:
 
 def measure(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed: int = 0, max_rows: int = 20000,
             masked: bool = False, log=lambda msg: None) -> tuple[pd.DataFrame, dict]:
-    """The three comparisons by event group (real_texts, sim_texts):
+    """The three comparisons by event group, and on whole drives (real_texts, sim_texts):
 
     - A: official descriptions against the writer's text of the same real events, from their
       log and their details: what the writer misses;
@@ -1342,8 +1962,10 @@ def measure(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed: int = 0
     left out of the others' training where they tell the same real play (`key`): a real play
     is never learned on one side and met again, copied, on the other. Simulated texts without
     the real plays behind them are compared as written from their logs alone (B against the
-    real ones written so too). Returns a table of AUCs (and their sd over folds) by group, and
-    the word sequences that most tell each side apart, by (group, comparison)."""
+    real ones written so too). Whole drives (drive_texts) are each drive's rows joined, its
+    timeouts and the game's own rows among them. Returns a table of AUCs (and their sd over
+    folds) by group, and the word sequences that most tell each side apart, by (group,
+    comparison)."""
     def texts(frame, cols):
         out = frame.copy()
         if masked:
@@ -1353,13 +1975,13 @@ def measure(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed: int = 0
 
     real = texts(real, [c for c in ("official", "full", "log") if c in real])
     sim = texts(sim, [c for c in ("full", "log") if c in sim])
-    rows, words = [], {}
     full = "full" in sim
-    for group, events in GROUPS.items():
-        r, s = real[real["event"].isin(events)], sim[sim["event"].isin(events)]
+    rows, words = [], {}
+
+    def compare(group, r, s, key):
         row = {"group": group, "real": len(r), "sim": len(s)}
         fold = s["game"].astype(str).str.split("#").str[0]          # the real game it replays
-        keys = (r["key"], s["key"]) if "key" in r and "key" in s else (None, None)
+        keys = (r[key], s[key]) if key in r and key in s else (None, None)
         for name, (left, right) in COMPARISONS.items():
             if name == "A":
                 out = text_test(r[left], r[right], r["game"], r["game"], folds, seed, max_rows, paired=True)
@@ -1372,7 +1994,224 @@ def measure(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed: int = 0
             words[(group, name)] = (out["a"], out["b"])
         rows.append(row)
         log(f"{group}: A {row['A']:.3f}, B {row['B']:.3f}, C {row['C']:.3f}")
+
+    for group, events in GROUPS.items():
+        compare(group, real[real["event"].isin(events)], sim[sim["event"].isin(events)], "key")
+    if "qtr" in real and "qtr" in sim:
+        # Whole drives: each drive's rows joined in order, its timeouts and the game's own rows
+        # among them.
+        compare("whole drives", drive_texts(real, [c for c in ("official", "full", "log") if c in real]),
+                drive_texts(sim, [c for c in ("full", "log") if c in sim]), "keys")
     return pd.DataFrame(rows).set_index("group"), words
+
+
+# ------------------------------------------------------------------------------- the ball's path
+def ball_path(frame: pd.DataFrame, column: str) -> pd.DataFrame:
+    """Where each play started and where it left the ball, as the texts of `column` read them
+    (`frame`: texts in order, with_game_rows), in yards from the home side's goal line (NaN
+    where the text doesn't say), and whether each started where the texts before it in its
+    game had left the ball ('continues': 1 or 0; NaN where either isn't known). A text says
+    where a play started by its spot and yards (a carry's, a sack's, a kneel's), a punt's
+    length and landing spot, or where a flag that undid the play was enforced; and where it
+    left the ball by the same, a recovery, a return, a touchback or a flag's yards from where
+    it was enforced (offsetting flags: where they were enforced, or where the play started if
+    it was no play). A score, a kickoff without a return, a missed field goal and the end of a
+    half leave it unknown until the next text that says, as does a text not read through."""
+    rows = []
+    ball, at_game = np.nan, None
+    for game, event, off, de, text in zip(frame["game"].astype(str), frame["event"], frame["offence"],
+                                          frame["defence"], frame[column]):
+        if game != at_game:
+            ball, at_game = np.nan, game
+        if event in GAME_ROWS or event == "timeout" or not isinstance(text, str):
+            if event == "end_quarter" and text in ("END QUARTER 2", "END QUARTER 4"):
+                ball = np.nan
+            rows.append((np.nan, ball, np.nan))
+            continue
+        home = game.split("#")[0].split("_")[-1]
+        d = parse(text, off, de)
+        if d["other"]:
+            # A text not read through: where it left the ball is not known.
+            ball = np.nan
+            rows.append((np.nan, ball, np.nan))
+            continue
+        start = _start_of(d)
+        end = _end_of(d, start if np.isfinite(start) else (ball if off != home else 100 - ball)
+                      if np.isfinite(ball) else np.nan)
+
+        def x(yl):                      # the log's yl (to the defence's goal line) from the home goal line
+            return yl if off != home else 100 - yl
+
+        sx = x(start) if np.isfinite(start) else np.nan
+        cont = float(abs(sx - ball) < 0.5) if np.isfinite(sx) and np.isfinite(ball) else np.nan
+        ball = x(end) if np.isfinite(end) else np.nan
+        rows.append((sx, ball, cont))
+    return pd.DataFrame(rows, columns=["start", "end", "continues"], index=frame.index)
+
+
+def continuity(frame: pd.DataFrame, column: str) -> pd.DataFrame:
+    """By event group (GROUPS), the plays whose start the texts of `column` tell, and the share
+    of them that started where the texts before them had left the ball (ball_path)."""
+    c = ball_path(frame, column)["continues"]
+    group = frame["event"].map({e: g for g, events in GROUPS.items() for e in events})
+    told = c.notna()
+    table = pd.DataFrame({"group": group[told], "continues": c[told]}).groupby("group")["continues"] \
+        .agg(["size", "mean"]).rename(columns={"size": "told", "mean": "continue"})
+    table.loc["all"] = [told.sum(), c[told].mean()]
+    return table
+
+
+def _start_of(d: dict) -> float:
+    """Where a play started (the log's yl), as its text says: a carry's, a sack's or a kneel's
+    spot and yards, a punt's landing spot and length, or the spot a flag that undid a play
+    with no other spot was enforced at."""
+    p = d.get("play") or {}
+    kind = p.get("kind")
+    y = p.get("yards", np.nan)
+    if kind in ("catch", "run", "scramble", "sack", "kneel") and p.get("has_yards", True) and np.isfinite(y):
+        if p.get("td"):
+            return y
+        if p.get("safety"):
+            return 100.0 + y
+        if np.isfinite(p.get("end", np.nan)):
+            return p["end"] + y
+    if kind == "punt" and isinstance(p.get("land"), float) and np.isfinite(p["land"]) and "dist" in p:
+        return p["land"] + p["dist"]
+    if kind is None:
+        for k, f in d.get("after", []):
+            if k == "flag" and f.get("noplay") and f.get("how") in ("enforced", "offsetting") \
+                    and f.get("where") is None and np.isfinite(f.get("at", np.nan)):
+                return f["at"]
+    return np.nan
+
+
+def _end_of(d: dict, start: float) -> float:
+    """Where a play left the ball (the log's yl), from where it started (`start`, NaN if not
+    known)."""
+    p = d.get("play") or {}
+    kind = p.get("kind")
+    ball = np.nan
+    if kind in ("catch", "run", "scramble", "sack", "kneel"):
+        if not ((p.get("td") and not p.get("null")) or p.get("safety")):
+            ball = p.get("end", np.nan)
+            if p.get("null"):
+                ball = start
+    elif kind in ("incomplete", "spike") or kind is None:
+        ball = start
+    elif kind == "pick":
+        ball = p.get("at", np.nan)
+    elif kind == "punt":
+        land = p.get("land")
+        ball = 20.0 if p.get("res") == "Touchback" else land if isinstance(land, float) else np.nan
+    elif kind == "kickoff":
+        ball = p.get("tbspot", np.nan) if "tbspot" in p else np.nan
+        if not p.get("res") and isinstance(p.get("land"), float):
+            ball = p["land"]
+    elif kind in ("blocked_punt", "field_goal", "aborted"):
+        rec = p.get("recovery") or {}
+        ball = rec.get("at", np.nan) if not p.get("tb") else np.nan
+        if kind == "aborted" and np.isfinite(p.get("out", np.nan)):
+            ball = p["out"]
+    for k, f in d.get("after", []):
+        if k in ("carry", "lateral"):
+            ball = np.nan if (f.get("td") and not f.get("null")) or f.get("safety") else f.get("end", np.nan)
+        elif k in ("fumble", "muff"):
+            rec = f.get("recovery") or {}
+            ball = next((v for v in (f.get("out2", np.nan), rec.get("at", np.nan), f.get("out", np.nan))
+                         if np.isfinite(v)), np.nan)
+            if f.get("safety"):
+                ball = np.nan
+            elif f.get("tb"):
+                ball = 20.0
+        elif k == "touchback":
+            ball = 20.0 if kind in ("pick", "punt", "blocked_punt") else np.nan
+        elif k == "flag":
+            how = f.get("how")
+            if how == "enforced":
+                at = f.get("at", np.nan)
+                if f.get("where") or f.get("safety") or f.get("side") not in ("off", "def") or not np.isfinite(at):
+                    ball = np.nan
+                else:
+                    ball = at + f["y"] if f["side"] == "off" else at - f["y"]
+            elif how == "placed":
+                ball = f.get("at", np.nan)
+            elif how == "offsetting" and f.get("noplay"):
+                ball = start
+            elif how == "offsetting" and np.isfinite(f.get("at", np.nan)):
+                ball = f["at"]
+    return ball
+
+
+# ------------------------------------------------------------------------- the game's own rows
+ROW_KINDS = ("games", "quarter ends", "timeouts", "timeouts #3", "timeouts #4", "injuries", "returns",
+             "replay reviews", "challenges", "reversed", "timeouts charged", "eligible", "direct snaps",
+             "aborted snaps", "measurements", "runoffs")
+
+
+def own_rows(frame: pd.DataFrame, column: str) -> pd.Series:
+    """How often a game's texts (`column` of real_texts or sim_texts) have each of the rows and
+    sentences besides the plays themselves (ROW_KINDS), a game."""
+    counts = dict.fromkeys(ROW_KINDS, 0.0)
+    for event, off, de, text in zip(frame["event"], frame["offence"], frame["defence"], frame[column]):
+        if not isinstance(text, str):
+            continue
+        if event in GAME_ROWS:
+            counts["games"] += event == "game_start"
+            counts["quarter ends"] += event == "end_quarter"
+            continue
+        d = parse(text, off, de)
+        p = d.get("play") or {}
+        if event == "timeout" or p.get("kind") == "timeout":
+            counts["timeouts"] += 1
+            n = re.match(r"^Timeout #(\d)", text)
+            counts["timeouts #3"] += bool(n) and n.group(1) == "3"
+            counts["timeouts #4"] += bool(n) and n.group(1) == "4"
+        for part in (d.get("overruled"), d):
+            if not part:
+                continue
+            q = part.get("play") or {}
+            counts["aborted snaps"] += q.get("kind") == "aborted" or any(k == "aborted" for k, _ in part.get("pre", []))
+            counts["eligible"] += sum(k == "eligible" for k, _ in part.get("pre", []))
+            counts["direct snaps"] += sum(k == "direct" for k, _ in part.get("pre", []))
+            for k, f in part.get("after", []):
+                if k == "review":
+                    counts["challenges" if f.get("challenger") is not None else "replay reviews"] += 1
+                    counts["reversed"] += f.get("result") == "REVERSED"
+                counts["injuries"] += k == "injury"
+                counts["returns"] += k == "returned"
+                counts["timeouts charged"] += k == "charged"
+                counts["measurements"] += k == "measured"
+                counts["runoffs"] += k == "runoff"
+    games = max(counts["games"], 1.0)
+    return pd.Series({k: v / games for k, v in counts.items() if k != "games"}).rename_axis("row")
+
+
+INJURED = re.compile(rf"[A-Z]{{2,3}}-({NAME}) was injured during the play\.")
+NOTE_SENTENCES = re.compile(rf"[A-Z]{{2,3}}-{NAME} was injured during the play\.|"
+                            rf"\*\* Injury Update: [A-Z]{{2,3}}-{NAME} has returned to the game\.")
+
+
+def injuries(frame: pd.DataFrame, column: str) -> pd.Series:
+    """Injuries as the texts of `column` tell them: a game, the share of the players injured who
+    come back later in the game ("** Injury Update"), the median events until they do, and the
+    share named in a play after their injury and before they come back (or the game ends)."""
+    rows = []
+    for game, part in frame.groupby(frame["game"].astype(str), sort=False):
+        texts = [t if isinstance(t, str) else "" for t in part[column]]
+        events = part["event"].to_numpy()
+        hurt = [(i, m.group(1)) for i, t in enumerate(texts) for m in INJURED.finditer(t)]
+        plays = [NOTE_SENTENCES.sub("", t) for t in texts]
+        for i, who in hurt:
+            back = next((j for j in range(i + 1, len(texts)) if f"-{who} has returned to the game." in texts[j]), None)
+            until = back if back is not None else len(texts)
+            named = any(re.search(rf"(?<![\w-]){re.escape(who)}(?![\w'-])", plays[j]) for j in range(i + 1, until))
+            gap = sum(events[j] not in GAME_ROWS for j in range(i + 1, back + 1)) if back is not None else np.nan
+            rows.append((game, back is not None, gap, named))
+    t = pd.DataFrame(rows, columns=["game", "back", "gap", "named"])
+    games = frame["game"].astype(str).nunique()
+    return pd.Series({"a game": len(t) / max(games, 1), "come back": t["back"].mean() if len(t) else np.nan,
+                      "events until back (median)": t["gap"].median() if len(t) else np.nan,
+                      "named while out": t["named"].mean() if len(t) else np.nan})
 
 
 # ---------------------------------------------------------------------------- defenders' lines
