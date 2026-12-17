@@ -162,6 +162,25 @@ def test_points_centred_on_the_projection():
     assert out[3].mean() == pytest.approx(4.0 * scores[3].mean(), rel=1e-4)
 
 
+def test_a_teams_players_drawn_together():
+    n = 20000
+    rng = np.random.default_rng(1)
+    teams = np.array(["A", "A", "A", "B", "B"])
+    positions = np.array(["QB", "WR", "DST", "QB", "RB"])
+    points = np.vstack([np.full(n, 20.0), np.full(n, 10.0), rng.normal(6.0, 5.0, n), np.full(n, 18.0),
+                        rng.gamma(2.0, 4.0, n)]).astype(np.float32)
+    out = S.team_draw(points, teams, positions, np.random.default_rng(2), sd=0.1)
+    # Each player keeps their average; a team's players share one draw of the size asked, its
+    # defence none, and another team's draw is its own.
+    assert np.allclose(out.mean(axis=1), points.mean(axis=1), rtol=1e-5)
+    assert np.allclose(out[0] / 20.0, out[1] / 10.0, rtol=1e-5)
+    assert np.log(out[0]).std() == pytest.approx(0.1, rel=0.05)
+    assert np.array_equal(out[2], points[2])
+    assert abs(np.corrcoef(out[0], out[3])[0, 1]) < 0.05
+    assert np.corrcoef(out[3], out[4])[0, 1] > 0.05
+    assert np.array_equal(S.team_draw(points, teams, positions, np.random.default_rng(2), sd=0.0), points)
+
+
 @needs_data
 def test_shares_fitted_to_projections(season):
     frame = season.players(WEEK)

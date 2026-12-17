@@ -546,7 +546,10 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   each back's, receiver's and tight end's targets and designed carries until their share of
   their team's points is their projection's (the starting quarterback's designed runs move
   too), each team's points left on its line; after the week is played, each player's points
-  are scaled to their projection, and a defence's moved to it.
+  are scaled to their projection, and a defence's moved to it. Then each team's quarterback,
+  backs, receivers and tight ends share a draw in each simulated game (lognormal, sd 0.10;
+  step 3), each player's average kept: part of a projection's miss is its team's. Each
+  player's spread is the engine's own.
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
@@ -794,7 +797,11 @@ gap 5; gap 6 from replaying them with their players (`players`).
    points of line is within 0.20 of it, all of them together 0.02 over (step 16 0.03 under);
    the defences facing the weakest offences score less than real ones for it (phase 3 step 6).
    A strength that shows in more of how plays turn out would make a unit worth more; failing
-   that, the engine could draw a third play for edges beyond the clip.
+   that, the engine could draw a third play for edges beyond the clip. On past weeks played as
+   slates (phase 4 step 1), where the moneyline gives the favourite more than 75%, the engine
+   gives the underdog 3 to 4 points of chance more (0.240 against 0.200 at home, 0.211 against
+   0.183 away), its underdogs scoring 0.2 to 0.4 points over their implied totals; real
+   underdogs in those 207 games won as often as the engine's.
 6. **A team's passing.** Replaying every 2021–26 game with its players, real teams' targets
    spread more from game to game than the engine's: sd 7.9 a game against 7.0, at about the
    same mean. Real teams' yards a pass also swing more from game to game beyond what chance
@@ -814,7 +821,12 @@ gap 5; gap 6 from replaying them with their players (`players`).
    wide receiver's go with their own defence's sacks (+0.054 against +0.005) and against the
    other defence's takeaways (−0.047 against −0.008), a real offence's dropbacks spread more
    (sd 8.5 against 7.7), and real interceptions go with fewer points (−0.25 against −0.20).
-   Phase 3 leaves it, and it is the case for a step of its own.
+   Phase 3 leaves it, and it is the case for a step of its own. On past weeks played as slates
+   and centred on projections (phase 4 step 3), a quarterback's real points spread more than
+   his simulated ones at both ends (sd 0.961 of the real miss; 11.7% of them below his 10th
+   percentile and 12.6% above his 90th), go more with his second wide receiver's (+0.327
+   against +0.273) and more against his own defence's (−0.100 against −0.048), and a first
+   wide receiver's go more against the other defence's (−0.166 against −0.114).
 
 ## Plan
 
@@ -5540,21 +5552,177 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
        sets it on ETR's slates as their weeks are played (a power on each team's gap, now 1).
      - The quarterback with his second wide receiver and with his own defence lasted this step;
        with the lopsided games, they go to the known gaps if they last through step 3.
-3. **Floor and ceiling.** ETR's floor and ceiling behave like the 10th and 90th percentiles (on
-   the 15–29 November 2026 slates, 11% of real scores fell below the floor and 8% above the
-   ceiling). Each player's spread is fitted to them, either in the engine (the size of their
-   game-to-game swing in shares, `SWING`) or after it (their points mapped so their 10th and
-   90th percentiles land on the floor and ceiling, each simulated game keeping its order, so
-   links between players hold). The measure chooses between the two and leaving the spread as
-   the engine makes it.
+3. **Floor and ceiling.** Done. ETR's floor and ceiling behave like the 10th and 90th
+   percentiles (on the 15–29 November 2026 slates, 11% of real scores fell below the floor and
+   8% above the ceiling; on 6 December, 7% and 11%). The plan was to fit each player's spread
+   to them, in the engine (the size of their game-to-game swing in shares) or after it (their
+   points mapped so their 10th and 90th percentiles land on the floor and ceiling, each
+   simulated game keeping its order), or to leave the spread as the engine makes it. Over every
+   week from 2023 to week 13 of 2026, on the walk-forward's floors and ceilings, the measure
+   leaves it: every fit scores worse, after the engine by 0.011 to 0.036 in CRPS (± 0.002 at
+   most) and in it by 0.020 (2024–25). Their ceilings make better 90th percentiles than
+   Scrimmage's own (a quantile score 0.011 to 0.012 lower), but with each player's average held
+   on their projection a longer top pulls the middle down (real points fall below the simulated
+   median 45 to 47% of the time, against 49.5% as the engine makes it), and Scrimmage's own
+   10th percentiles beat the floors. On ETR's 6 December slate ETR's floor-to-ceiling widths
+   are about Scrimmage's own (median ratio 0.97 to 1.04 by position), and mapping to them
+   changes nothing (CRPS 0.000 ± 0.012). What step 2 left in the stacks and pairs is drawn
+   instead: each team's quarterback, backs, receivers and tight ends share a draw in each
+   simulated game (lognormal, sd 0.10), each player's average kept, as part of a projection's
+   miss is its team's. Players' ranges score the same (CRPS 3.328), 3 of the 17 pairs are more
+   than two standard errors off instead of 5 (0.022 from real on average, from 0.028), and real
+   stacks land above their 99th percentile 1.8% of the time (2.4%) and above their 90th 12.5%
+   (13.3%).
+   - **The change.**
+     - `Season.play` with projections, once each player's points are centred (step 2),
+       multiplies each team's quarterbacks', backs', receivers' and tight ends' points in each
+       simulated game by one draw they share, lognormal with mean 1 and sd 0.10 (`TEAM_SD`,
+       `Season.team_sd`), and scales each player's back onto their average (`team_draw`).
+       Defences are left as they are. The draw is seeded by the week, so a week plays the same
+       each time.
+     - Each player's spread is left as the engine makes it; the swing fit below was taken out
+       again.
+   - **The measure.** Scrimmage's centred points for every week were saved (step 2's engine
+     and seeds at 3,000 simulations, the same to the last decimal as step 2's walk-forward),
+     each option applied to them, and the result scored as the walk-forward scores an engine.
+     This step adds quantile scores of the 10th, 90th and 99th percentiles: the average
+     "pinball" loss of each as a forecast of that percentile, lower being better (the
+     walk-forward's floors and ceilings themselves, which the default simulator's 10th and 90th
+     percentiles are fitted to, score 0.764 and 1.362). A standard error is that of the
+     difference from step 2's, from how the difference varies across the 67 weeks. The default
+     and hybrid simulators' rows are step 2's runs. The options:
+     - **Map:** each player's points through a line with one slope below their median and one
+       above, so their 10th and 90th percentiles land on the floor and ceiling and their mean
+       stays on the projection (where their 10th percentile is their median, many games at 0,
+       the median goes to the floor and only the part above it is stretched). **Map halfway:**
+       the 10th and 90th percentiles moved half the way there. **Ceiling halfway:** the 90th
+       only. **Width:** each player's points scaled about their mean so their 10th-to-90th
+       width is the floor-to-ceiling one.
+     - **In the engine:** each back's, receiver's and tight end's swing in shares (phase 3
+       step 3) given a size of its own, fitted with their shares in step 2's four rounds: after
+       each round, by their floor-to-ceiling width over their simulated 10th-to-90th one
+       (centred on the projection), to the power 1.5, within 0.1 to 3 times their class's.
+     - **Team draws** of sd 0.05 to 0.20, on their own and with the maps.
+   - **In the engine.** On 2025's week 5 the swing fit takes the median gap between a back's,
+     receiver's or tight end's floor-to-ceiling width and their simulated 10th-to-90th one
+     from 0.07–0.11 (log; the floors and ceilings are the wider) to 0.01–0.02, but a width
+     moves with the size of the swing to the power 0.11 only, so the swings end 1.3 to 1.5
+     times their class's (median), 8 to 26% of them at the limit of 3. Quarterbacks and
+     defences have no swing to size (gaps 0.06 and 0.03). Played on every week of 2024 and
+     2025 (36 weeks, 11,240 player-games), it scores worse than the engine as it was: CRPS
+     3.346 against 3.327 (+0.020 ± 0.002), between the map halfway and the full map after the
+     engine (3.361 on these weeks), with its 90th percentiles better (quantile score 0.011
+     lower, ± 0.004), its pairs further from real (0.052 on average against 0.044) and its
+     stacks about the same (CRPS 10.125 against 10.133, ± 0.006). The swings ended 1.5 to 1.8
+     times their class's (median), 15 to 25% at the limit.
+   - **Results** (67 weeks, 20,908 player-games, 3,000 simulations a week):
+
+     | Each player's real points | Default | Hybrid | Scrimmage, step 2 | Map | Map halfway | Width | Step 3 |
+     |---------------------------|--------:|-------:|------------------:|----:|------------:|------:|-------:|
+     | CRPS, all | 3.360 | 3.342 | 3.328 | 3.363 | 3.339 | 3.350 | 3.328 |
+     | – over step 2's (± se) | | | | +0.036 ± 0.002 | +0.011 ± 0.001 | +0.022 ± 0.001 | −0.0002 ± 0.0002 |
+     | – quarterbacks | 4.604 | 4.547 | 4.541 | 4.609 | 4.560 | 4.536 | 4.539 |
+     | – running backs | 3.402 | 3.385 | 3.364 | 3.401 | 3.373 | 3.392 | 3.364 |
+     | – wide receivers | 3.457 | 3.443 | 3.427 | 3.462 | 3.438 | 3.456 | 3.426 |
+     | – tight ends | 2.704 | 2.693 | 2.676 | 2.711 | 2.691 | 2.699 | 2.676 |
+     | – defences | 2.936 | 2.928 | 2.933 | 2.938 | 2.933 | 2.932 | 2.933 |
+     | Below the 10th percentile (ideally 10%) | 8.7% | 8.8% | 8.8% | 7.0% | 8.4% | 7.7% | 8.7% |
+     | Below the median (50%) | 43.5% | 47.0% | 49.5% | 45.3% | 46.2% | 46.8% | 49.2% |
+     | Above the 90th percentile (10%) | 9.7% | 10.2% | 11.3% | 9.6% | 10.3% | 9.9% | 11.2% |
+     | Above the 99th percentile (1%) | 1.93% | 1.08% | 1.54% | 0.89% | 1.04% | 0.98% | 1.37% |
+     | Simulated sd over the real miss | 1.016 | 1.011 | 0.972 | 1.071 | 1.022 | 1.054 | 0.988 |
+     | Quantile score, 10th percentile | | | 0.755 | 0.770 | 0.758 | 0.782 | 0.754 |
+     | – 90th | | | 1.371 | 1.359 | 1.359 | 1.359 | 1.370 |
+     | – 99th | | | 0.258 | 0.253 | 0.250 | 0.249 | 0.256 |
+
+     The ceiling halfway scores as the map halfway does (CRPS 3.341, +0.013 ± 0.001; 90th
+     percentile 1.359), its median lower still (45.5% of real points below it). Every map
+     makes the 90th percentiles better by about as much (0.011 to 0.012, ± 0.003 to 0.004) and
+     the 99th by 0.005 to 0.009, but all of them cost more around the median: holding a
+     player's average on their projection, a longer top means a lower middle. Not all of a
+     projection's miss is spread: on these projections the first running backs score 1.14
+     points a game over theirs (15% of their real points land above their 90th percentile),
+     while the quarterbacks, 0.28 over, miss at both ends (12% below their 10th percentile, 13%
+     above their 90th; sd 0.931 of the real miss).
+
+     | Team draws (sd) | Default | Hybrid | 0 (step 2) | 0.05 | 0.10 (step 3) | 0.15 | 0.20 |
+     |-----------------|--------:|-------:|-----------:|-----:|--------------:|-----:|-----:|
+     | Players: CRPS | 3.360 | 3.342 | 3.328 | 3.328 | 3.328 | 3.328 | 3.329 |
+     | – quarterbacks' sd over the real miss | 1.006 | 1.017 | 0.931 | 0.939 | 0.961 | 0.997 | 1.046 |
+     | Pairs: from real, on average | 0.036 | 0.081 | 0.028 | 0.026 | 0.022 | 0.023 | 0.032 |
+     | – more than 2 se off | 4 | 12 | 5 | 4 | 3 | 3 | 6 |
+     | Stacks (23,834 stack-games): CRPS | 10.228 | 10.211 | 10.207 | 10.206 | 10.206 | 10.212 | 10.237 |
+     | – below the 10th percentile | 7.4% | 7.5% | 9.6% | 9.5% | 9.0% | 8.3% | 7.4% |
+     | – above the 90th | 10.9% | 11.1% | 13.3% | 13.0% | 12.5% | 11.5% | 10.5% |
+     | – above the 99th | 1.44% | 1.34% | 2.35% | 2.21% | 1.81% | 1.30% | 0.80% |
+     | – with a bring-back: above the 90th | 9.8% | 10.4% | 12.1% | 11.9% | 11.6% | 11.0% | 10.3% |
+
+     Players' CRPS doesn't move with the draw (step 3 against step 2: −0.0002 ± 0.0002), the
+     quantile score of their 99th percentiles falls by 0.002 (± 0.001), and the stacks' CRPS is
+     best at 0.05 to 0.10 (0.10 against none: −0.001 ± 0.003; 0.20: +0.030 ± 0.012). A draw of
+     0.15 would put more of the stacks' top right (1.3% above the 99th percentile) at a slightly
+     worse CRPS; the 0.10 kept is the one that brings the pairs nearest real:
+
+     | Correlation of each pair's misses | Real (± 2 se) | Step 2 | Step 3 |
+     |-----------------------------------|--------------:|-------:|-------:|
+     | Quarterback with wide receiver 1 | +0.342 ± 0.040 | +0.341 | +0.358 |
+     | – with wide receiver 2 | +0.327 ± 0.041 | +0.258\* | +0.273\* |
+     | – with tight end 1 | +0.262 ± 0.043 | +0.239 | +0.255 |
+     | – with running back 1 | +0.112 ± 0.045 | +0.087 | +0.118 |
+     | Wide receiver 1 with wide receiver 2 | +0.027 ± 0.046 | −0.028\* | −0.011 |
+     | – with tight end 1 | +0.022 ± 0.046 | −0.027\* | −0.010 |
+     | Running back 1 with wide receiver 1 | +0.013 ± 0.045 | −0.020 | +0.003 |
+     | – with running back 2 | −0.055 ± 0.047 | −0.088 | −0.071 |
+     | Quarterback with the defence | −0.100 ± 0.045 | −0.051\* | −0.048\* |
+     | Wide receiver 1 with the other defence | −0.166 ± 0.044 | −0.116\* | −0.114\* |
+
+     \* More than two standard errors from real. The other seven pairs, across the game, move
+     by 0.01 at most (the two quarterbacks +0.148 to +0.138, real +0.168).
+   - **ETR's 6 December slate.** Over the 232 players in both slates who played (ETR
+     projecting them for more than 0): Scrimmage's saved points for the week, moved onto ETR's
+     projection (a player's scaled, a defence's moved), then left as they are, mapped to ETR's
+     floor and ceiling or scaled to their width; and ETR's three numbers as the default
+     simulator draws them (a two-piece normal):
+
+     | ETR's 6 December slate | CRPS | Over Scrimmage on ETR's (± se) | Below the 10th | Above the 90th |
+     |------------------------|-----:|-------------------------------:|---------------:|---------------:|
+     | Scrimmage on the walk-forward's projections | 3.307 | +0.116 ± 0.081 | 7.3% | 11.2% |
+     | Scrimmage on ETR's projections | 3.191 | | 6.5% | 12.5% |
+     | – mapped to ETR's floor and ceiling | 3.191 | +0.000 ± 0.012 | 8.2% | 11.6% |
+     | – mapped halfway | 3.187 | −0.004 ± 0.006 | 8.6% | 11.2% |
+     | – scaled to their width | 3.188 | −0.003 ± 0.009 | 7.3% | 12.1% |
+     | ETR's two-piece normal | 3.184 | −0.007 ± 0.013 | 9.1% | 12.5% |
+
+     ETR's floor-to-ceiling width over Scrimmage's 10th-to-90th, median by position: 0.97
+     (quarterbacks), 0.97 (running backs), 1.00 (wide receivers), 1.01 (tight ends), 1.04
+     (defences). With each player's projection taken out of both, the two widths still
+     correlate 0.82 for running backs and 0.81 for wide receivers (0.42 tight ends, 0.38
+     quarterbacks), and neither predicted the size of a player's miss that week (correlations
+     −0.27 to +0.16). ETR's ranges hold about what Scrimmage's already do; one week can't say
+     more.
+   - **Speed and tests.**
+     - The draw takes well under a second a week; a week of Scrimmage still takes about 4
+       minutes at 3,000 simulations, as in step 2.
+     - `tests/test_slates.py`: each team's quarterback, backs, receivers and tight ends share
+       one draw of the size asked, each keeping their average; a defence has none, and another
+       team's draw is its own. The full suite passes (224 tests).
+   - **What's left.**
+     - Whether ETR's floors and ceilings should move Scrimmage's ranges, and how big each
+       team's draw should be, are step 4's, on ETR's weeks as they are played: the draw's size
+       was set on the walk-forward's projections, whose teams miss by more than their lines do
+       (step 2), and ETR's sit near their lines.
+     - The quarterback with his second wide receiver and with his own defence lasted this
+       step, as did the first wide receiver with the other defence and the lopsided games
+       (step 1): they go to the known gaps (5 and 6), with the quarterbacks' narrow ranges.
 4. **Real slates.** ETR's projections for real weeks through Scrimmage: the slate's players
    matched to their NFL IDs by name, team and position (as the old engine's `attach_ids`
    does); the week's lines from the nflverse schedule; a player with no games behind them (a
    rookie, a new signing) given their position's usual shares for their projection. Compared
    with the default and hybrid simulators on the same slates (averages, floors, ceilings, 99th
    percentiles, links) and, once each week is played, where real scores fell in each; the
-   played weeks also set how far each team is scaled to its projections' total (step 2).
-   Phase 7 wires this into `ffsim simulate`.
+   played weeks also set how far each team is scaled to its projections' total (step 2) and
+   how big each team's draw is, and show whether ETR's floors and ceilings should move
+   Scrimmage's ranges (step 3). Phase 7 wires this into `ffsim simulate`.
 5. **Player props.** A prop's line and its over and under prices give a player's median and
    their chance of going over (passing, rushing and receiving yards; receptions; attempts;
    touchdowns). They become targets for the lines behind the player's points, as step 2's

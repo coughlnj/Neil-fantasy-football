@@ -56,6 +56,7 @@ QB_POWER = 0.3           # the starting quarterback's share is only his designed
 FIT_CLIP = 5.0           # the most a round moves a player's shares, either way
 SEED_SHARE = 0.25        # of their position's usual, for a slate player the games give no ball
 DST_FLOOR = -4.0         # the fewest DraftKings points a defence can score
+TEAM_SD = 0.10           # each team's shared draw on its players' centred points (phase 4 step 3; team_draw)
 
 
 def canon(teams) -> pd.Series:
@@ -72,6 +73,24 @@ def no_vig(home_ml, away_ml) -> np.ndarray:
             return np.where(ml < 0, -ml / (100.0 - ml), 100.0 / (ml + 100.0))
     home, away = implied(home_ml), implied(away_ml)
     return home / (home + away)
+
+
+def team_draw(points: np.ndarray, teams, positions, rng: np.random.Generator, sd: float = TEAM_SD) -> np.ndarray:
+    """points (players by simulated games) with each team's quarterbacks, backs, receivers and tight
+    ends times one draw a game that they share (lognormal with sd `sd`, mean 1), each player's then
+    scaled back onto their average. Part of a projection's miss is its team's, all its players over
+    or under together, which a game's randomness doesn't hold once points are centred on
+    projections; defences are left as they are."""
+    if sd <= 0:
+        return points
+    teams = np.asarray(teams)
+    skill = np.isin(np.asarray(positions), SKILL)
+    out = points.astype(np.float64)
+    for team in np.unique(teams[skill]):
+        out[skill & (teams == team)] *= np.exp(sd * rng.standard_normal(points.shape[1]) - sd * sd / 2)
+    before, after = points.mean(axis=1, dtype=np.float64), out.mean(axis=1)
+    out *= np.where(after > 0, before / np.where(after > 0, after, 1.0), 1.0)[:, None]
+    return out.astype(points.dtype)
 
 
 def recent_usage(history: pd.DataFrame, t: int, half_life: float = HALF_LIFE) -> pd.DataFrame:
@@ -106,6 +125,7 @@ class Season:
                  model: M.GameModel | None = None, qmap: T.QualityMap | None = None, seed: int = 0,
                  fit_seasons: int = FIT_SEASONS, log=lambda msg: None):
         self.fit_rounds, self.fit_sims = FIT_ROUNDS, FIT_SIMS          # the share fit's (fit)
+        self.team_sd = TEAM_SD                                          # the team draw's (team_draw)
         started = time.time()
         self.season, self.seed = season, seed
         back = max(fit_seasons, USAGE_SEASONS)
@@ -313,8 +333,9 @@ class Season:
         """Each slate player's DraftKings points in n plays of each of the week's games
         (len(slate) by n), and one row per game (see the module's docstring). With centre (by
         default, when the slate has projections: a `mean` column), each slate player's shares are
-        first fitted to their projection (fit) and their points then centred on it (centre_points);
-        self.report then holds each player's projection and simulated averages."""
+        first fitted to their projection (fit), their points then centred on it (centre_points)
+        and each team's drawn together (team_draw, with self.team_sd); self.report then holds each
+        player's projection and simulated averages."""
         started = time.time()
         games = self.week_games(week)
         style = self.style(week, games)
@@ -330,6 +351,8 @@ class Season:
         scores, rows = self._play(week, slate, games, style, frame, shifts, n, seed, log=log)
         if centre:
             scores = self.centre_points(scores, slate)
+            scores = team_draw(scores, canon(slate["team"]).to_numpy(), slate["position"].to_numpy(),
+                               np.random.default_rng([seed, self.season, week, 3]), self.team_sd)
         log(f"{self.season} week {week}: {len(games)} games played {n} times ({time.time() - started:.0f}s)")
         return scores, rows
 
