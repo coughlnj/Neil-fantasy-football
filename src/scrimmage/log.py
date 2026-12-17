@@ -11,7 +11,10 @@ Columns
   event              see EVENTS
   by_off             timeouts only: 1 if the offence called it
   down, togo, yl     down, yards to go, yards from the opponent's goal line
-  yards              yards gained on the play
+  yards              yards gained on the play (simulated: to where the next snap is, a flag
+                     after the play included)
+  own_yards          simulated snaps only: the play's own yards, to where it ended, as the
+                     official play-by-play counts them (a real game's `yards`)
   complete, interception, fumble_lost, touchdown, def_td, safety, oob, first_down,
   penalty, pen_yards (+ helps the offence), fg_made, kick_distance, xp_good, two_pt_good,
   no_huddle, shotgun

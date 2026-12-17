@@ -503,12 +503,14 @@ def roster_frame(exp: pd.DataFrame, part: pd.DataFrame) -> pd.DataFrame:
 
 
 def replay_players(model, real_log: pd.DataFrame, games: pd.DataFrame, exp: pd.DataFrame, seasons, reps: int = 2,
-                   seed: int = 0, qmap=None, log=lambda msg: None, passers: pd.DataFrame | None = None) -> pd.DataFrame:
+                   seed: int = 0, qmap=None, log=lambda msg: None, passers: pd.DataFrame | None = None,
+                   logs: list | None = None) -> pd.DataFrame:
     """Replay each half of each season with every team's habits measured on the other half (as
     tendencies.replay_halves does) and each game's players (exp, with roles); with passers
     (dropback_records), each game's sack and scramble habits moved by its passer's own record
     (passer_shifts). Returns one row per replayed game ('<game>#<rep>'), team and role, with the
-    role's line, DraftKings points and counts in each situation (and the team's, as TEAM rows)."""
+    role's line, DraftKings points and counts in each situation (and the team's, as TEAM rows).
+    With `logs` (a list), each half's event log is added to it (logging changes no draw)."""
     qmap = qmap or T.QualityMap(model, seed=seed)
     out = []
     for season in seasons:
@@ -525,9 +527,11 @@ def replay_players(model, real_log: pd.DataFrame, games: pd.DataFrame, exp: pd.D
             rosters = P.Rosters.from_frame(frame, len(part)).repeat(reps)
             box = P.Box(rosters, np.random.default_rng([seed, season, half, 7]), track=True)
             shifts = None if passers is None else passer_shifts(passers, exp, part, season, half)
-            stats, _ = T.replay(model, part, style, reps=reps, seed=seed * 10000 + season * 2 + half, qmap=qmap,
-                                log_games=False, on_play=box.on_play, on_try=box.on_try, shifts=shifts)
+            stats, events = T.replay(model, part, style, reps=reps, seed=seed * 10000 + season * 2 + half, qmap=qmap,
+                                     log_games=logs is not None, on_play=box.on_play, on_try=box.on_try, shifts=shifts)
             out.append(_sim_rows(part, frame, rosters, box, stats, reps))
+            if logs is not None:
+                logs.append(events.assign(season=season, week_half=half))
         log(f"replayed {season}")
     return pd.concat(out, ignore_index=True)
 

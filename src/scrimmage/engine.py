@@ -31,8 +31,10 @@ LOG_COLUMNS = ["game", "qtr", "clock", "half_sec", "game_sec", "home_off", "off_
                "event", "by_off", "down", "togo", "yl", "yards", "complete", "interception", "fumble_lost", "touchdown",
                "def_td", "safety", "oob", "first_down", "penalty", "pen_yards", "fg_made", "kick_distance", "xp_good",
                "two_pt_good", "no_huddle", "shotgun", "play_action", "personnel", "clock_before", "air_yards",
-               "touchback", "pre_snap"]
-UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel")     # NaN where an event has none
+               "touchback", "pre_snap", "own_yards"]
+# NaN where an event has none. `yards` is where the next snap is (penalties after the play
+# included); `own_yards` the play's own, as the official play-by-play counts them.
+UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel", "own_yards")
 STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards", "pass_td", "interceptions", "sacks",
          "rush_att", "rush_yards", "rush_td", "fumbles_lost", "fg_att", "fg_made", "punts", "return_td", "defence_td",
          "safeties", "timeouts"]
@@ -701,7 +703,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             k = g[kneel]
             yards = rng.choice([-1.0, -2.0, 0.0, -3.0], len(k), p=[0.87, 0.07, 0.05, 0.01])
             dur = np.clip(M.DURATION_BASE["kneel"] + 0.5 * rng.standard_normal(len(k)), 0.5, 3)
-            record(k, "kneel", yards=yards, clock_before=state[kneel])
+            record(k, "kneel", yards=yards, own_yards=yards, clock_before=state[kneel])
             kneeling[k] = True
             run_clock(k, dur)
             yl[k] = np.minimum(yl[k] - yards, 99)
@@ -893,19 +895,19 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         gain = np.where(safety, yl[k] - 100, gain)
         first = ~lost & (scored | (gain >= togo[k]) | ((penalty == 1) & (column("next_first") == 1)))
         house = lost & (def_td == 1)
+        own = np.where(scored, yl[k], np.where(stopped, gain, np.clip(column("yards"), yl[k] - 100, yl[k] - 1)))
 
         record(k, "pass", event=event, yards=gain,
                complete=complete, interception=intercepted, fumble_lost=fumbled, touchdown=scored.astype(int),
                def_td=house.astype(int), safety=safety.astype(int), oob=oob, first_down=first.astype(int), penalty=penalty,
                pen_yards=column("pen_yards"), air_yards=column("air_yards"), no_huddle=hurry.astype(int),
                shotgun=column("shotgun"), play_action=column("play_action").astype(float),
-               personnel=column("personnel").astype(float), clock_before=state)
+               personnel=column("personnel").astype(float), clock_before=state, own_yards=own)
         add_box(k, t, event, gain, complete, intercepted, fumbled, scored)
         if on_play is not None:
-            own = np.where(stopped, gain, np.clip(column("yards"), yl[k] - 100, yl[k] - 1))
             on_play(k, t, {"event": event, "complete": complete, "interception": intercepted, "fumble_lost": fumbled,
                            "target": column("target"), "scored": scored, "air_yards": column("air_yards"),
-                           "yards": np.where(scored, yl[k], own), "gain": gain, "yl": yl[k].copy(),
+                           "yards": own, "gain": gain, "yl": yl[k].copy(),
                            "down": down[k].copy(), "togo": togo[k].copy(), "qtr": qtr[k].copy(), "half_sec": hs,
                            "diff": diff, "shotgun": column("shotgun"), "personnel": column("personnel")})
 

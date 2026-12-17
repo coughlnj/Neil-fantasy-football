@@ -27,6 +27,7 @@ pip install -e ".[dev,sim]"
 python -m scrimmage check                    # fit, replay 2025-26, report (several minutes)
 python -m scrimmage teams                    # team habits, real against simulated (about 3 minutes)
 python -m scrimmage players                  # players by role (about 4 minutes)
+python -m scrimmage describe                 # the play-by-play's text, real against simulated (about 4 minutes)
 ffsim walkforward --seasons 2023 2025 --engines default hybrid scrimmage --out out/wf
                                              # slates on past weeks (phase 4; about 80 minutes a season)
 ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmage \
@@ -35,6 +36,7 @@ ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmag
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
+pytest tests/test_describe.py                # descriptions: read and written back in the official style
 ```
 
 `check` fits the models and replays every 2025–26 regular-season game twice, each
@@ -99,6 +101,11 @@ by each engine, Scrimmage with the week's players and nothing from the week or a
 (`scrimmage/slates.py`). Each player's real points, pairs of players and stacks are set
 against their simulated ranges, and each game's simulated chance of a home win against the
 moneyline's (see phase 4).
+
+`describe` reads the games as text (phase 5, `scrimmage/describe.py`): every event of the
+2025–26 regular-season games, real and replayed twice with their players as in `players`, is
+written in the official play-by-play's style, and a text classifier tells real from simulated,
+by kind of event (see phase 5).
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -559,6 +566,14 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
+- **Descriptions** (`scrimmage/describe.py`; phase 5 step 1). Each event can be written as
+  the official play-by-play's line: the clock and the formation, the play's set phrases, the
+  spot where it ended and the yards, touchdowns, turnovers and safeties, kicks, flags and
+  timeouts. A simulated event is written from its log alone: a pass's length from its air
+  yards, returns to where the next snap is, a flag against the side its yards go against.
+  Every player is "#P", and directions, tacklers, kicks' lengths and what each flag was for
+  are left out. Each simulated snap's log row keeps its own yards (`own_yards`, to where the
+  play ended, as the official text counts them) beside `yards`, which runs to the next snap.
 
 ## Known gaps, biggest first
 
@@ -711,6 +726,14 @@ gap 5; gap 6 from replaying them with their players (`players`).
      5.6% over all 2021–26 games (5.3%, real 6.2%), the first half's last snap comes with 7.3
      seconds left (7.2, real 8.3) and the game's with 17.6 (17.7), and spikes are 0.27 a game
      (0.27, real 0.32).
+   - **The last seconds, as the text shows them** (phase 5 step 1, two seeds, 2025–26).
+     Simulated field goals come with 0 or 1 second on the clock 3.7% and 4.6% of the time
+     (real 1.2%), and with 2 to 4 seconds 3.5% and 3.1% (real 8.2%). Simulated timeouts come
+     at 0:00 0.34% and 0.46% of the time (real never) and at 0:01 2.35% and 2.44% (real
+     0.64%), and snaps of any kind at 0:00 0.09% and 0.11% (real 0.002%). Simulated offences
+     stop the clock for the last kick later than real ones. Some of it may be rounding: the
+     log cuts the engine's clock down to the whole second, and the official play-by-play
+     almost never shows 0:00 before a snap or a timeout.
 3. **How the two teams in a game share the ball.** Step 7 closed what was gap 3, the
    spread of scores. Replaying every 2021–26 game with its line shows what is left, as
    correlations between the two teams in a game, real against the engine after phase 2
@@ -5945,29 +5968,137 @@ flags, timeouts):
 
 - the real descriptions against the writer's own text of the same real plays, written from
   their log and the details their play-by-play holds: what the writer misses;
-- the writer's text of the real plays against its text of the simulated ones: what the engine
-  misses, as the text shows it (mostly the play classifier's gaps);
+- the writer's text of the real plays against its text of the simulated ones, each written from
+  what both hold (in step 1 their logs alone): what the engine misses, as the text shows it
+  (mostly the play classifier's gaps);
 - the real descriptions against the writer's text of the simulated plays: both together.
 
-Until step 3 players' names, jersey numbers and team codes are masked to roles and sides (the
-passer, a receiver, a defender; the offence, the defence), so the classifier reads the phrasing,
-the numbers and their order. From step 3 they are left in. The AUC reads as in `check`: 0.5
-means the classifier cannot tell.
+Until step 3 players' names and jersey numbers are masked (each player reads "#P") and team
+codes become the side's (OFF, DEF), so the classifier reads the phrasing, the numbers and
+their order; the sentence says whose role each player has. From step 3 they are left in. The
+AUC reads as in `check`: 0.5 means the classifier cannot tell.
 
 The phase has five steps, fixed now. What the measure shows beyond them goes to the known gaps.
 
-1. **Descriptions, and the measure.** A writer (`scrimmage/describe.py`) turns each event of
-   the log, with a table of its play's details, into the official text:
-   - the clock and the formation;
-   - the play's set phrases for passes, runs, sacks, scrambles, kneels, spikes, punts,
-     kickoffs, field goals, extra points, two-point tries, flags and timeouts;
-   - the spot where it ended in the official form (BUF 45, 50) and the yards (for no gain,
-     for -3 yards, for 1 yard);
-   - touchdowns, turnovers and safeties as the official text marks them.
+1. **Descriptions, and the measure.** Done. A writer (`scrimmage/describe.py`) reads the
+   official text into its details and writes any event from its log and those details. Of
+   2025's 45,074 regular-season events, 92% have every sentence read, and 99.96% of those come
+   back word for word, names and team codes masked (2026: 35,170 events, 93% and 99.94%).
+   `python -m scrimmage describe` writes every event of the 2025–26 regular-season games, real
+   and replayed twice with their players, and has the text classifier tell them apart (two
+   seeds):
+   - the writer's text of real plays reads as the official text (AUC 0.50 to 0.57 by kind of
+     event), told apart by the sentences it doesn't write yet: injuries, linemen reporting as
+     eligible, the 10-second runoff (step 4);
+   - written from their logs alone, simulated plays and kicks read as real ones (0.49 to 0.52),
+     but flags don't (0.86: the log has no formation for a simulated flag) and timeouts only
+     nearly (0.54 to 0.55: simulated ones come at 0:00 and 0:01 too often);
+   - the official text against the simulated logs' text scores 1.00 for all but kicks and
+     tries (0.63) and timeouts (0.55): what the log doesn't hold gives it away, the directions,
+     tacklers, kick lengths and what each flag was for (steps 2 and 3).
+   - **The change.**
+     - `scrimmage/describe.py`:
+       - `parse(desc, offence, defence)` reads a description sentence by sentence: the clock
+         and the formation; the play (a catch, an incompletion, an interception, a run, a
+         scramble, a sack, a kneel, a spike, a punt, a blocked punt, a kickoff, a field goal,
+         an extra point, a two-point try or a timeout) with its players, length, direction,
+         spot, yards, tacklers and the defenders who hit the quarterback or defended the pass;
+         then what followed: fumbles and recoveries, muffs, laterals, touchbacks, returns, and
+         each flag with its team, player, kind, yards, where it was enforced and whether it
+         was declined or offset or undid the play. A reversed call starts the play again, and
+         the sentences it doesn't read are kept.
+       - `write(log, details, offence, defence)` writes each event: what the log holds (the
+         clock, the spot, the yards, touchdowns and safeties, a field goal's distance, a
+         timeout's number from the timeouts left) from the log, the rest from the details.
+         Spots read as the official text has them (BUF 45, 50), yards as it words them (for
+         no gain, for 1 yard, for -3 yards; a sack for 0 yards), and kickoffs, tries and
+         timeouts have no clock. A play moved after it ended (by a fumble, a lateral, a muff
+         or a flag enforced at a spot) takes its yards from the details.
+       - `log_details(log)` gives an event without details what its log alone says: the
+         formation from its shotgun and no-huddle columns; a pass's length from its air yards
+         (deep beyond 15, as the official text has it); an interception caught at its air
+         yards and a lost fumble recovered where the play ended, each returned to the next
+         snap; punts and kickoffs returned to the next snap, without their length; a flag
+         against the side its yards go against, one that moves nothing declined on a play and
+         offset where it undid the play (as the official text has those, "Penalty"), and on a
+         kick only "PENALTY." Every player is "#P".
+       - `mask` takes names and team codes out for the measure.
+     - Each simulated snap's log row keeps its own yards (`own_yards`): to where the play
+       ended, as the official play-by-play counts them, where `yards` runs to the next snap
+       and so takes in a flag after the play. Over 32 games every other column of the log is
+       as it was.
+     - `roles.replay_players(..., logs=[])` keeps each half's event log; logging changes no
+       draw.
+     - `python -m scrimmage describe` (`check.run_describe`) fits and replays as `players`
+       does, for 2025–26, and writes the texts to `--out` (`out/describe`): `real.csv.gz` with
+       each real event's official text and the writer's from its details and from its log
+       alone, and `sim.csv.gz` with each simulated event's.
+   - **The measure.** Each text is cut into its words, punctuation kept, and every run of one
+     to three of them is weighted by how rare it is (tf-idf). A logistic regression tells the
+     two sides apart, with five folds that keep each game whole and the same number of texts
+     from each side (up to 20,000). In A, each real event's two texts are drawn together.
+   - **Results** (two seeds; 80,243 real events, and 161,224 and 160,690 simulated). AUC by
+     kind of event, seed 0 / seed 1; the sd over folds is 0.002 to 0.017:
 
-   A real play's details come from its own play-by-play. A simulated play has only what its
-   log holds: its air yards give a pass's length, and the rest is left out. With the writer
-   comes the measure above.
+     | Events | Real | Simulated | A: the writer | B: the engine | C: both |
+     |--------|-----:|----------:|--------------:|--------------:|--------:|
+     | Passes and spikes | 31,008 | 62,552 / 62,151 | 0.538 / 0.538 | 0.509 / 0.519 | 1.000 / 1.000 |
+     | Runs and kneels | 24,018 | 49,307 / 49,361 | 0.570 / 0.574 | 0.512 / 0.513 | 1.000 / 1.000 |
+     | Sacks and scrambles | 4,123 | 8,094 / 8,045 | 0.536 / 0.538 | 0.509 / 0.499 | 1.000 / 1.000 |
+     | Punts | 3,493 | 7,354 / 7,385 | 0.512 / 0.513 | 0.514 / 0.495 | 1.000 / 1.000 |
+     | Kickoffs | 4,966 | 9,866 / 9,742 | 0.516 / 0.516 | 0.503 / 0.493 | 1.000 / 1.000 |
+     | Field goals and tries | 4,420 | 8,603 / 8,558 | 0.509 / 0.508 | 0.517 / 0.522 | 0.626 / 0.627 |
+     | Flags | 4,418 | 8,308 / 8,411 | 0.542 / 0.543 | 0.861 / 0.865 | 1.000 / 1.000 |
+     | Timeouts | 3,570 | 7,140 / 7,037 | 0.502 / 0.502 | 0.544 / 0.553 | 0.545 / 0.555 |
+
+   - **What gives each side away** (the runs of words that weigh most):
+     - A: on the official side, the sentences the writer doesn't write: "was injured during
+       the play", "reported in as eligible", "10-second runoff avoided", "** Injury Update".
+       On the writer's side, words every text has ("#P pass", "yard field goal"), which weigh
+       more in a text without those sentences. In 2025, 7% of passes have a sentence the
+       writer doesn't read, 14% of runs and 8% of flags (step 4's rows: injuries, linemen
+       reporting as eligible, reviews, direct and aborted snaps).
+     - B, flags: the formation. Real flags are printed with "(Shotgun)" 68% of the time,
+       simulated ones never: the engine logs no formation for a flag, only whether the offence
+       hurried (9.1% and 9.0% of simulated flags, 9.5% of real ones). Without the formation B
+       is 0.51 and 0.52. Who is flagged matches: the defence 37% and 38% of the time (real
+       37%), the offence 60% and 59% (61%), offset 3.1% and 3.0% (2.5%).
+     - B, timeouts: the time. Simulated timeouts come at 0:00 0.34% and 0.46% of the time (real
+       never), at 0:01 2.35% and 2.44% (real 0.64%), and at 0:02 0.39% and 0.54% (real 1.26%).
+       Without the times B is 0.52 in both seeds. Only real ones include a fourth timeout
+       (0.4%; step 4).
+     - B, field goals and tries: the clock in a half's last seconds. Simulated field goals
+       come at (:00) or (:01) 3.7% and 4.6% of the time (real 1.2%), and at (:02) to (:04)
+       3.5% and 3.1% (real 8.2%). Snaps of any kind come at (:00) 0.09% and 0.11% of the time
+       (real 0.002%).
+     - B, kickoffs: "Touchback. PENALTY." 3.2% and 3.5% of the time (real 0.26%): the engine
+       counts a kickoff out of bounds, which takes no time, as a touchback. Kickoffs are
+       flagged as often (10.5% and 11.0%, real 10.9%).
+     - B, the rest: single yard lines and clocks, near chance.
+     - C: what the log doesn't hold: a pass's or run's direction, the tacklers, a kick's length
+       ("punts 45 yards to"), a miss's side ("No Good, Wide Right"), and the player flagged
+       and what for.
+   - **Speed and tests.**
+     - `describe` takes 3¾ minutes: the fit 45 seconds, the players' tables and replays 2¼
+       minutes, writing 10 seconds and the classifier 40.
+     - `tests/test_describe.py`: spots, yards and clocks; 22 real descriptions of every kind
+       (a pick returned, a run pushed out of bounds, a split sack, a safety, a punt downed, a
+       field goal wide right, a failed two-point try, a flag that undid a catch, a fumble, a
+       lateral...) read and written back word for word; what the log holds is taken from the
+       log; events written from the log alone; masking; the classifier near 0.5 on texts
+       drawn alike and near 1 when every text on one side names a direction; and 2025's real
+       events: nine in ten read whole, 99.8% of those written back word for word, and of
+       every kind of event 99%. `tests/test_scrimmage.py`: logging changes no draw, and
+       `own_yards` is set on every snap and only there, is a touchdown's yard line, and
+       differs from `yards` on most plays with a flag after them. The full suite passes (239
+       tests).
+   - **What's left.**
+     - Step 2 brings each simulated event its real play's details. A simulated flag also takes
+       its real one's formation, and a kickoff out of bounds its own wording.
+     - Simulated field goals, timeouts and snaps in a half's last seconds come later than
+       real ones: gap 2.
+     - Step 4 writes the sentences the writer doesn't yet (injuries, linemen reporting as
+       eligible, reviews, the 10-second runoff, a fourth timeout).
 2. **The real play behind each simulated one.** The engine draws each snap, punt, kickoff and
    flag from real ones of its situation. Each simulated event now records the real one it drew
    (each pool keeps its plays' source), and the writer takes from it what the engine doesn't
@@ -5975,9 +6106,11 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
    - a pass's direction, and the direction and gap of a run or a scramble;
    - whether the ball carrier was tackled, by how many defenders and in which roles, or pushed
      or ran out of bounds;
-   - a flag's kind, who committed it (by role), and whether it was declined or offset;
+   - a flag's kind, who committed it (by role), whether it was declined or offset, and the
+     formation it was called in (step 1: the log has none for a simulated flag);
    - a kick's length and where it landed, the return, and fair catches, touchbacks, downed,
-     out-of-bounds and blocked kicks, muffs and laterals.
+     out-of-bounds and blocked kicks, muffs and laterals (step 1: the engine counts a kickoff
+     out of bounds as a touchback).
 
    What the simulated game changed (the yards, spots, clock, score and timeouts) stays the
    simulated game's. Field goals, extra points, two-point tries, kneels, spikes and timeouts,

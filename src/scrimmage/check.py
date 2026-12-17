@@ -4,6 +4,7 @@ the simulated games look.
     python -m scrimmage check --test-seasons 2025 2026
     python -m scrimmage teams                    # team habits and how the two teams in a game move together
     python -m scrimmage players                  # players by role: DraftKings points and how they move together
+    python -m scrimmage describe                 # the official play-by-play's text, real against simulated
 """
 from __future__ import annotations
 
@@ -14,12 +15,13 @@ import numpy as np
 import pandas as pd
 
 from . import benchmark as B
+from . import describe as D
 from . import gaps as G
 from . import models as M
 from . import roles as Ro
 from . import teams as T
 from . import tendencies as H
-from .realdata import load_events
+from .realdata import load_events, read_pbp
 
 
 def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, recent_seasons=None, reps: int = 2,
@@ -103,6 +105,36 @@ def run_players(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nfl
             "situations": Ro.situation_table(real, sim)}
 
 
+def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse", seasons=None,
+                 test_seasons=(2025, 2026), reps: int = 2, seed: int = 0, log=print) -> dict:
+    """Write every event of the regular-season games of `test_seasons` in the official
+    play-by-play's style, real and replayed `reps` times with their players (as run_players
+    replays them, fitted on `seasons`), and tell them apart with a text classifier
+    (describe.measure)."""
+    seasons, test_seasons = list(seasons or range(2021, 2027)), list(test_seasons)
+    t = time.time()
+    events, games = load_events(pbp_dir, seasons)
+    events = events[events["season_type"] == "REG"].reset_index(drop=True)
+    games = games[(games["season_type"] == "REG")].dropna(subset=["spread_line", "total_line"])
+    model = M.fit(T.with_line_offsets(events, games), recent_seasons=seasons[-2:])
+    log(f"fitted on {len(seasons)} seasons in {time.time() - t:.0f}s")
+    pp = Ro.read_player_plays(pbp_dir, seasons, nflverse_dir)
+    exp = Ro.assign_roles(Ro.expected_usage(Ro.who_played(nflverse_dir, seasons), Ro.usage_counts(pp)))
+    exp = Ro.situational_lifts(pp, exp)
+    exp = exp[exp["game"].isin(games["game"])]
+    logs: list = []
+    Ro.replay_players(model, H.name_teams(events, games), games, exp, test_seasons, reps=reps, seed=seed,
+                      log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"), passers=Ro.dropback_records(pp),
+                      logs=logs)
+    sim = D.sim_texts(pd.concat(logs, ignore_index=True))
+    pbp = read_pbp(pbp_dir, test_seasons)[["game_id", "play_id", "desc"]].rename(columns={"game_id": "game"})
+    real = events[events["season"].isin(test_seasons) & events["game"].isin(games["game"])]
+    real = D.real_texts(real.merge(pbp, on=["game", "play_id"], how="left"))
+    log(f"wrote {len(real)} real events and {len(sim)} simulated ({time.time() - t:.0f}s)")
+    table, words = D.measure(real, sim, seed=seed, log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
+    return {"table": table, "words": words, "real": real, "sim": sim}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m scrimmage")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -123,9 +155,35 @@ def main(argv=None):
     players.add_argument("--seasons", type=int, nargs="*", default=list(range(2021, 2027)))
     players.add_argument("--reps", type=int, default=2)
     players.add_argument("--seed", type=int, default=0)
+    describe = sub.add_parser("describe", help="the official play-by-play's text, real against simulated")
+    describe.add_argument("--pbp-dir", default="data/raw/pbp")
+    describe.add_argument("--nflverse-dir", default="data/raw/nflverse")
+    describe.add_argument("--seasons", type=int, nargs="*", default=list(range(2021, 2027)))
+    describe.add_argument("--test-seasons", type=int, nargs="*", default=[2025, 2026])
+    describe.add_argument("--reps", type=int, default=2)
+    describe.add_argument("--seed", type=int, default=0)
+    describe.add_argument("--out", default="out/describe", help="where to write the texts (real.csv.gz, sim.csv.gz)")
     args = parser.parse_args(argv)
     pd.set_option("display.width", 200)
     pd.set_option("display.max_rows", 200)
+    if args.command == "describe":
+        out = run_describe(args.pbp_dir, args.nflverse_dir, args.seasons, args.test_seasons, reps=args.reps,
+                           seed=args.seed)
+        if args.out:
+            import os
+            os.makedirs(args.out, exist_ok=True)
+            out["real"].to_csv(os.path.join(args.out, "real.csv.gz"), index=False)
+            out["sim"].to_csv(os.path.join(args.out, "sim.csv.gz"), index=False)
+        print("\n== can a text classifier tell them apart? AUC (0.5 = cannot tell; sd over folds)")
+        print("A: official text against the writer's text of the same real events (what the writer misses)")
+        print("B: the writer's text of real events against simulated ones, from their logs alone "
+              "(what the engine misses)")
+        print("C: official text against the writer's text of simulated events (both together)")
+        print(out["table"].round(3).to_string())
+        print("\n== what gives each side away: word sequences that point to the first side | to the second")
+        for (group, name), (first, second) in out["words"].items():
+            print(f"{group}, {name}: {first} | {second}")
+        return
     if args.command == "players":
         out = run_players(args.pbp_dir, args.nflverse_dir, args.seasons, reps=args.reps, seed=args.seed)
         print("\n== DraftKings points by role")

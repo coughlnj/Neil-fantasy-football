@@ -130,6 +130,26 @@ def test_simulated_games_follow_the_rules(fitted):
     assert 35 < (stats["points"][0] + stats["points"][1]).mean() < 60
 
 
+@needs_data
+def test_the_log_keeps_each_plays_own_yards(fitted):
+    events, model = fitted
+    stats, log = simulate(model, 80, np.random.default_rng(5), quality=(0.1, -0.1), log_games=80)
+    again, _ = simulate(model, 80, np.random.default_rng(5), quality=(0.1, -0.1), log_games=0)
+    # Keeping the log changes no draw.
+    assert all(np.array_equal(stats[k], again[k]) for k in stats)
+    snap = log["event"].isin(["pass", "run", "sack", "scramble", "kneel"])
+    assert log.loc[snap, "own_yards"].notna().all() and log.loc[~snap, "own_yards"].isna().all()
+    snaps = log[snap]
+    # A touchdown's own yards run to the goal line; a play with no flag or turnover goes as
+    # far as the next snap (`yards`), as the official play-by-play counts it.
+    td = snaps[snaps["touchdown"] == 1]
+    assert len(td) and (td["own_yards"] == td["yl"]).all()
+    plain = snaps[(snaps[["penalty", "interception", "fumble_lost", "touchdown", "safety"]] == 0).all(axis=1)]
+    assert (plain["own_yards"] == plain["yards"]).mean() > 0.99
+    flagged = snaps[(snaps["penalty"] == 1) & (snaps["pen_yards"] != 0)]
+    assert (flagged["own_yards"] != flagged["yards"]).mean() > 0.5
+
+
 def test_run_out():
     """The victory-formation arithmetic: kneels left before fourth down, each burning about
     1.5 seconds and then 39 of play clock unless the defence has a timeout to stop it."""
