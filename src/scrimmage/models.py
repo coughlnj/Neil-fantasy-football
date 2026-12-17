@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from .describe import NAME, TEAM, UNKNOWN
 from .log import RESTART, RUNNING, SCRIMMAGE, STOPPED, late_window
 
 
@@ -1250,7 +1251,15 @@ class GameModel:
     sources: pd.DataFrame | None = None
 
 
-PRE_SNAP = re.compile(r"^\(\d*:\d+\)( \([^)]*\))?( \d+-\S+ reported in as eligible\.)?\s*PENALTY")
+# A flag before the snap: nothing comes before PENALTY in the text but what can come ahead of a
+# snap: the clock (a try has none), the formation, players reported in as eligible, a quarterback
+# coming in, and the notes on an injury on the last play or a player's return. Simulated text
+# writes a player it doesn't name as #P.
+_WHO = rf"(?:{NAME}|{re.escape(UNKNOWN)})"
+_AHEAD = (rf"\([^)]*\)|{_WHO}(?:, {_WHO})*(?: and {_WHO})? reported in as eligible\.|"
+          rf"{_WHO} (?:in at QB|at quarterback)\.|{TEAM}-{_WHO} was injured during the play\.|"
+          rf"\*\* Injury Update: {TEAM}-{_WHO} has returned to the game\.")
+PRE_SNAP = re.compile(rf"^(?:(?:{_AHEAD})\s*)*PENALTY")
 
 
 def _next(log: pd.DataFrame, col: str) -> pd.Series:

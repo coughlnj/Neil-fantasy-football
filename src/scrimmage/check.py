@@ -19,6 +19,7 @@ from . import describe as D
 from . import gaps as G
 from . import models as M
 from . import names as Nm
+from . import playbyplay as PB
 from . import roles as Ro
 from . import teams as T
 from . import tendencies as H
@@ -107,7 +108,7 @@ def run_players(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nfl
 
 
 def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse", seasons=None,
-                 test_seasons=(2025, 2026), reps: int = 2, seed: int = 0, log=print) -> dict:
+                 test_seasons=(2025, 2026), reps: int = 2, seed: int = 0, log=print, files: str | None = None) -> dict:
     """Write every event of the regular-season games of `test_seasons` in the official
     play-by-play's style, real and replayed `reps` times with their players (as run_players
     replays them, fitted on `seasons`, but with each game's real starting quarterback as its
@@ -118,7 +119,11 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
     credit each defensive role with (describe.defender_lines). Each game's own rows and notes,
     a game (describe.own_rows), its injuries (describe.injuries), and how often each play starts
     where the texts before it left the ball (describe.continuity) compare the official text of
-    the real games with the simulated ones'."""
+    the real games with the simulated ones'. The simulated games are then written as nflverse
+    play-by-play files (playbyplay.py; in `files`, or a folder of their own deleted after) and
+    read back as real games are: how much of their event log comes back (playbyplay.round_trip),
+    and how the game, drive and play classifiers of `check` tell the real games from the
+    simulated ones, on the engine's log and on the files read back."""
     seasons, test_seasons = list(seasons or range(2021, 2027)), list(test_seasons)
     t = time.time()
     events, games = load_events(pbp_dir, seasons)
@@ -141,9 +146,10 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
                                   how="left")
     names = Nm.build(pbp_dir, nflverse_dir, seasons, log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
     counts: dict = {}
-    sim = D.sim_texts(pd.concat(logs, ignore_index=True), sources, seed=seed, counts=counts, names=names)
-    real = events[events["season"].isin(test_seasons) & events["game"].isin(games["game"])]
-    real = D.real_texts(real.merge(pbp, on=["game", "play_id"], how="left"))
+    sim_log = pd.concat(logs, ignore_index=True)
+    sim = D.sim_texts(sim_log, sources, seed=seed, counts=counts, names=names)
+    real_log = events[events["season"].isin(test_seasons) & events["game"].isin(games["game"])]
+    real = D.real_texts(real_log.merge(pbp, on=["game", "play_id"], how="left"))
     log(f"wrote {len(real)} real events and {len(sim)} simulated ({time.time() - t:.0f}s)")
     ways = pd.Series(counts).unstack(fill_value=0)
     log("simulated events by how they were written:\n" + ways.to_string())
@@ -157,8 +163,34 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
     path = pd.concat({"real": D.continuity(real, "official"), "writer": D.continuity(real, "full"),
                       "sim": D.continuity(sim, "full")}, axis=1)
     log(f"rows, injuries and the ball's path ({time.time() - t:.0f}s)")
-    return {"table": table, "words": words, "masked": masked, "masked_words": masked_words, "lines": lines,
-            "real": real, "sim": sim, "ways": ways, "rows": rows, "injuries": hurt, "path": path}
+    out = {"table": table, "words": words, "masked": masked, "masked_words": masked_words, "lines": lines,
+           "real": real, "sim": sim, "ways": ways, "rows": rows, "injuries": hurt, "path": path}
+    return {**out, **_files_read_back(sim_log, sim, games, real_log, files, seed,
+                                      lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))}
+
+
+def _files_read_back(sim_log, texts, games, real_log, files, seed, log) -> dict:
+    """Write simulated games as play-by-play files, read them back, and compare (run_describe)."""
+    import tempfile
+    rows = PB.pbp_rows(sim_log, texts, games)
+    with tempfile.TemporaryDirectory() as scratch:
+        paths = PB.write_files(rows, files or scratch)
+        read = PB.read_back(files or scratch)
+    log(f"wrote {rows['game_id'].nunique()} games in {len(rows)} play-by-play rows to {len(paths)} files, read back "
+        f"{len(read)} events")
+    trip = PB.round_trip(sim_log, read)
+    # The log in the files' order, so that both sample the same games, drives and plays and
+    # score apart only where the files read differently.
+    ordered = sim_log.sort_values(["game", "seq"], kind="stable")
+    table = {}
+    for level, features in (("game", B.game_features), ("drive", B.drive_features), ("play", B.play_features)):
+        r, row = features(real_log), {}
+        for name, sim in (("log", ordered), ("files", read)):
+            test = B.classifier_test(r, features(sim), seed=seed, importance=False)
+            row.update({name: test["auc"], f"{name} sd": test["auc_sd"], "rows each": test["rows_each"]})
+        table[level] = row
+    log("classifiers on the log and on the files")
+    return {"files": paths if files else [], "round_trip": trip, "classifiers": pd.DataFrame(table).T}
 
 
 def main(argv=None):
@@ -188,15 +220,16 @@ def main(argv=None):
     describe.add_argument("--test-seasons", type=int, nargs="*", default=[2025, 2026])
     describe.add_argument("--reps", type=int, default=2)
     describe.add_argument("--seed", type=int, default=0)
-    describe.add_argument("--out", default="out/describe", help="where to write the texts (real.csv.gz, sim.csv.gz)")
+    describe.add_argument("--out", default="out/describe", help="where to write the texts (real.csv.gz, sim.csv.gz) "
+                          "and the simulated games' play-by-play files (pbp/play_by_play_<season>.csv.gz)")
     args = parser.parse_args(argv)
     pd.set_option("display.width", 200)
     pd.set_option("display.max_rows", 200)
     if args.command == "describe":
+        import os
         out = run_describe(args.pbp_dir, args.nflverse_dir, args.seasons, args.test_seasons, reps=args.reps,
-                           seed=args.seed)
+                           seed=args.seed, files=os.path.join(args.out, "pbp") if args.out else None)
         if args.out:
-            import os
             os.makedirs(args.out, exist_ok=True)
             out["real"].to_csv(os.path.join(args.out, "real.csv.gz"), index=False)
             out["sim"].to_csv(os.path.join(args.out, "sim.csv.gz"), index=False)
@@ -223,6 +256,13 @@ def main(argv=None):
         print("\n== plays that start where the texts before them left the ball: real (official text), the "
               "writer's text of real plays, simulated")
         print(out["path"].round(4).to_string())
+        where = f" ({', '.join(out['files'])})" if out["files"] else ""
+        print(f"\n== the simulated games as play-by-play files{where}, read back as real games are: each column of "
+              "their event log, the cells that come back the same")
+        print(out["round_trip"].assign(share=out["round_trip"]["share"].astype(float).round(4)).to_string())
+        print("\n== the game, drive and play classifiers, real against simulated: on the engine's log and on the files "
+              "read back (AUC; sd over folds)")
+        print(out["classifiers"].astype(float).round(3).to_string())
         return
     if args.command == "players":
         out = run_players(args.pbp_dir, args.nflverse_dir, args.seasons, reps=args.reps, seed=args.seed)

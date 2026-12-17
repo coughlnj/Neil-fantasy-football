@@ -27,7 +27,9 @@ pip install -e ".[dev,sim]"
 python -m scrimmage check                    # fit, replay 2025-26, report (several minutes)
 python -m scrimmage teams                    # team habits, real against simulated (about 3 minutes)
 python -m scrimmage players                  # players by role (about 4 minutes)
-python -m scrimmage describe                 # the play-by-play's text, real against simulated (about 4 minutes)
+python -m scrimmage describe --out out/describe
+                                             # the play-by-play's text and files, real against simulated
+                                             # (about 10 minutes; the files in out/describe/pbp)
 ffsim walkforward --seasons 2023 2025 --engines default hybrid scrimmage --out out/wf
                                              # slates on past weeks (phase 4; about 80 minutes a season)
 ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmage \
@@ -37,6 +39,7 @@ pytest tests/test_scrimmage.py               # rules every simulated game must o
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
 pytest tests/test_describe.py                # descriptions: read and written back in the official style
+pytest tests/test_playbyplay.py              # play-by-play files: written in nflverse's columns, read back
 ```
 
 `check` fits the models and replays every 2025–26 regular-season game twice, each
@@ -108,7 +111,10 @@ written in the official play-by-play's style, players' names included, and a tex
 tells real from simulated, by kind of event and by whole drives (see phase 5). It also sets
 the defenders' lines the texts credit by role against real ones, counts each game's own rows
 and notes (timeouts, injuries, replay reviews and challenges, linemen reporting as eligible),
-and how often each play starts where the texts before it left the ball.
+and how often each play starts where the texts before it left the ball. Last, it writes the
+simulated games as play-by-play files in nflverse's columns and reads them back as real games
+are read (phase 5 step 5). It sets the log read back against the engine's, column by column,
+and runs `check`'s game, drive and play classifiers on both.
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -597,6 +603,12 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   engine logs who left after each play, `left`) was injured on their last play; a drawn
   play's injury takes its player out for a while, and most come back, with the official
   text's note. Each play starts where the texts before it left the ball.
+- **Play-by-play files** (`scrimmage/playbyplay.py`; phase 5 step 5). A simulated game can be
+  written as nflverse's play-by-play, one `play_by_play_<season>.csv.gz` a season: the
+  description and every column the real games' reader takes, by nflverse's conventions, with
+  the real game's line and coaches. Whatever reads real games reads them as they are (`read_pbp`,
+  `load_events`, `games_table`). Read back, a game gives its own log again, but for the timeouts
+  a lost challenge in its text cost (gap 9) and the clock after a flag (gap 10).
 
 ## Known gaps, biggest first
 
@@ -604,8 +616,8 @@ Measured by `check`, which prints most of these, on the 2025–26 replays (each 
 twice, averaged over two seeds) against the real games. Figures are per game, real
 first, and after step 6 unless marked; neither step 7 nor phase 2 steps 1 to 4 moved
 gaps 1 and 2 by much. Gap 3 comes from replaying every 2021–26 game (`teams`), and so does
-gap 5; gap 6 from replaying them with their players (`players`); gaps 7 to 9 from the text of
-the 2025–26 replays (`describe`).
+gap 5; gap 6 from replaying them with their players (`players`); gaps 7 to 10 from the text and
+play-by-play files of the 2025–26 replays (`describe`).
 
 1. **Too many plays:** 121.2 against 123.2 (rush and pass plays in regulation: 120.4
    against 122.5), 21.0 drives against 21.5, 7.3 punts against 7.6. Steps 1–3 of
@@ -942,9 +954,39 @@ the 2025–26 replays (`describe`).
    - A player's return to the game is written only for players the simulated game injured:
      1.80 and 1.78 a game against 2.36. 18% to 23% of the official text's returns since 2024
      follow no injury note.
+   - Read back from the play-by-play files (phase 5 step 5), a lost challenge's timeout counts
+     as real ones do, so the files give a team one timeout fewer from then on than the
+     engine's log: 2.1% of events' timeouts in the 2025–26 replays.
 
    Playing challenges and reviews in the engine (a challenge's timeout, a review's chance by
    how the play ended) would carry them. Together the missing rows come to about one a game.
+10. **The engine's own conventions** (phase 5 step 5). Written as play-by-play files and read
+    back as real games are, simulated games show where the engine's log keeps a convention of
+    its own:
+    - **The clock after a flag.** The engine logs the next snap as stopped, since its flag has
+      already run the clock to that snap. Real games' rule (`log.clock_after`) has it restart
+      where the clock ran into the flag and it isn't late in a half: 2.8% of the replays'
+      events. The engine's choices at that snap, a timeout to stop a running clock or a spike,
+      see a stopped clock. At a late window's edge (0.07% of events) the engine counts a play
+      as late by where it ended, and the reader by where it started.
+    - **A snap's yards.** `yards` runs on to the next snap, a flag after the play included.
+      Real logs have the play's own (`own_yards`, which the engine logs beside it).
+    - **Spikes are logged as huddled.** The engine logs a spike with `no_huddle` 0, where
+      every real one is no-huddle (150 of 150 in 2024–25). The text takes a real spike's
+      "(No Huddle)", so a simulated file's spike is no-huddle in its description and not in
+      its `no_huddle` column.
+    - **Field goals are priced a yard short.** The engine prices a kick from the spot + 17
+      yards, where the make model is fitted on nflverse's `kick_distance`, mostly the spot +
+      18 (88% of 2024–25's). At real 2024–25 attempts' spots that makes 85.9%, against 84.9%
+      at + 18 (real 84.8%). The text reads each field goal a yard shorter than the official
+      text would.
+
+    The play classifier on the engine's log, as `check` runs it, counts the first two: 0.595
+    and 0.604 on the log against 0.582 and 0.591 on the files read back (two seeds; the clock
+    after a flag about 0.012 of it). Logging and playing the snap after a flag as the real rule
+    has it, or having `check` read simulated games from their files as `describe` does, would
+    take them out. Pricing field goals at the spot + 18 changes how games play: about 0.1
+    points a game.
 
 ## Plan
 
@@ -6036,7 +6078,7 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
    key, and nflverse has none. Without one this step waits: the phase closed without it on 17
    December 2026, and the step runs once a key is on hand.
 
-### Phase 5: a play-by-play that reads like the real one
+### Phase 5: a play-by-play that reads like the real one (done)
 
 Phases 1 to 4 made Scrimmage's games play like real ones; this phase makes them read like
 them. The official play-by-play describes each play in a line of set phrases, for example
@@ -6047,7 +6089,9 @@ who made the tackle or what a flag was for. This phase writes every simulated ev
 official style. It changes how games read, not how they play: the engine's draws stay as they
 are, and each step's tests play games before and after it and get the same numbers. (Step 4
 makes one exception, a fix the text found: kicks and turnovers that handed the engine the wrong
-spot.)
+spot. Step 5 fixes two labels the reader had wrong for real games, flags before the snap and
+the clock after a kneel that hands the ball over. The models fitted on them change a little,
+and games play the same within noise.)
 
 Measured with `python -m scrimmage describe` (step 1). It writes the descriptions of the
 2025–26 regular-season games, each replayed twice with its line, each team's habits and the
@@ -6680,10 +6724,174 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
      and the text's drift (gap 8); flags in kick formations (gap 7). Texts written from the
      log alone: about 0.15% of simulated texts and 0.13% of the writer's texts of real
      events.
-5. **Play-by-play files.** A simulated game is written in nflverse's columns: the description
-   and every column `events_from_pbp` reads. Whatever reads real games then reads simulated
-   ones. Read back, a simulated game gives its own event log again, and the game, drive and
-   play classifiers score as they do on the log.
+5. **Play-by-play files.** Done. A simulated game is written in nflverse's columns: the
+   description and every column `events_from_pbp` reads. Whatever reads real games then reads
+   simulated ones. Read back, a simulated game gives its own event log again, and the game,
+   drive and play classifiers score as they do on the log.
+
+   `scrimmage/playbyplay.py` writes each simulated game as the official play-by-play's rows,
+   the game's own rows ("GAME", "END QUARTER n", "END GAME") among them. There is one file a
+   season, named as nflverse names its own (`play_by_play_2025.csv.gz`), so `read_pbp` and
+   `load_events` read them as they are. Each row has the description and the 58 columns the
+   reader takes, by nflverse's conventions:
+   - `yards_gained` is the play's own yards (the log's `own_yards`; `yards` runs on to the
+     next snap).
+   - Kickoffs, tries and timeouts have no down. A kickoff's yard line is where it was kicked
+     from, and its `posteam` is the receiving side. A timeout row has no `posteam`, only the
+     side that called it (`timeout_team`).
+   - Overtime's game seconds are its quarter's. `penalty_team` is the side the flag's yards
+     went against, and `td_team` and `return_touchdown` the side that scored. The play types
+     are nflverse's own (`play_type_nfl`: SACK, INTERCEPTION, XP_KICK, PAT2 and so on).
+   - The game's own rows are as nflverse has them:
+     - GAME_START with the full clock;
+     - END_QUARTER at 0:00, with the score carried at the ends of the 1st and 3rd quarters;
+     - END_GAME with the final score.
+   - Where the log holds nothing, the text tells:
+     - a kickoff's spot and length;
+     - a punt's length and touchback;
+     - a flag on a kick and its yards;
+     - a blocked kick;
+     - whether a two-point try was a run;
+     - an aborted snap;
+     - a lost challenge's timeout (`timeout`, `timeout_team`).
+
+     An extra point's length is its spot + 18, as nflverse's always is.
+   - The line and the coaches (`spread_line`, `total_line`, `home_coach`, `away_coach`) are the
+     real game's, so `games_table` reads them too.
+
+   `python -m scrimmage describe --out DIR` writes the files to `DIR/pbp` and reads them back
+   as real games are read. It compares the log read back with the engine's, column by
+   column. Then the game, drive and play classifiers of `check` tell the real games from the
+   simulated ones, on the engine's log and on the files read back.
+
+   - **Results** (two seeds; 960 games, 165,816 and 166,039 rows; 160,962 and 161,183 events
+     read back). Every event comes back, in order, and every column of the log comes back
+     the same but three:
+
+     | Column | Same (seed 0 / seed 1) | Where it differs (seed 0) |
+     |--------|-----------------------:|---------------------------|
+     | Timeouts left (`off_to`, `def_to`) | 97.9% and 97.9% / 98.0% and 97.9% | after a lost challenge (149 in 960 games) |
+     | Clock before the snap (`clock_before`) | 97.1% / 97.1% | 4,521 snaps right after a flag; 114 at a late window's edge |
+     | Flag before the snap (`pre_snap`) | 99.99% / 100% | 9 of 8,353 flags |
+
+     - The timeouts read back are exactly the log's, less the team's lost challenges earlier
+       in the half. The text keeps a drawn play's lost challenge, and the reader counts its
+       timeout as real ones are counted; the engine plays no challenges (gap 9).
+     - The clock: the engine logs the snap after a flag as stopped, since its flag has
+       already run the clock to that snap. The real log's rule (`log.clock_after`) has the
+       clock restart where it ran into the flag and it isn't late in a half: 4,521 of seed
+       0's 8,344 snaps after a flag. At a late window's edge (2:00 in the 2nd and 4th quarters
+       and overtime, 5:00 in the 4th) the engine counts a play as late by where it ended, and
+       the reader by where it started: 114 snaps (gap 10).
+     - The 9 flags come from 5 real flags whose text the writer can't read whole ("Lateral
+       5-White to 82-Crowder.", "ball thrown away PENALTY", "BUF 14-M.White in at QB.",
+       "7-T.Hill at quarterback.", "NO 7-Hill now at QB."). Their simulated text has the flag
+       without the play before it, or, for two of them, the flag from the log alone. So it
+       reads as before the snap. One of them was: a false start after "NO 7-Hill now at
+       QB.", which the reader doesn't read in the real text either.
+
+     The classifiers (AUC, seed 0 / seed 1). The log is put in the files' order, so both
+     sample the same games, drives and plays:
+
+     | Level | The engine's log | The files read back | sd over folds |
+     |-------|-----------------:|--------------------:|--------------:|
+     | Games | 0.591 / 0.639 | 0.591 / 0.620 | 0.015 to 0.045 |
+     | Drives | 0.571 / 0.573 | 0.570 / 0.569 | 0.005 to 0.010 |
+     | Plays | 0.595 / 0.604 | 0.582 / 0.591 | 0.003 to 0.009 |
+
+     Games and drives score alike. Plays score 0.013 lower on the files, and the labels the
+     reader counts its own way account for all of it. Giving the engine's log the files'
+     labels one at a time (seed 0) gives 0.595, then 0.594 with each play's own yards, 0.582
+     with the clock before the snap, and 0.582 with the timeouts: the files' own. So the
+     files carry everything the log does. On the engine's log, as `check` runs it, the play
+     classifier counts the clock after a flag as a difference worth about 0.012 (gap 10).
+     Seed 1's games move 0.019 with the plays' own yards (yards a play, explosive plays),
+     within their sd of 0.04.
+   - **Two labels the reader had wrong, for real games too.** Read back, simulated games
+     showed two of the reader's rules missing cases. Both now read as the rule means, for
+     real and simulated games alike:
+     - A flag before the snap (`models.PRE_SNAP`) is PENALTY with nothing before it but what
+       can come ahead of a snap:
+       - the clock (a try's text has none);
+       - the formation;
+       - linemen reporting as eligible (now several, or a two-word surname);
+       - a quarterback coming in;
+       - a note on an injury or a player's return.
+
+       The old rule allowed one formation and one lineman. 5,365 of 2021–26's 14,223 flags now
+       read as before the snap, against 5,198:
+       - 104 on tries;
+       - 45 after an injury note;
+       - 12 after linemen reporting;
+       - 6 after a quarterback coming in.
+
+       The engine draws its flags from these, labels and all, and its text puts notes ahead
+       of a flag as the official text does. Before the fix, 69 and 82 of the two seeds' flags
+       read back the other way.
+     - A snap that hands the ball over stops the clock (`events_from_pbp`), a kneel on fourth
+       down too. The reader had such a kneel leave the clock running: 14 times in 2021–26,
+       and twice in seed 0's replay.
+
+     Fitted on 2024–25 (70 more of 1,782 flags before the snap; 4 snaps after a kneel) and
+     played over four runs of 1,500 games, games play the same within noise:
+
+     | A game | Before | After |
+     |--------|-------:|------:|
+     | Points | 47.03 ± 0.23 | 47.07 ± 0.15 |
+     | Plays | 123.11 ± 0.06 | 123.00 ± 0.09 |
+     | Flags | 12.52 ± 0.07 | 12.44 ± 0.06 |
+     | Flags logged before the snap | 3.30 ± 0.03 | 3.35 ± 0.03 |
+     | Timeouts | 7.54 ± 0.04 | 7.52 ± 0.03 |
+     | Field goals made | 85.8% | 85.5% |
+
+     The refit draws other games, so step 4's text measures moved, within noise. The biggest
+     move is masked sacks and scrambles, 0.530 and 0.530 to 0.514 and 0.514 (B). No word or
+     pair of words in their simulated texts moved by more than four standard errors between
+     the runs.
+   - **The change.**
+     - `scrimmage/playbyplay.py` (new): `pbp_rows` turns a log and its texts into
+       play-by-play rows. `write_files` writes them, `read_back` reads them (`read_pbp`, then
+       `events_from_pbp`), and `round_trip` sets a log against its files read back, column
+       by column.
+     - `check.py`: `describe` writes the files (to `DIR/pbp` with `--out DIR`, else to a
+       temporary directory) and reads them back. It prints the round trip and the classifiers
+       on the log and on the files.
+     - The reader: `models.PRE_SNAP` and `events_from_pbp`'s change of possession, above.
+   - **Speed and tests.**
+     - `describe` takes about 10½ minutes (two seeds side by side, with the tests running
+       alongside). Writing the files and reading them back take 16 seconds, and the
+       classifiers on the log and the files 31.
+     - `tests/test_playbyplay.py` (new): a game of 22 events written in nflverse's columns
+       and read back as its log, refusing texts that aren't the log's. The game has:
+       - kickoffs, a timeout and a lost challenge;
+       - a flag after a play and one before the snap;
+       - punts with a flag and with a touchback;
+       - a pick-six, a two-point run and a blocked field goal;
+       - a kneel, a spike and overtime;
+       - its line and coaches.
+     - `tests/test_scrimmage.py`: 40 simulated games read back from their files give their
+       log, but for the timeouts (exactly the lost challenges) and the clock before the snap
+       (after a flag, and at a late window's edge). The classifiers' features of the files
+       are the log's with those labels and each play's own yards.
+     - The full suite passes (262 tests).
+   - **What's left.** Gap 10 holds the engine's own conventions the files show:
+     - the clock after a flag;
+     - a snap's yards to the next snap;
+     - spikes logged as huddled;
+     - field goals priced a yard shorter than nflverse counts them.
+
+     The officials' rows the engine doesn't play are gap 9, kicks gap 7, and players' own
+     habits gap 8. Two real flags' notes are still unread ("B.Hart reports as eligible." and
+     "NO 7-Hill now at QB.").
+
+     With this step phase 5 is done. Every simulated event reads in the official style, with
+     its players' names and the game's own rows. Every simulated game is a play-by-play file
+     in nflverse's columns that reads back as its own log. Telling the writer's text of real
+     events from simulated ones (B), the text classifier scores:
+     - by kind of event, 0.52 to 0.58 with names in and 0.50 to 0.55 with them taken out;
+     - on whole drives, 0.57 to 0.58 and 0.56 to 0.57.
+
+     What's left is gaps 7 to 10.
 
 ### Phase 6: the opponent field
 

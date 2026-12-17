@@ -176,6 +176,66 @@ def test_the_log_names_the_real_play_behind_each_event(fitted):
     pd.testing.assert_frame_equal(log.drop(columns="source"), plain.drop(columns="source"))
 
 
+@needs_data
+def test_simulated_games_read_back_from_their_play_by_play_files(fitted, tmp_path):
+    """Phase 5 step 5: simulated games written as nflverse play-by-play files and read as real
+    games are give their own event log back, but for how the reader counts two things: a lost
+    challenge the text keeps costs its team a timeout the engine never took, and the snap after
+    a flag reads as the clock restarting where the engine's flag already ran it to the snap.
+    The classifiers see the files as the log with those labels (and each play's own yards)."""
+    from scrimmage import describe as D
+    from scrimmage import playbyplay as P
+    from scrimmage.realdata import read_pbp
+    events, model = fitted
+    _, log = simulate(model, 40, np.random.default_rng(9), quality=(0.1, -0.1), log_games=40)
+    log["game"] = "2025_01_KC_DEN#" + log["game"].astype(str)
+    pbp = read_pbp(REAL_DATA, [2025])[["game_id", "play_id", "desc"]].rename(columns={"game_id": "game"})
+    sources = model.sources.merge(events.merge(pbp, on=["game", "play_id"], how="left"), on=["game", "play_id"],
+                                  how="left")
+    texts = D.sim_texts(log, sources, seed=0)
+    P.write_files(P.pbp_rows(log, texts), str(tmp_path))
+    read = P.read_back(str(tmp_path))
+    trip = P.round_trip(log, read)
+    assert trip.loc["events", "share"] == 1 and trip.loc["events", "cells"] == len(log)
+    assert set(trip.index[trip["share"] < 1]) <= {"off_to", "def_to", "clock_before"}
+
+    t = texts[~texts["event"].isin(D.GAME_ROWS)].assign(seq=lambda d: d.groupby("game").cumcount())
+    a = (log.assign(seq=log.groupby("game").cumcount()).merge(t[["game", "seq", "full"]], on=["game", "seq"])
+         .merge(read, on=["game", "seq"], suffixes=("", "_read")).sort_values(["game", "seq"]).reset_index(drop=True))
+    assert len(a) == len(log)
+    # Timeouts left: the log's, less the lost challenges of the team's earlier in the half.
+    lost = a["full"].str.extract(P.CHALLENGE_LOST)["team"].map(D.TEAM_CODES)
+    assert lost.notna().any() and lost.dropna().isin(["KC", "DEN"]).all()
+    half = pd.Series(np.where(a["qtr"] <= 2, 1, np.where(a["qtr"] <= 4, 2, 3)))
+    key = a["game"] + "|" + half.astype(str)
+    off, de = D.sim_teams(a)
+    for side, c in ((off, "off_to"), (de, "def_to")):
+        before = sum(np.where(side == team, (lost == team).astype(int).groupby(key).cumsum() - (lost == team), 0)
+                     for team in ("KC", "DEN"))
+        assert (a[f"{c}_read"] == a[c] - before).all()
+        assert (a[f"{c}_read"] != a[c]).any()
+    # The clock: the snap after a flag restarts, as log.clock_after has it; elsewhere only at
+    # the edge of a late window (2:00, and 5:00 in the 4th, between the event before and this
+    # one), where the engine counts a play as late by where it ended and the reader by where
+    # it started.
+    cb = a["clock_before"] != a["clock_before_read"]
+    prev = a.groupby("game")[["event", "clock"]].shift()
+    flag = prev["event"] == "penalty"
+    assert ((a.loc[cb & flag, "clock_before"] == STOPPED) & (a.loc[cb & flag, "clock_before_read"] == RESTART)).all()
+    edge = ((a["qtr"].isin([2, 4, 5]) & (prev["clock"] >= 120) & (a["clock"] <= 120))
+            | ((a["qtr"] == 4) & (prev["clock"] >= 300) & (a["clock"] <= 300)))
+    assert (cb & ~flag & ~edge).sum() == 0
+    assert (cb & flag).sum() > 10 * (cb & ~flag).sum() and cb.mean() < 0.05
+    # What the classifiers see.
+    fixed = a[log.columns].copy()
+    fixed["yards"] = fixed["own_yards"].fillna(fixed["yards"])
+    for c in ("off_to", "def_to", "clock_before"):
+        fixed[c] = a[f"{c}_read"]
+    read = read.sort_values(["game", "seq"]).reset_index(drop=True)
+    for features in (B.game_features, B.drive_features, B.play_features):
+        pd.testing.assert_frame_equal(features(fixed), features(read), check_dtype=False)
+
+
 def test_kicks_and_turnovers_hand_over_where_the_other_side_snapped_next(fitted):
     """A kickoff, a punt or a turnover gives the engine where the other side snapped next in
     the real game: past a timeout, and never the next half's kickoff after one that ended a

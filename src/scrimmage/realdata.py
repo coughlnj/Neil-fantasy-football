@@ -8,7 +8,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from .log import RESTART, RUNNING, STOPPED, clock_after, late_window
+from .log import RESTART, RUNNING, SCRIMMAGE, STOPPED, clock_after, late_window
 from .models import PERSONNEL, PRE_SNAP
 
 COLUMNS = [
@@ -138,7 +138,8 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
     turnover = (log["interception"] == 1) | (log["fumble_lost"] == 1)
     scored = (log["touchdown"] == 1) | (log["def_td"] == 1) | (log["safety"] == 1) | (log["fg_made"] == 1)
     incomplete = (log["event"] == "pass") & (log["complete"] == 0) & ~turnover
-    changed = change & log["event"].isin(["pass", "run", "sack", "scramble"])
+    # A snap that hands the ball over stops it: a kneel on fourth down too.
+    changed = change & log["event"].isin(SCRIMMAGE)
     # The two-minute warning stops the clock too.
     crossed = (log["qtr"].isin([2, 4]) & (log["clock"] > 120) & (log["clock"].shift(-1) <= 120))
     prev_same = (log["game"].eq(log["game"].shift()) & log["qtr"].eq(log["qtr"].shift())).to_numpy()
