@@ -867,7 +867,7 @@ def cmd_walkforward(args) -> None:
     if not args.report_only:
         walkforward.run(list(range(args.seasons[0], args.seasons[-1] + 1)), (args.weeks[0], args.weeks[-1]), args.out,
                         load_settings(args.config), args.sims, args.nflverse, args.data, tuple(args.engines), args.seed,
-                        qb_links=args.qb_links, team_spread=args.team_spread)
+                        qb_links=args.qb_links, team_spread=args.team_spread, projections=args.projections)
     tables = walkforward.report([args.out] + (args.also or []))
     titles = {
         "overall": "Each player's actual score against his simulated range (ideal: 10% below the 10th percentile, "
@@ -1056,6 +1056,8 @@ def main(argv=None) -> None:
     p.add_argument("--qb-links", action="store_true", help="give each quarterback his own link to his pass catchers")
     p.add_argument("--team-spread", action="store_true",
                    help="give each team's total the spread real teams show for what they were expected to score")
+    p.add_argument("--projections", help="folder of real projections files kept by `ffsim week` (DATE_vN.csv): "
+                                         "play each week that has one as its slate, and skip the rest")
     p.add_argument("--nflverse", default="data/raw/nflverse")
     p.add_argument("--data", default="data/raw/pbp", help="play-by-play folder")
     p.add_argument("--config")

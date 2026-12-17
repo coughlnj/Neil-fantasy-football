@@ -25,19 +25,23 @@ def team_pass_lean(plays: pd.DataFrame, model: M.GameModel, season: int | None =
     return (lean["mean"] * lean["size"] / (lean["size"] + shrink) / 0.24).rename("pass_shift")
 
 
-def attach_ids(players: pd.DataFrame, season: int, nflverse_dir: str = "data/raw/nflverse", log=lambda m: None) -> pd.DataFrame:
-    """Add each player's NFL player ID (gsis_id) from the season's latest weekly roster, if
-    that file has been downloaded (scripts/fetch_nflverse.py) and the slate has no IDs yet."""
+def attach_ids(players: pd.DataFrame, season: int, nflverse_dir: str = "data/raw/nflverse", log=lambda m: None,
+               week: int | None = None) -> pd.DataFrame:
+    """Add each player's NFL player ID (gsis_id) from each team's latest weekly roster of the
+    season (with `week`, the latest up to that week), if that file has been downloaded
+    (scripts/fetch_nflverse.py) and the slate has no IDs yet."""
     if "gsis_id" in players and players["gsis_id"].notna().any():
         return players
     path = os.path.join(nflverse_dir, f"roster_weekly_{season}.csv")
     if not os.path.exists(path):
         log(f"No roster file {path}: players are matched to their history by name.")
         return players
+    from scrimmage.realdata import latest_rosters
+
     from ..ids import match_players
 
     roster = pd.read_csv(path, low_memory=False)
-    roster = roster[roster["week"] == roster["week"].max()]
+    roster = latest_rosters(roster if week is None else roster[roster["week"] <= week])
     matched = match_players(players, roster)
     skill = players["position"] != "DST"
     log(f"Matched {int(matched['gsis_id'][skill].notna().sum())} of {int(skill.sum())} players to NFL player IDs.")

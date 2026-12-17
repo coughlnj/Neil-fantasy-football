@@ -41,6 +41,30 @@ def test_chance_to_play_from_healthy_active_weeks():
     assert p["b"] == 1.0
 
 
+def test_a_week_to_come_from_the_schedule():
+    from scrimmage.realdata import schedule_games
+    sched = pd.DataFrame({"game_id": ["2024_10_NO_ATL", "2024_09_NO_CAR", "2024_10_DEN_KC", "2024_19_PIT_BAL"],
+                          "season": 2024, "week": [10, 9, 10, 19], "game_type": ["REG", "REG", "REG", "WC"],
+                          "home_team": ["ATL", "CAR", "KC", "BAL"], "away_team": ["NO", "NO", "DEN", "PIT"],
+                          "spread_line": [3.0, -1.0, 8.0, 9.5], "total_line": 45.0,
+                          "home_coach": ["Raheem Morris", "Dave Canales", "Andy Reid", "John Harbaugh"],
+                          "away_coach": ["Dennis Allen", "Dennis Allen", "Sean Payton", "Mike Tomlin"]})
+    g = schedule_games(sched, 2024, 10)
+    assert list(g["game"]) == ["2024_10_NO_ATL", "2024_10_DEN_KC"] and (g["season_type"] == "REG").all()
+    assert list(g["away_coach"]) == ["Darren Rizzi", "Sean Payton"]       # the interim coach, as games_table has him
+    assert list(schedule_games(sched, 2024, 9)["away_coach"]) == ["Dennis Allen"]
+
+
+def test_each_teams_latest_roster():
+    from scrimmage.realdata import latest_rosters
+    roster = pd.DataFrame({"week": [8, 8, 8, 9, 9, 9], "team": ["CLE", "CLE", "BUF", "BUF", "BUF", "BUF"],
+                           "gsis_id": ["c1", "x", "b1", "b1", "x", None]})
+    kept = latest_rosters(roster)
+    # CLE was off in week 9 (no rows): its week 8 roster; x moved to BUF and is only on his latest
+    rows = list(zip(kept["week"], kept["team"], kept["gsis_id"].fillna("")))
+    assert rows == [(8, "CLE", "c1"), (9, "BUF", "b1"), (9, "BUF", "x"), (9, "BUF", "")]
+
+
 @pytest.fixture(scope="module")
 def season():
     from scrimmage import models as M
@@ -94,6 +118,43 @@ def test_the_slates_starter_throws(season):
     again = season.players(WEEK, slate)
     thrower = again[(again["game"] == team[0]) & (again["team"] == team[1]) & again["passer"]]
     assert list(thrower["player"]) == [backup["player"]]
+
+
+@needs_data
+def test_a_real_slates_starter_is_its_highest_projected(season):
+    frame = season.players(WEEK)
+    qbs = frame[frame["position"] == "QB"]
+    side = qbs.groupby(["game", "team"]).size().idxmax()                  # a side with more than one quarterback
+    two = qbs[(qbs["game"] == side[0]) & (qbs["team"] == side[1])].sort_values("passer", ascending=False).iloc[:2]
+    for projections in ([18.0, 0.4], [0.4, 18.0]):
+        slate = pd.DataFrame({"gsis_id": two["player"].to_numpy(), "position": "QB", "team": side[1],
+                              "mean": projections})
+        again = season.players(WEEK, slate)
+        thrower = again[(again["game"] == side[0]) & (again["team"] == side[1]) & again["passer"]]
+        assert list(thrower["player"]) == [slate.loc[slate["mean"].idxmax(), "gsis_id"]]
+
+
+@needs_data
+def test_a_week_to_come(season):
+    played, frame = season.week_games(WEEK), season.players(WEEK)
+    games, roster = season.games, season.roster
+    season.games = games[~((games["season"] == 2025) & (games["week"] == WEEK))]
+    season.roster = roster[~((roster["season"] == 2025) & (roster["week"] == WEEK))]
+    try:
+        coming = season.week_games(WEEK)
+        players = season.players(WEEK, games=coming)
+        team = coming["home_team"].iloc[0]
+        slate = pd.DataFrame({"gsis_id": [""], "position": ["DST"], "team": [team]})
+        theirs = season.week_games(WEEK, slate)
+    finally:
+        season.games, season.roster = games, roster
+    cols = ["game", "home_team", "away_team", "spread_line", "total_line", "home_coach", "away_coach"]
+    pd.testing.assert_frame_equal(coming[cols].sort_values("game").reset_index(drop=True),
+                                  played[cols].sort_values("game").reset_index(drop=True), check_dtype=False)
+    assert list(theirs["game"]) == list(coming.loc[coming["home_team"] == team, "game"])
+    # the roster isn't out: the week before's players, each game with its two passers
+    assert players["passer"].sum() == 2 * len(coming)
+    assert len(set(players["player"]) & set(frame["player"])) > 0.9 * len(frame)
 
 
 @needs_data

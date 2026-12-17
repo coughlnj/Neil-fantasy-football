@@ -6,7 +6,9 @@ import pytest
 
 from ffsim.history import defence_games, dk_points
 from ffsim.ids import match_players, normalise
-from ffsim.walkforward import crps, moneyline_check, normal_scores, pit, roles, score_week
+from ffsim.pbp.slate import attach_ids
+from ffsim.walkforward import (crps, moneyline_check, normal_scores, pit, projection_files, real_slate, roles,
+                               score_week)
 
 
 def stats_row(**values):
@@ -85,6 +87,53 @@ def test_roles_and_weekly_scoring():
     assert pairs[pairs["pair"] == "QB-TE1"]["team"].tolist() == ["A"]   # H's tight end did not play
     assert set(stacks["stack"]) >= {"QB+WR1+WR2", "QB+WR1+oWR1"}
     assert stacks["pit"].between(0, 1).all()
+
+
+def test_a_real_slates_other_quarterbacks_are_not_its_qb():
+    backup = dict(name="HQB1", position="QB", team="H", opponent="A", mean=1.0, gsis_id="HQB1", game="A v H")
+    slate = pd.concat([toy_slate(), pd.DataFrame([backup])], ignore_index=True)
+    role = pd.Series(roles(slate), index=slate["gsis_id"])
+    assert role["HQB20"] == "QB" and role["HQB1"] == "QB2" and role["AQB20"] == "QB"
+
+
+def test_projection_files_by_week(tmp_path):
+    pd.DataFrame({"season": 2026, "week": [10, 10, 11, 18], "game_type": ["REG", "REG", "REG", "WC"],
+                  "gameday": ["2026-11-12", "2026-11-15", "2026-11-22", "2027-01-09"]}).to_csv(tmp_path / "games.csv")
+    folder = tmp_path / "projections"
+    folder.mkdir()
+    for name in ("2026-11-15_v1.csv", "2026-11-15_v2.csv", "2026-11-22_v1.csv", "2026-11-29_v1.csv",
+                 "2027-01-09_v1.csv", "notes.csv"):
+        (folder / name).write_text("x\n")
+    files = projection_files(str(folder), str(tmp_path / "games.csv"))
+    assert files == {(2026, 10): str(folder / "2026-11-15_v2.csv"), (2026, 11): str(folder / "2026-11-22_v1.csv")}
+
+
+def test_a_real_slate_matched_on_its_weeks_roster(tmp_path):
+    pd.DataFrame([dict(season=2026, week=w, team=t, position="WR", full_name="Al Moves", gsis_id="00-1", status="ACT")
+                  for w, t in ((9, "NYJ"), (10, "BUF"), (11, "MIA"))]
+                 + [dict(season=2026, week=10, team="LA", position="QB", full_name="Ben Arm", gsis_id="00-2",
+                         status="ACT"),
+                    dict(season=2026, week=11, team="MIA", position="TE", full_name="Cy New", gsis_id="00-3",
+                         status="ACT")]).to_csv(tmp_path / "roster_weekly_2026.csv", index=False)
+    pd.DataFrame({"Player": ["Al Moves", "Ben Arm", "Rams"], "DK Pos": ["WR", "QB", "DST"], "Team": ["BUF", "LA", "LA"],
+                  "Opp": ["@NYJ", "SEA", "SEA"], "DK Salary": ["$5,000", "$6,000", "$3,000"],
+                  "DK Proj": [12.0, 18.0, 7.0]}).to_csv(tmp_path / "proj.csv", index=False)
+    players = pd.DataFrame({"name": ["Al Moves", "Cy New"], "position": ["WR", "TE"], "team": ["NYJ", "MIA"]})
+    assert attach_ids(players, 2026, str(tmp_path))["gsis_id"].tolist() == ["00-1", "00-3"]     # the latest roster
+    week10 = attach_ids(players, 2026, str(tmp_path), week=10)["gsis_id"]                       # signed in week 11
+    assert week10[0] == "00-1" and pd.isna(week10[1])
+
+    class Played:                    # what History.points gives for the week
+        def points(self, t):
+            assert t == 202610
+            return pd.Series({"00-1": 21.5, "LA_DST": 4.0})
+
+    slate, actual = real_slate(str(tmp_path / "proj.csv"), Played(), 2026, 10, str(tmp_path))
+    ids = dict(zip(slate["name"], slate["gsis_id"]))
+    assert ids == {"Al Moves": "00-1", "Ben Arm": "00-2", "Rams": "LA_DST"}
+    assert dict(zip(slate["gsis_id"], actual)) == pytest.approx({"00-1": 21.5, "00-2": np.nan, "LA_DST": 4.0},
+                                                                nan_ok=True)
+    assert set(slate["team"]) == {"BUF", "LAR"}
 
 
 def test_names_match_player_ids():

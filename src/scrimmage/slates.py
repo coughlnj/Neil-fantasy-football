@@ -10,8 +10,9 @@ and for each week uses nothing from that week or after it:
   fewer than WINDOW weeks, last season's last weeks to make them up (teams.team_style); its head
   coach's fourth-down and two-point habits from all their earlier games with the team;
 - the players: each team's active roster for the week (the weekly roster, less those listed Out
-  or Doubtful) who played in the last two seasons, the slate's players, and every active
-  quarterback, the slate's starter throwing. Each has the targets, designed carries and
+  or Doubtful; for a week whose roster isn't out yet, each team's latest) who played in the last
+  two seasons, the slate's players, and every active quarterback, the slate's starter throwing
+  (on a real slate, which lists backups too, each team's highest-projected). Each has the targets, designed carries and
   dropbacks a game of their earlier games, each game counting half as much every HALF_LIFE games
   back, with PRIOR_GAMES of their position's usual (roles.DEFAULT_USAGE) as games before all of
   them; times their chance of playing (chance_to_play; a quarterback who has not played gets
@@ -21,10 +22,11 @@ and for each week uses nothing from that week or after it:
   plays before the week (roles.situational_lifts), and the passer's own sack and scramble rates
   move his team's habits (as roles.passer_shifts does).
 
-`Season.play(week, slate, n)` plays each of the week's games n times and returns each slate
-player's DraftKings points in each game (an array of len(slate) by n: the players of one game
-share its draws) and one row per game with each side's simulated points and the home side's
-chance of winning, beside the moneyline's.
+`Season.play(week, slate, n)` plays each of the slate's games n times (the week's games with a
+slate team in them, with their lines: from the play-by-play once played, else from the
+schedule) and returns each slate player's DraftKings points in each game (an array of len(slate)
+by n: the players of one game share its draws) and one row per game with each side's simulated
+points and the home side's chance of winning, beside the moneyline's.
 """
 from __future__ import annotations
 
@@ -39,7 +41,7 @@ from . import players as P
 from . import roles as Ro
 from . import teams as T
 from . import tendencies as H
-from .realdata import load_events
+from .realdata import latest_rosters, load_events, schedule_games
 
 FIT_SEASONS = 4          # seasons the game model is fitted on: the ones before the season played
 WINDOW = 8               # weeks of games a team's habits are measured on, at the least
@@ -186,8 +188,15 @@ class Season:
             ["player", "t", "played"]]
 
     # ------------------------------------------------------------------------------- the week
-    def week_games(self, week: int) -> pd.DataFrame:
+    def week_games(self, week: int, slate: pd.DataFrame | None = None) -> pd.DataFrame:
+        """The week's games with their lines: from the play-by-play once played, else from the
+        schedule (a week still to come). With a slate, only the games of its teams."""
         g = self.games[(self.games["season"] == self.season) & (self.games["week"] == week)]
+        if g.empty:
+            g = schedule_games(self.schedule.reset_index(), self.season, week)
+        if slate is not None:
+            teams = set(canon(slate["team"]))
+            g = g[canon(g["home_team"]).isin(teams).to_numpy() | canon(g["away_team"]).isin(teams).to_numpy()]
         return g.dropna(subset=["spread_line", "total_line"]).reset_index(drop=True)
 
     def window(self, week: int) -> pd.DataFrame:
@@ -217,16 +226,19 @@ class Season:
         sides = pd.concat([games[["game", "home_team"]].set_axis(["game", "team"], axis=1),
                            games[["game", "away_team"]].set_axis(["game", "team"], axis=1)], ignore_index=True)
         sides["key"] = canon(sides["team"]).to_numpy()
-        active = self.roster[(self.roster["season"] == self.season) & (self.roster["week"] == week)]
+        active = latest_rosters(self.roster[(self.roster["season"] == self.season) & (self.roster["week"] <= week)])
         out_ids = set(self.out.loc[(self.out["season"] == self.season) & (self.out["week"] == week), "gsis_id"])
-        active = active[~active["gsis_id"].isin(out_ids)].drop_duplicates("gsis_id")
+        active = active[~active["gsis_id"].isin(out_ids)]
         people = active[["gsis_id", "team", "position"]].set_axis(["player", "team", "position"], axis=1)
         starters = set()
         if slate is not None:
             s = slate[slate["position"] != "DST"]
             extra = s[~s["gsis_id"].isin(people["player"])][["gsis_id", "team", "position"]]
             people = pd.concat([people, extra.set_axis(["player", "team", "position"], axis=1)], ignore_index=True)
-            starters = set(s.loc[s["position"] == "QB", "gsis_id"])
+            qbs = s[s["position"] == "QB"]
+            if "mean" in qbs:       # a real slate lists backups too: a team's starter is its highest projected
+                qbs = qbs.sort_values("mean", ascending=False, kind="stable").drop_duplicates("team")
+            starters = set(qbs["gsis_id"])
         people["key"] = canon(people["team"]).to_numpy()
         people = people.merge(sides[["game", "key", "team"]].rename(columns={"team": "code"}), on="key")
         usage = recent_usage(self.history, t)
@@ -330,14 +342,14 @@ class Season:
     # ------------------------------------------------------------------------------- playing
     def play(self, week: int, slate: pd.DataFrame, n: int, seed: int = 0, log=lambda msg: None,
              centre: bool | None = None):
-        """Each slate player's DraftKings points in n plays of each of the week's games
+        """Each slate player's DraftKings points in n plays of each of the slate's games
         (len(slate) by n), and one row per game (see the module's docstring). With centre (by
         default, when the slate has projections: a `mean` column), each slate player's shares are
         first fitted to their projection (fit), their points then centred on it (centre_points)
         and each team's drawn together (team_draw, with self.team_sd); self.report then holds each
         player's projection and simulated averages."""
         started = time.time()
-        games = self.week_games(week)
+        games = self.week_games(week, slate)
         style = self.style(week, games)
         frame = self.lifts(week, self.players(week, slate, games))
         shifts = self.shifts(week, games, frame)

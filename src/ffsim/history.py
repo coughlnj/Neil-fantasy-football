@@ -256,8 +256,12 @@ class History:
         slate = slate.sort_values(["game", "team", "position", "mean"], ascending=[True, True, True, False]).reset_index(drop=True)
         if qb_links:
             slate["qb_link"] = slate["gsis_id"].map(qblinks.factors(self.qb_starts, t)).where(slate["position"] == "QB")
+        return slate, slate["gsis_id"].map(self.points(t))
+
+    def points(self, t: int) -> pd.Series:
+        """What each player who played in week t (season * 100 + week) scored, by gsis_id; a
+        defence's by its team's code (nflverse's) and _DST."""
         played = self.games[self.games["t"] == t].set_index("gsis_id")["dk_points"]
         played = pd.concat([played, self.defence[self.defence["t"] == t].assign(
             gsis_id=lambda d: d["team"] + "_DST").set_index("gsis_id")["dk_points"]])
-        actual = slate["gsis_id"].map(played[~played.index.duplicated()])
-        return slate, actual
+        return played[~played.index.duplicated()]

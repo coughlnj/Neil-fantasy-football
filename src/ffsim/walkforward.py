@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 from scipy.special import ndtri
 
-from . import teamspread
+from . import qblinks, teamspread
 from .history import History
 from .simulate import simulate_slate
 
@@ -40,9 +40,11 @@ LEVELS = (0.10, 0.50, 0.90, 0.99)
 
 
 def roles(slate: pd.DataFrame) -> pd.Series:
-    """QB, RB1, RB2, WR1..., TE1, DST: each player's rank by projection within his team and position."""
+    """QB, RB1, RB2, WR1..., TE1, DST: each player's rank by projection within his team and position
+    (a real slate's other quarterbacks QB2, QB3...)."""
     rank = slate.groupby(["team", "position"])["mean"].rank(ascending=False, method="first").astype(int)
-    return np.where(slate["position"].isin(["QB", "DST"]), slate["position"], slate["position"] + rank.astype(str))
+    first = slate["position"].eq("DST") | (slate["position"].eq("QB") & rank.eq(1))
+    return np.where(first, slate["position"], slate["position"] + rank.astype(str))
 
 
 def crps(samples: np.ndarray, actual: np.ndarray) -> np.ndarray:
@@ -108,6 +110,44 @@ def score_week(slate: pd.DataFrame, actual: pd.Series, scores: np.ndarray, engin
     return players, pd.DataFrame(pairs), pd.DataFrame(stacks)
 
 
+def projection_files(folder: str, schedule_path: str) -> dict:
+    """The projections files in `folder` named by their slate's date as `ffsim week` keeps them
+    (YYYY-MM-DD_vN.csv), the latest version of each, by the (season, week) with games that day."""
+    import glob
+    import re
+
+    g = pd.read_csv(schedule_path, usecols=["season", "week", "game_type", "gameday"])
+    days = g[g["game_type"] == "REG"].groupby("gameday")[["season", "week"]].first()
+    found = {}
+    for path in glob.glob(os.path.join(folder, "*_v*.csv")):
+        m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})_v(\d+)\.csv", os.path.basename(path))
+        if m and m.group(1) in days.index:
+            key = tuple(int(x) for x in days.loc[m.group(1)])
+            if key not in found or int(m.group(2)) > found[key][0]:
+                found[key] = (int(m.group(2)), path)
+    return {key: path for key, (_, path) in found.items()}
+
+
+def real_slate(path: str, history: History, season: int, week: int, nflverse_dir: str = "data/raw/nflverse",
+               qb_links: bool = False) -> tuple[pd.DataFrame, pd.Series]:
+    """A projections file as the week's slate (load_projections), each player matched to their NFL
+    player ID on the week's roster (pbp.slate.attach_ids), and what each one who played scored
+    (indexed like the slate; NaN for those who did not play). With qb_links, each quarterback's
+    link to his pass catchers from his starts before the week, as History.slate gives it."""
+    from .history import DK_CODES
+    from .pbp.slate import attach_ids
+    from .projections import load_projections
+
+    slate = attach_ids(load_projections(path), season, nflverse_dir, week=week)
+    nflverse_code = {dk: code for code, dk in DK_CODES.items()}
+    slate["gsis_id"] = slate["gsis_id"].where(slate["position"] != "DST",
+                                              slate["team"].replace(nflverse_code) + "_DST")
+    t = season * 100 + week
+    if qb_links:
+        slate["qb_link"] = slate["gsis_id"].map(qblinks.factors(history.qb_starts, t)).where(slate["position"] == "QB")
+    return slate, slate["gsis_id"].map(history.points(t))
+
+
 def past_slates(history: History, seasons: list[int], log=lambda m: None) -> pd.DataFrame:
     """Every week of the given seasons rebuilt as a slate, with what each player scored:
     the rows the hybrid simulator's profile is fitted to."""
@@ -126,7 +166,7 @@ def past_slates(history: History, seasons: list[int], log=lambda m: None) -> pd.
 
 def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict, n_sims: int = 3000,
         nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=("default", "hybrid"), seed: int = 1,
-        qb_links: bool = False, team_spread: bool = False, log=print) -> None:
+        qb_links: bool = False, team_spread: bool = False, projections: str | None = None, log=print) -> None:
     """Simulate every week in the range with each engine and write results to out_dir.
     Weeks already in out_dir are skipped. Each test season's simulators see only data from
     before the week being simulated. With qb_links, each quarterback's links to his pass
@@ -137,7 +177,9 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
     the seasons before and habits and shares from earlier games, each player's shares fitted to
     their projection and their points centred on it; it also writes games.csv, each game's
     simulated points and chance of a home win beside the moneyline's, and fit.csv, each slate
-    player's projection beside Scrimmage's averages before (`start`) and after (`own`) the fit."""
+    player's projection beside Scrimmage's averages before (`start`) and after (`own`) the fit.
+    With projections, a folder of real projections files (projection_files), each week with one
+    is played as its slate (real_slate) instead of rebuilt, and weeks without one are skipped."""
     from .pbp.data import load_pbp
     from .pbp.models import fit_game_model
     from .pbp.slate import simulate_slate_pbp
@@ -150,6 +192,7 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
     plays = load_pbp(pbp_dir, list(range(min(first, earliest), max(seasons) + 1)))
     available = sorted(plays["season"].unique())
     history = History(nflverse_dir, plays, [s for s in available if s >= earliest])
+    files = projection_files(projections, os.path.join(nflverse_dir, "games.csv")) if projections else None
     training = None
     if "hybrid" in engines:
         from .hybrid import fit_profile
@@ -167,10 +210,14 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
             profile = fit_profile(training[training["season"] < season], source=f"seasons before {season}")
             log(f"{season}: hybrid profile fitted on {training[training['season'] < season]['game'].nunique()} earlier games.")
         for week in range(weeks[0], weeks[1] + 1):
-            if (season, week) in done:
+            if (season, week) in done or (files is not None and (season, week) not in files):
                 continue
             started = time.time()
-            slate, actual = history.slate(season, week, calib, qb_links=qb_links)
+            if files is not None:
+                slate, actual = real_slate(files[(season, week)], history, season, week, nflverse_dir, qb_links)
+                log(f"{season} week {week}: {files[(season, week)]}")
+            else:
+                slate, actual = history.slate(season, week, calib, qb_links=qb_links)
             if slate.empty:
                 continue
             results = {}

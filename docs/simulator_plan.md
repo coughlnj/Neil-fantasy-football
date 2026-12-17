@@ -29,6 +29,9 @@ python -m scrimmage teams                    # team habits, real against simulat
 python -m scrimmage players                  # players by role (about 4 minutes)
 ffsim walkforward --seasons 2023 2025 --engines default hybrid scrimmage --out out/wf
                                              # slates on past weeks (phase 4; about 80 minutes a season)
+ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmage \
+    --projections data/raw/projections --out out/wf_etr
+                                             # ETR's real slates, once played (phase 4 step 4)
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
@@ -90,7 +93,8 @@ and their DraftKings points, box-score lines, correlations and shares of the bal
 situation are compared by role, real against simulated (see phase 3).
 
 `ffsim walkforward` tests the simulators as a slate uses them (phase 4, `ffsim/walkforward.py`):
-each past week is rebuilt as a slate from earlier games only (`ffsim/history.py`) and played
+each past week is rebuilt as a slate from earlier games only (`ffsim/history.py`), or with
+`--projections` taken from the real projections kept for it (phase 4 step 4), and played
 by each engine, Scrimmage with the week's players and nothing from the week or after it
 (`scrimmage/slates.py`). Each player's real points, pairs of players and stacks are set
 against their simulated ranges, and each game's simulated chance of a home win against the
@@ -527,13 +531,15 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   included, and each defence scores from the engine's box score: sacks, takeaways, return
   touchdowns, safeties and the points it allowed, leaving out the other side's defensive
   touchdowns, which its offence gave up.
-- **Slates** (`scrimmage/slates.py`; phase 4 step 1). A week's games are played with the
-  players a slate needs, from what was known before the week only. The game model is fitted
+- **Slates** (`scrimmage/slates.py`; phase 4 step 1). A slate's games are played with the
+  players it needs, from what was known before the week only: the games with a slate team in
+  them, with their lines from the play-by-play once played, else from the schedule (step 4). The game model is fitted
   on the four seasons before. Each team's habits come from its games before the week: the
   season so far and, while that is fewer than 8 weeks, last season's last weeks to make them
-  up. Each side's players are its active roster for the week, less those listed Out or
-  Doubtful, who have played in the last two seasons, with every active quarterback and the
-  slate's starter throwing. Each has the targets, designed carries and dropbacks a game of
+  up. Each side's players are its active roster for the week (each team's latest, for a week
+  whose roster isn't out yet), less those listed Out or Doubtful, who have played in the last
+  two seasons, with every active quarterback and the slate's starter throwing (on a real slate,
+  each team's top-projected quarterback). Each has the targets, designed carries and dropbacks a game of
   their earlier games, each game counting half as much every 4 games back (the weighting that
   best predicted the next game's targets and carries over 2023–25), with their position's
   usual as one more game before all of them; times their chance of playing, the share of their
@@ -5113,13 +5119,13 @@ centre each player's points on their projection and spread them to their floor a
 with each team's points kept on its line (the spread and total set team strength already).
 
 Measured with the walk-forward test (`ffsim walkforward`) that the other simulators are judged
-by, with Scrimmage added as an engine (step 1). ETR's projections are on hand for two weeks
-only (6 and 13 December 2026), so past weeks are rebuilt as slates from earlier games only
+by, with Scrimmage added as an engine (step 1). ETR's projections are on hand for five weeks
+only (weeks 10 to 14 of 2026; step 4), so past weeks are rebuilt as slates from earlier games only
 (`history.py`): each player's projection is their recency-weighted average, pulled toward their
 position's usual game when they have few games behind them and moved with their team's implied
 total; their floor and ceiling are how far such projections missed in the three seasons before.
-Every regular-season week from 2023 to the last one played (week 13 of 2026 so far) is
-simulated by each engine, Scrimmage with each team's habits and each player's shares from games
+Every regular-season week from 2023 to the last one played (week 13 of 2026 for steps 1 to 3)
+is simulated by each engine, Scrimmage with each team's habits and each player's shares from games
 before the week and a game model fitted on the four seasons before (2023 is the first season
 whose four include one with play-action charted, which starts in 2022), and compared with what
 happened:
@@ -5714,15 +5720,203 @@ clearly changes players' DraftKings points; anything else goes to the known gaps
      - The quarterback with his second wide receiver and with his own defence lasted this
        step, as did the first wide receiver with the other defence and the lopsided games
        (step 1): they go to the known gaps (5 and 6), with the quarterbacks' narrow ranges.
-4. **Real slates.** ETR's projections for real weeks through Scrimmage: the slate's players
-   matched to their NFL IDs by name, team and position (as the old engine's `attach_ids`
-   does); the week's lines from the nflverse schedule; a player with no games behind them (a
-   rookie, a new signing) given their position's usual shares for their projection. Compared
-   with the default and hybrid simulators on the same slates (averages, floors, ceilings, 99th
-   percentiles, links) and, once each week is played, where real scores fell in each; the
-   played weeks also set how far each team is scaled to its projections' total (step 2) and
-   how big each team's draw is, and show whether ETR's floors and ceilings should move
-   Scrimmage's ranges (step 3). Phase 7 wires this into `ffsim simulate`.
+4. **Real slates.** Done. ETR's projections for five real weeks (weeks 10 to 14 of 2026, 15
+   November to 13 December; the last version of each file) were played by Scrimmage and the
+   other two simulators and scored against what happened. All 1,352 of ETR's quarterbacks,
+   backs, receivers and tight ends over the five weeks are matched to their NFL IDs on the
+   week's roster, each defence by its team, and each team's top-projected quarterback throws.
+   Scrimmage now plays only the slate's games: a main slate leaves out the Thursday,
+   Sunday-night and Monday games, which the walk-forward's whole-week slates had. On these weeks the three simulators
+   score alike in the middle (CRPS 2.861 for Scrimmage, 2.864 for the default, 2.867 for the
+   hybrid; within a standard error), but Scrimmage's top is the best by far. Real points land
+   above its 99th percentile 2.0% of the time, against 4.9% (default) and 3.2% (hybrid), and
+   its 99th percentiles score 0.239 against 0.314 and 0.279 (quantile score; differences 0.074
+   ± 0.015 and 0.040 ± 0.011). Its pairs are nearest real (0.064 from real on average, against
+   0.073 and 0.089), and its stacks' top is nearest (0.9% above their 99th percentile, against
+   2.0% and 1.6%). The played weeks leave step 2's and step 3's sizes as they are:
+   - each team is scaled all the way to its projections' total. Scrimmage's own totals miss
+     real ones by as much as ETR's do, and five weeks can't tell any power in between from 1.
+   - each team's draw stays at sd 0.10. Players' and stacks' CRPS can't tell 0.10 from 0 or
+     0.15, and 0.10 to 0.15 puts the stacks' top nearest right.
+   - each player keeps Scrimmage's own range. Moving it to ETR's floor and ceiling costs 0.006
+     ± 0.003 in CRPS, and halfway 0.002 ± 0.002.
+   - **The change.**
+     - `ffsim walkforward --projections DIR` plays each week that has a projections file in
+       DIR as its slate and skips the rest. The files are kept as `ffsim week` keeps them
+       (DATE_vN.csv), and the last version of each date is taken for the regular-season week
+       the nflverse schedule puts on it (`walkforward.projection_files`, `real_slate`).
+       - Players are matched to their NFL IDs on the week's roster (`attach_ids` with the
+         week), and a defence by its team (LAR as nflverse codes it, LA).
+       - Quarterback links (`--qb-links`) come from starts before the week, and each player's
+         real points from the week's stats (`History.points`).
+     - In the scoring, only each team's top-projected quarterback is its "QB" (the others are
+       QB2, QB3...), so a backup on the slate doesn't stand in for the starter in the pairs and
+       stacks.
+     - `Season.play` plays only the games with a slate team in them (`week_games(week, slate)`).
+       - A week not yet played takes its games and lines from the schedule
+         (`realdata.schedule_games`, with interim head coaches as `games_table` has them).
+       - A week whose roster isn't out yet takes each team's latest (`realdata.latest_rosters`).
+         nflverse's weekly rosters leave out a team on its bye, so the latest week alone
+         left out the 2 to 6 teams coming off theirs.
+       - On a real slate, which lists backups too, each team's starter is its top-projected
+         quarterback.
+     - `attach_ids` (the old engine's) takes each team's latest roster too, so a team coming
+       off its bye is matched when a slate is run before the week's roster is out.
+     - A player with no games behind them starts from their position's usual shares, as
+       before. There were 17 such players on these slates, 4 of them projected over 3 points,
+       among them two quarterbacks making their first start (Carson Beck and Kyle McCord), each
+       throwing for his team.
+   - **Matching.** All 1,352 were matched: 1,343 by name and team, and 9 by surname and team,
+     each correct (three players ETR lists by a short first name: Drew Ogletree, Matt Hibner
+     and Nick Singleton). Scrimmage gives 0.4 to 0.9% of the slate games' ball to players not
+     on the slate; real players off ETR's lists got about 1 to 2% of it (weeks 12 and 13).
+   - **The measure.** Each week was played at 3,000 simulations by each simulator as the
+     walk-forward plays it. The default and hybrid had quarterback links from starts before
+     the week and team spreads fitted on the seasons before 2026, and the hybrid had its
+     profile fitted on 2017 to 2025. The draws were scored as the walk-forward scores an
+     engine, with step 3's quantile scores, over the 1,272 slate players who played (52 games,
+     1,274 stack-games). A standard error is that of a difference from Scrimmage's, from how
+     it varies across the games. For the sizes, Scrimmage's points before step 2's centring
+     were saved and centred again with each option:
+     - each team's offence centred on its projections times its gap (their total over
+       Scrimmage's own) to a power below 1, where 0 keeps Scrimmage's team total and shares it
+       as ETR does;
+     - team draws of sd 0 to 0.20;
+     - step 3's maps to ETR's floor and ceiling.
+
+     With power 1 and sd 0.10 this gives the engine's points to the last decimal.
+     `ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid --projections
+     data/raw/projections --qb-links --team-spread` scores the default and hybrid within
+     0.005 of the rows below (CRPS 2.868 and 2.872). It scores 1,259 player-games, because the
+     walk-forward counts a quarterback only in games he started.
+   - **Results** (5 weeks, 1,272 player-games, 3,000 simulations a week):
+
+     | Each player's real points | Default | Hybrid | Scrimmage | ETR's floor and ceiling |
+     |---------------------------|--------:|-------:|----------:|-----------------------:|
+     | CRPS, all | 2.864 | 2.867 | 2.861 | |
+     | – over Scrimmage's (± se) | +0.003 ± 0.004 | +0.006 ± 0.005 | | |
+     | – quarterbacks | 4.405 | 4.405 | 4.422 | |
+     | – running backs | 2.546 | 2.550 | 2.538 | |
+     | – wide receivers | 3.259 | 3.271 | 3.253 | |
+     | – tight ends | 1.997 | 1.993 | 1.996 | |
+     | – defences | 2.706 | 2.695 | 2.709 | |
+     | Below the 10th percentile (ideally 10%) | 9.8% | 8.7% | 6.1% | 7.5% (the floor) |
+     | Below the median (50%) | 47.8% | 51.0% | 50.4% | |
+     | Above the 90th percentile (10%) | 12.4% | 13.1% | 12.0% | 11.9% (the ceiling) |
+     | Above the 99th percentile (1%) | 4.87% | 3.22% | 2.04% | |
+     | – quarterbacks | 3.6% | 2.7% | 1.8% | |
+     | – running backs | 3.8% | 1.9% | 1.3% | |
+     | – wide receivers | 7.5% | 5.1% | 3.8% | |
+     | – tight ends | 4.0% | 2.9% | 0.7% | |
+     | Quantile score, 10th percentile | 0.654 | 0.660 | 0.653 | 0.656 |
+     | – 90th | 1.200 | 1.196 | 1.204 | 1.193 |
+     | – 99th | 0.314 | 0.279 | 0.239 | |
+     | – 99th, over Scrimmage's (± se) | +0.074 ± 0.015 | +0.040 ± 0.011 | | |
+
+     Real points beat ETR's projections by 0.38 a player on average. Wide receivers beat them
+     by 1.0 and quarterbacks by 1.2, while defences fell 0.9 short. ETR's floor and ceiling
+     make about as good a 10th and 90th percentile as the simulators' do. Defences have the
+     floor too high (12.5% of real scores below it) and the ceiling too high (5.8% above it).
+     Quarterbacks and wide receivers have it too low (16.4% and 14.5% above the ceiling).
+
+     Before any real score, on the same slates (the 1,456 players ETR projects over 0), all
+     three sit on ETR's projections and as wide as ETR's ranges. The default simulator's 10th
+     and 90th percentiles are fitted to them. Scrimmage's top is the longest:
+
+     | Same slates, medians | Default | Hybrid | Scrimmage |
+     |----------------------|--------:|-------:|----------:|
+     | Average off the projection (mean, absolute) | 0.063 | 0.065 | 0.000 |
+     | 10th-to-90th width over ETR's floor-to-ceiling | 0.98 | 0.94 | 1.00 |
+     | 10th percentile minus the floor | 0.00 | 0.00 | 0.00 |
+     | 90th percentile minus the ceiling | −0.13 | −0.28 | −0.16 |
+     | 99th percentile over the projection | 3.69 | 4.18 | 4.37 |
+     | – quarterbacks | 2.07 | 2.11 | 2.28 |
+     | – running backs | 3.68 | 4.51 | 4.61 |
+     | – wide receivers | 3.80 | 4.25 | 4.51 |
+     | – tight ends | 4.94 | 5.40 | 6.10 |
+
+     | Stacks and pairs | Default | Hybrid | Scrimmage |
+     |------------------|--------:|-------:|----------:|
+     | Stacks (1,274 stack-games): CRPS | 9.470 | 9.491 | 9.507 |
+     | – over Scrimmage's (± se) | −0.038 ± 0.035 | −0.016 ± 0.034 | |
+     | – below the 10th percentile | 7.2% | 8.2% | 6.9% |
+     | – above the 90th | 12.2% | 11.9% | 11.2% |
+     | – above the 99th | 1.96% | 1.65% | 0.86% |
+     | Pairs: from real, on average | 0.073 | 0.089 | 0.064 |
+     | – more than 2 se off (of 17) | 2 | 2 | 1 |
+
+     With 52 games two standard errors are about 0.20 in a correlation, so five weeks say
+     little about the pairs. The pairs off are:
+     - the default's quarterback with the other defence (−0.29; real −0.55) and first backs
+       across the game (−0.10; real +0.12);
+     - the hybrid's quarterback with the other defence (−0.32) and the two quarterbacks (+0.31;
+       real +0.09);
+     - Scrimmage's first backs across the game (−0.08).
+
+   - **Sizes.** Over the 104 team-games, each team's slate offence scored 87.1 real points on
+     average. ETR's projections for it total 84.0, and Scrimmage's own average before centring
+     83.5.
+     - ETR's and Scrimmage's totals differ by 0.4% on average (sd 4.6%, log), and they miss real
+       totals by as much: rms 22.84 and 22.79 points, correlation 0.464 and 0.473.
+     - Scaling each team only part of the way to ETR's total does best at a power of 0.25 to
+       0.5 on its gap, but by a hair (rms 22.75 against 22.84). The regression's power is 0.16
+       ± 0.60, and a bootstrap's 80% interval is −0.40 to 1.20.
+     - On Scrimmage's draws:
+
+     | Scrimmage, options | Players: CRPS | Over now (± se) | 99th: quantile score | Stacks: CRPS | Over now (± se) | Above 90th | Above 99th | Pairs from real (off) |
+     |---|---:|---:|---:|---:|---:|---:|---:|---:|
+     | Now: power 1, draw 0.10 | 2.861 | | 0.239 | 9.507 | | 11.2% | 0.86% | 0.064 (1) |
+     | Power 0.75 | 2.860 | −0.001 ± 0.002 | 0.238 | 9.486 | −0.021 ± 0.025 | 11.1% | 0.86% | 0.063 (1) |
+     | Power 0.5 | 2.860 | −0.001 ± 0.004 | 0.237 | 9.473 | −0.034 ± 0.049 | 11.2% | 0.71% | 0.062 (1) |
+     | Power 0.25 | 2.861 | −0.001 ± 0.005 | 0.236 | 9.469 | −0.039 ± 0.073 | 11.3% | 0.63% | 0.062 (1) |
+     | Power 0 | 2.862 | +0.001 ± 0.007 | 0.235 | 9.472 | −0.035 ± 0.097 | 11.7% | 0.47% | 0.061 (0) |
+     | Draw 0 | 2.860 | −0.001 ± 0.001 | 0.241 | 9.491 | −0.017 ± 0.017 | 12.1% | 1.41% | 0.071 (1) |
+     | Draw 0.05 | 2.860 | −0.001 ± 0.001 | 0.239 | 9.494 | −0.013 ± 0.012 | 12.1% | 1.26% | 0.070 (1) |
+     | Draw 0.15 | 2.863 | +0.002 ± 0.001 | 0.239 | 9.534 | +0.027 ± 0.019 | 10.6% | 0.47% | 0.062 (1) |
+     | Draw 0.20 | 2.867 | +0.005 ± 0.003 | 0.245 | 9.584 | +0.077 ± 0.042 | 9.3% | 0.31% | 0.067 (0) |
+     | Mapped to ETR's floor and ceiling | 2.868 | +0.006 ± 0.003 | 0.236 | 9.488 | −0.019 ± 0.016 | 12.0% | 1.02% | 0.069 (1) |
+     | – halfway | 2.864 | +0.002 ± 0.002 | 0.237 | 9.496 | −0.011 ± 0.008 | 11.4% | 0.94% | 0.070 (1) |
+     | Scaled to their width | 2.870 | +0.009 ± 0.002 | 0.229 | 9.490 | −0.018 ± 0.013 | 11.9% | 1.02% | 0.064 (1) |
+
+     - No option moves players' CRPS by more than two standard errors but the draw of 0.20,
+       the full map and the scaling to ETR's widths, and those cost.
+     - The stacks' differences are within a standard error or two, and leaning a team toward
+       Scrimmage's own total carries the widest errors (0.05 to 0.10).
+     - The draw of 0.10 keeps the stacks' top near right (0.9% above their 99th percentile,
+       11.2% above their 90th), where none leaves it short (1.4% and 12.1%), and its pairs are
+       nearer real than with none (0.064 from real on average, against 0.071).
+     - Scaling to ETR's widths makes the 99th percentiles a little better (0.229) but costs
+       around the median (45.2% of real points below it), as on the walk-forward's floors and
+       ceilings in step 3.
+   - **Speed and tests.**
+     - A week of Scrimmage on a real slate (9 to 12 games) takes 2.5 to 3.2 minutes at 3,000
+       simulations, after about 2 minutes to ready the season. Week 15, not yet played, took
+       its 16 games and lines from the schedule and played in 131 seconds at 40 simulations.
+     - `tests/test_slates.py`:
+       - a week to come takes its games and lines, interim coaches included, from the
+         schedule, the same as the play-by-play's once played;
+       - with a slate, only its games are taken;
+       - a week whose roster isn't out plays each team's latest, with two passers a game;
+       - each team's latest roster is kept through its bye, and a player is kept only on his
+         latest team;
+       - a real slate's starter is its top-projected quarterback.
+     - `tests/test_history.py`:
+       - the projections files are taken by week, the last version of each;
+       - a real slate is matched on its week's roster, a later signing only from his week on;
+       - a defence keeps its points under nflverse's team code;
+       - a team's other quarterbacks aren't its "QB".
+     - The full suite passes (231 tests).
+   - **What's left.**
+     - Real scores beat ETR's projections by 0.38 a player on these weeks (wide receivers by
+       1.0, quarterbacks by 1.2). That is ETR's bias, not the spread's, and centring keeps it.
+       Five weeks can't say whether it lasts.
+     - The default and hybrid simulators' tops are too short on ETR's projections: 4.9% and
+       3.2% of real points above their 99th percentiles, where on the walk-forward's own
+       projections they were 1.9% and 1.1% (step 3). Both draw their ranges from ETR's three
+       numbers (the hybrid with a shape fitted on the walk-forward's); Scrimmage's come from its
+       games.
+     - Phase 7 wires Scrimmage into `ffsim simulate`. Until then `ffsim walkforward
+       --projections data/raw/projections` scores each week once it is played.
 5. **Player props.** A prop's line and its over and under prices give a player's median and
    their chance of going over (passing, rushing and receiving yards; receptions; attempts;
    touchdowns). They become targets for the lines behind the player's points, as step 2's

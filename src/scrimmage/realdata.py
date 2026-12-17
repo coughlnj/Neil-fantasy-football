@@ -164,11 +164,32 @@ def games_table(p: pd.DataFrame) -> pd.DataFrame:
                                  home_team=("home_team", "first"), away_team=("away_team", "first"),
                                  spread_line=("spread_line", "first"), total_line=("total_line", "first"), **coaches)
     g = g.reset_index().rename(columns={"game_id": "game"})
-    if coaches:
-        for (season, team), (coach, week) in INTERIM_COACHES.items():
-            for side in ("home", "away"):
-                fix = (g["season"] == season) & (g[f"{side}_team"] == team) & (g["week"] >= week)
-                g.loc[fix, f"{side}_coach"] = coach
+    return _interim_coaches(g) if coaches else g
+
+
+def schedule_games(schedule: pd.DataFrame, season: int, week: int) -> pd.DataFrame:
+    """A week's regular-season games from the nflverse schedule (games.csv, one row per game_id)
+    in games_table's columns: for a week the play-by-play doesn't have yet."""
+    s = schedule[(schedule["season"] == season) & (schedule["week"] == week) & (schedule["game_type"] == "REG")]
+    cols = ["game", "season", "week", "season_type", "home_team", "away_team", "spread_line", "total_line"]
+    g = s.rename(columns={"game_id": "game", "game_type": "season_type"})
+    coaches = [c for c in ("home_coach", "away_coach") if c in g]
+    return _interim_coaches(g[cols + coaches].reset_index(drop=True)) if coaches else g[cols].reset_index(drop=True)
+
+
+def latest_rosters(roster: pd.DataFrame) -> pd.DataFrame:
+    """Each team's latest weekly roster in `roster` (nflverse's weekly rosters leave out a team on
+    its bye, so the latest week out can miss some), and each player only on his latest."""
+    latest = roster[roster["week"] == roster.groupby("team")["week"].transform("max")]
+    latest = latest.sort_values("week", ascending=False, kind="stable")
+    return latest[~(latest["gsis_id"].notna() & latest.duplicated("gsis_id"))].sort_index()
+
+
+def _interim_coaches(g: pd.DataFrame) -> pd.DataFrame:
+    for (season, team), (coach, week) in INTERIM_COACHES.items():
+        for side in ("home", "away"):
+            fix = (g["season"] == season) & (g[f"{side}_team"] == team) & (g["week"] >= week)
+            g.loc[fix, f"{side}_coach"] = coach
     return g
 
 
