@@ -31,11 +31,13 @@ LOG_COLUMNS = ["game", "qtr", "clock", "half_sec", "game_sec", "home_off", "off_
                "event", "by_off", "down", "togo", "yl", "yards", "complete", "interception", "fumble_lost", "touchdown",
                "def_td", "safety", "oob", "first_down", "penalty", "pen_yards", "fg_made", "kick_distance", "xp_good",
                "two_pt_good", "no_huddle", "shotgun", "play_action", "personnel", "clock_before", "air_yards",
-               "touchback", "pre_snap", "own_yards", "source"]
+               "touchback", "pre_snap", "own_yards", "source", "passer", "receiver", "carrier"]
 # NaN where an event has none. `yards` is where the next snap is (penalties after the play
 # included); `own_yards` the play's own, as the official play-by-play counts them; `source`
-# the real event a snap, flag, punt or kickoff was drawn from (its number in model.sources).
-UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel", "own_yards", "source")
+# the real event a snap, flag, punt or kickoff was drawn from (its number in model.sources);
+# `passer`, `receiver` and `carrier` the players on_play and on_try picked (their IDs).
+UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel", "own_yards", "source", "passer",
+         "receiver", "carrier")
 STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards", "pass_td", "interceptions", "sacks",
          "rush_att", "rush_yards", "rush_td", "fumbles_lost", "fg_att", "fg_made", "punts", "return_td", "defence_td",
          "safeties", "timeouts"]
@@ -157,7 +159,10 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       it stopped when a touchdown from farther out falls short), gain (where the next snap
       is), the snap's yl, down, togo, qtr, half_sec and diff (the offence's lead), and the
       play's shotgun (0/1) and personnel (index in models.PERSONNEL; NaN where unknown).
-    on_try: optional callback(games, offence) for the two-point tries that succeed.
+      What it returns, if a dict of arrays (passer, receiver, carrier: the players it
+      picked), is logged with each play.
+    on_try: optional callback(games, offence) for the two-point tries that succeed; what it
+      returns is logged with them, as on_play's.
 
     threads: threads each decision model may use (None: as many as it likes). The models
       are asked about small batches at every step, where extra threads barely help on an
@@ -435,12 +440,19 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             p = 1.0 / (1.0 + (1 - p) / p * np.exp(-two_habit[team, g]))
         two = rng.random(len(g)) < p
         good = rng.random(len(g)) < np.where(two, model.two_point_rate, model.xp_rate)
+        picks = None
         if on_try is not None and (two & good).any():
-            on_try(g[two & good], team[two & good])
+            picks = on_try(g[two & good], team[two & good])
         for flag, name in ((two, "two_point"), (~two, "extra_point")):
             k = g[flag]
+            who = {}
+            if name == "two_point" and isinstance(picks, dict):
+                won = good[flag]
+                for col, ids in picks.items():
+                    who[col] = np.full(len(k), None, dtype=object)
+                    who[col][won] = ids
             record(k, name, xp_good=(good[flag] & ~two[flag]).astype(int), two_pt_good=(good[flag] & two[flag]).astype(int),
-                   down=0, togo=0, yl=np.where(two[flag], 2, 15), clock_before=STOPPED)
+                   down=0, togo=0, yl=np.where(two[flag], 2, 15), clock_before=STOPPED, **who)
         score[team, g] += np.where(two, 2 * good, 1 * good)
         possession_ends(g)
         phase[g] = KICKOFF
@@ -900,20 +912,22 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         house = lost & (def_td == 1)
         own = np.where(scored, yl[k], np.where(stopped, gain, np.clip(column("yards"), yl[k] - 100, yl[k] - 1)))
 
+        picks = None
+        if on_play is not None:
+            picks = on_play(k, t, {"event": event, "complete": complete, "interception": intercepted,
+                                   "fumble_lost": fumbled, "target": column("target"), "scored": scored,
+                                   "air_yards": column("air_yards"), "yards": own, "gain": gain, "yl": yl[k].copy(),
+                                   "down": down[k].copy(), "togo": togo[k].copy(), "qtr": qtr[k].copy(),
+                                   "half_sec": hs, "diff": diff, "shotgun": column("shotgun"),
+                                   "personnel": column("personnel")})
         record(k, "pass", event=event, yards=gain,
                complete=complete, interception=intercepted, fumble_lost=fumbled, touchdown=scored.astype(int),
                def_td=house.astype(int), safety=safety.astype(int), oob=oob, first_down=first.astype(int), penalty=penalty,
                pen_yards=column("pen_yards"), air_yards=column("air_yards"), no_huddle=hurry.astype(int),
                shotgun=column("shotgun"), play_action=column("play_action").astype(float),
                personnel=column("personnel").astype(float), clock_before=state, own_yards=own,
-               source=column("source").astype(float))
+               source=column("source").astype(float), **(picks if isinstance(picks, dict) else {}))
         add_box(k, t, event, gain, complete, intercepted, fumbled, scored)
-        if on_play is not None:
-            on_play(k, t, {"event": event, "complete": complete, "interception": intercepted, "fumble_lost": fumbled,
-                           "target": column("target"), "scored": scored, "air_yards": column("air_yards"),
-                           "yards": own, "gain": gain, "yl": yl[k].copy(),
-                           "down": down[k].copy(), "togo": togo[k].copy(), "qtr": qtr[k].copy(), "half_sec": hs,
-                           "diff": diff, "shotgun": column("shotgun"), "personnel": column("personnel")})
 
         dur = base_duration[event] + np.where((event == PASS) & (complete == 0), M.DURATION_BASE["incomplete"] - M.DURATION_BASE["pass"], 0.0)
         dur = dur + M.DURATION_PER_YARD * np.clip(np.abs(gain) - 10, 0, None) + M.DURATION_RETURN * lost

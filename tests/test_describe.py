@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from scrimmage import describe as D
+from scrimmage import names as Nm
 
 REAL_DATA = "data/raw/pbp"
 needs_data = pytest.mark.skipif(not os.path.exists(os.path.join(REAL_DATA, "play_by_play_2025.csv.gz")),
@@ -250,11 +251,71 @@ def test_simulated_events_are_written_from_the_real_plays_behind_them():
     assert counts[("run", "unread")] == 1 and counts[("field_goal", "like a real one")] == 1
     # A real play the parser doesn't read is written from its log alone on the real side too.
     real = D.real_texts(sources_of([UNREAD, PLAYS[0]], [2025, 2025]).assign(home_off=1))
-    assert list(real["full"]) == ["(8:04) #P to OFF 25 for no gain.",
-                                  "(12:34) (Shotgun) #P pass short right to #P to OFF 45 for 8 yards (#P)."]
-    # The same seed, the same text; masked as the measure has it.
+    assert list(real["full"]) == ["(8:04) #P to JAX 25 for no gain.",
+                                  "(12:34) (Shotgun) 17-J.Allen pass short right to 0-K.Coleman to BUF 45 for 8 yards "
+                                  "(23-T.Smith)."]
+    # The same seed, the same text (the measure masks its own copy).
     again = D.sim_texts(log, sources, seed=0)
-    assert list(again["full"]) == [D.mask(t, o, e) for t, o, e in zip(text, off, de)]
-    assert again["full"][0] == "(12:00) (No Huddle, Shotgun) #P pass short right to #P to OFF 35 for 8 yards (#P)."
+    assert list(again["full"]) == text
+    assert again["full"][0] == "(12:00) (No Huddle, Shotgun) #P pass short right to #P to DEN 35 for 8 yards (#P)."
     # The real game behind each, for the measure's folds (none for what the log alone wrote).
     assert list(again["real_game"][[0, 3, 4, 10, 12]].fillna("-")) == ["real0", "real2", "-", "-", "real14"]
+
+
+def names_of(rows) -> Nm.Names:
+    """Names from (game, team, player, official name, group, depth[, PR, KR, KO ranks]) rows."""
+    cols = ["game", "team", "player", "text", "group", "depth", "pr_rank", "kr_rank", "ko_rank"]
+    tab = pd.DataFrame([dict(zip(cols, r + (0,) * (len(cols) - len(r)))) for r in rows])
+    resolved = pd.DataFrame(columns=["game", "token", "team", "player"])
+    return Nm.Names(tab.assign(off=1.0, **{"def": 1.0}, st=1.0), resolved)
+
+
+# The players of four of the real plays' games, and of the simulated game.
+REAL_PLAYERS = [
+    ("real0", "BUF", "allen", "17-J.Allen", "QB", 1), ("real0", "BUF", "coleman", "0-K.Coleman", "WR", 2),
+    ("real0", "MIA", "smith", "23-T.Smith", "S", 1),
+    ("real2", "BUF", "allen", "17-J.Allen", "QB", 1), ("real2", "BUF", "davis", "13-G.Davis", "WR", 1),
+    ("real2", "MIA", "doe", "21-J.Doe", "CB", 1),
+    ("real13", "BUF", "bass", "5-T.Bass", "K", 1, 0, 0, 1), ("real13", "BUF", "pappoe", "44-O.Pappoe", "LB", 2),
+    ("real13", "BUF", "adavis", "27-A.Davis", "CB", 2), ("real13", "MIA", "miller", "5-K.Miller", "WR", 3, 0, 1),
+    ("real19", "BUF", "allen", "17-J.Allen", "QB", 1), ("real19", "BUF", "davis", "13-G.Davis", "WR", 1),
+    ("real19", "BUF", "dawkins", "74-D.Dawkins", "OL", 3), ("real19", "MIA", "kohou", "24-K.Kohou", "CB", 3),
+    ("real19", "MIA", "hill", "0-B.Hill", "S", 2)]
+SIM_GAME = "2025_01_KC_DEN"
+SIM_PLAYERS = [(SIM_GAME, team, player, text, group, depth, *ranks) for team, player, text, group, depth, *ranks in [
+    ("DEN", "q", "10-Q.Back", "QB", 1), ("DEN", "w1", "14-W.One", "WR", 1), ("DEN", "w2", "11-W.Two", "WR", 2),
+    ("DEN", "w3", "15-W.Three", "WR", 3, 0, 1), ("DEN", "r1", "33-R.Unner", "RB", 1),
+    ("DEN", "o3", "78-O.Three", "OL", 3), ("DEN", "k", "3-K.Icker", "K", 1), ("DEN", "p", "9-P.Unter", "P", 1),
+    ("DEN", "ls", "41-L.Snapper", "LS", 1),
+    ("KC", "s1", "20-S.One", "S", 1), ("KC", "s2", "22-S.Two", "S", 2), ("KC", "c1", "24-C.One", "CB", 1),
+    ("KC", "c2", "25-C.Two", "CB", 2), ("KC", "c3", "26-C.Three", "CB", 3), ("KC", "l1", "50-L.One", "LB", 1),
+    ("KC", "l2", "51-L.Two", "LB", 2), ("KC", "kp", "8-M.Punter", "P", 1, 0, 0, 1),
+    ("KC", "kk", "7-H.Kicker", "K", 1, 0, 0, 2)]]
+
+
+def test_simulated_events_name_the_simulated_games_players():
+    log, sources = simulated_log(), sources_of(SOURCES, SEASONS)
+    # The player layer's picks: passer, receiver (of a thrown pass), carrier.
+    picks = {0: ("q", "w1", "w1"), 1: ("q", None, "r1"), 2: ("q", "w2", "w2"), 3: ("q", "w2", None)}
+    for i, col in enumerate(("passer", "receiver", "carrier")):
+        log[col] = [picks[j][i] if j in picks else None for j in range(len(log))]
+    names = names_of(REAL_PLAYERS + SIM_PLAYERS)
+    off, de = D.sim_teams(log)
+    text = D.write(log, D.sim_details(log, sources, seed=0, names=names), off, de)
+    assert text[0] == "(12:00) (No Huddle, Shotgun) 10-Q.Back pass short right to 14-W.One to DEN 35 for 8 yards " \
+                      "(20-S.One)."
+    # The intended receiver who makes the tackle after the pick is the same player.
+    assert text[3] == "(11:00) 10-Q.Back pass deep left intended for 11-W.Two INTERCEPTED by 24-C.One at KC 10. " \
+                      "24-C.One to KC 35 for 25 yards (11-W.Two)."
+    # Kickoff kicker and returner by their order (KC kicks off with its punter), tacklers by role.
+    assert text[6] == "8-M.Punter kicks 62 yards from KC 35 to DEN 3. 15-W.Three to DEN 25 for 22 yards " \
+                      "(51-L.Two; 25-C.Two)."
+    # Without picks (a flag): the quarterback in throws; the target, tacklers and the player
+    # flagged by role.
+    assert text[7] == "(9:00) (Shotgun) 10-Q.Back pass short left to 14-W.One pushed ob at KC 19 for 1 yard " \
+                      "(26-C.Three; 22-S.Two). PENALTY on DEN-78-O.Three, Offensive Holding, 10 yards, enforced at " \
+                      "KC 20 - No Play."
+    # No real player's name is left; the same seed writes the same text.
+    sim_names = {r[3] for r in SIM_PLAYERS} | {D.UNKNOWN}
+    assert set(D.PLAYER.findall(" ".join(text))) <= sim_names
+    assert list(D.sim_texts(log, sources, seed=0, names=names)["full"]) == text

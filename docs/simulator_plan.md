@@ -104,8 +104,9 @@ moneyline's (see phase 4).
 
 `describe` reads the games as text (phase 5, `scrimmage/describe.py`): every event of the
 2025–26 regular-season games, real and replayed twice with their players as in `players`, is
-written in the official play-by-play's style, and a text classifier tells real from simulated,
-by kind of event (see phase 5).
+written in the official play-by-play's style, players' names included, and a text classifier
+tells real from simulated, by kind of event (see phase 5). It also sets the defenders' lines
+the texts credit by role against real ones.
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -566,7 +567,7 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
-- **Descriptions** (`scrimmage/describe.py`; phase 5 steps 1 and 2). Each event can be
+- **Descriptions** (`scrimmage/describe.py`; phase 5 steps 1 to 3). Each event can be
   written as the official play-by-play's line: the clock and the formation, the play's set
   phrases, the spot where it ended and the yards, touchdowns, turnovers and safeties, kicks,
   flags and timeouts. Each simulated snap, flag, punt and kickoff logs the real event the
@@ -576,9 +577,16 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   flag's kind and formation, a kick's length, where it landed and the return. Field goals,
   tries, kneels and spikes take a real one's details, of the same kind and result. The yards,
   spots, clock, score and timeouts stay the simulated game's. Timeouts, and events whose real
-  play the reader can't read, are written from their log alone. Every player is "#P" (until
-  step 3). Each simulated snap's log row keeps its own yards (`own_yards`, to where the play
-  ended, as the official text counts them) beside `yards`, which runs to the next snap.
+  play the reader can't read, are written from their log alone. Each simulated snap's log row
+  keeps its own yards (`own_yards`, to where the play ended, as the official text counts them)
+  beside `yards`, which runs to the next snap.
+- **Names** (`scrimmage/names.py`; phase 5 step 3). Every player is named as the official text
+  names them ("17-J.Allen"). The passer, the target and the ball carrier are those the player
+  layer picked, which the engine logs play by play (`passer`, `receiver`, `carrier`). Everyone
+  else a drawn play names is the simulated side's player of the real one's role in the
+  replayed game: position group and depth by snaps in earlier games, returners and kickoff
+  kickers by their order. The table behind it holds each 2021–26 game's players with their
+  official names, built from the rosters, the snap counts and the play-by-play's own text.
 
 ## Known gaps, biggest first
 
@@ -586,8 +594,8 @@ Measured by `check`, which prints most of these, on the 2025–26 replays (each 
 twice, averaged over two seeds) against the real games. Figures are per game, real
 first, and after step 6 unless marked; neither step 7 nor phase 2 steps 1 to 4 moved
 gaps 1 and 2 by much. Gap 3 comes from replaying every 2021–26 game (`teams`), and so does
-gap 5; gap 6 from replaying them with their players (`players`); gap 7 from the text of the
-2025–26 replays (`describe`).
+gap 5; gap 6 from replaying them with their players (`players`); gaps 7 and 8 from the text of
+the 2025–26 replays (`describe`).
 
 1. **Too many plays:** 121.2 against 123.2 (rush and pass plays in regulation: 120.4
    against 122.5), 21.0 drives against 21.5, 7.3 punts against 7.6. Steps 1–3 of
@@ -874,6 +882,27 @@ gap 5; gap 6 from replaying them with their players (`players`); gap 7 from the 
    which nothing happened, and 1.0% and 1.2% of its field goals read "BLOCKED" (real 1.8%,
    nearly half of them with a recovery). Neither moves scoring by much; both show in the
    text.
+8. **Players' own habits in the drawn plays** (phase 5 step 3). A simulated play is a real
+   one, drawn by situation from the whole league, told with the simulated side's players. Each
+   player takes the role of the real play's one, so what was that player's own goes with the
+   play, and a role's players share its plays alike. With names left in, the text classifier
+   tells the writer's text of real events from simulated ones at 0.52 to 0.57 by kind of event,
+   against 0.50 to 0.55 with names taken out (two seeds):
+   - A back's own gaps and directions: runs 0.55 against 0.51. "24-B.Corum up the middle" and
+     "33-J.Williams left tackle" read real, "4-J.Cook right end" simulated.
+   - A kicker's lengths ("42-E.Evans kicks 65" real), a team's punts read with its long
+     snapper ("Center-48-M.Fraboni, out of bounds" real), and players flagged more than their
+     role's average.
+   - Defenders: the star pass rushers and tacklers make more than their role's average
+     ("(1-M.Parsons)", "(95-M.Garrett)" read real), and a two-way player plays only his listed
+     side. By role the lines match: 64.5 tackles a team-game real against 65.0 and 64.5.
+   - The text's own drift: the official text names a defender on more incompletions each
+     season (28.6% in 2021, 33.3% in 2026), so the drawn plays credit 3.7 passes defended a
+     team-game against 2025–26's 4.0.
+
+   Drawing each play from real plays of the players on the field, or moving a play's
+   direction, length and tackler toward the simulated player's own, would carry them. It
+   changes how games read, not how they play.
 
 ## Plan
 
@@ -6255,19 +6284,177 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
        a blocked punt out of bounds, an onside kick nobody tried to return).
      - Step 3 names the players; step 4 writes the sentences the writer doesn't yet.
 
-3. **Names.** Every player is named as the official text names them: jersey number, initial
-   and surname, from the week's roster and the play-by-play's own spellings. That covers:
-   - the passer, the target and the ball carrier, from the player layer, now recorded play by
-     play;
-   - the defenders who tackle, sack, hit the quarterback, defend a pass, intercept, and force
-     or recover a fumble;
-   - the kicker, punter, long snapper, holder and returners;
-   - the player flagged.
+3. **Names.** Done. Every player in a simulated event's text is named as the official text
+   names them: jersey number, initial and surname ("17-J.Allen").
+   - The passer, the target and the ball carrier are the player layer's picks, which the engine
+     now logs play by play.
+   - Everyone else the real play names is the simulated side's player of the real one's role:
+     tacklers, pass rushers, defenders of a pass, interceptors, fumble forcers and recoverers,
+     kickers, punters, long snappers, holders, returners and players flagged. The role is the
+     position group and the depth by snaps in earlier games; returners and kickoff kickers go
+     by their order.
 
-   Each is the real play's player in that role, mapped onto the simulated side's player in the
-   same role (position, and depth by snaps in earlier games). Measured with names left in, and
-   by defenders' lines real against simulated: tackles, sacks, passes defended and
-   interceptions by role.
+   Two seeds:
+   - With names left in, B (the writer's text of real events against simulated ones) is 0.52
+     to 0.57 by kind of event, against 0.50 to 0.55 with them taken out, as in step 2. The
+     names that give the simulated side away carry players' own habits, which their role's
+     average doesn't: a back's gaps, a kicker's lengths, a team's punts, the star pass rushers
+     (gap 8).
+   - The defenders' lines the texts credit match by role: 64.5 tackles a team-game real
+     against 65.0 and 64.5 simulated, and each group's starters within 0.2 tackles (LB1 7.64
+     against 7.63 and 7.56; S1 5.84 against 5.85 and 5.81; CB1 4.27 against 4.18 and 4.10).
+   - **The change.**
+     - `scrimmage/names.py` builds the table of each 2021–26 regular-season game's players:
+       those who played in it (snap counts) and those its text names, 145,993 players' games.
+       For each player it keeps:
+       - the official name: the jersey and spelling the game's own text gives them. For one
+         it doesn't name, the week's roster jersey and the spelling the text gives them
+         elsewhere (that season with that team first), else players.csv's short name. 2021's
+         text adds a suffix to two players ("30-M.Carter II"), kept as part of the name.
+       - the position group (QB, RB, WR, TE, OL, DL, LB, CB, S, K, P, LS): from the week's
+         depth chart, else the roster's or the snap counts' position.
+       - the depth in the group: by snaps a game in the group's unit (offence, defence,
+         kicking) in the team's earlier games that season. Those who played in the unit in
+         this game come first; one without an earlier game goes by this game's snaps.
+       - the order among the team's punt returners, kickoff returners and kickoff kickers: by
+         returns (or kickoffs) a game in earlier games, those who did it in this game first.
+         The first kickoff kicker is the punter in 353 of the 3,134 team-games (15-C.Waitman
+         for SF and 39-T.Doman for BUF in 2026), and someone other than the kicker in 9 more.
+
+       A name in a game's text is resolved to its player by the jersey and surname on either
+       team's roster that week; then by the surname and initial that week; then that season.
+       That resolves 111,876 of 111,886 names (12 of 697,743 occurrences are left). Where the
+       play-by-play also gives the passer, receiver, punter, kicker or interceptor by ID, the
+       two agree on all but 2 of 199,041 plays.
+     - The engine logs who the player layer picked on each play:
+       - `passer`: the quarterback in, on every snap;
+       - `receiver`: the receiver of a thrown pass;
+       - `carrier`: the ball carrier of a run, a scramble or a catch.
+
+       On a successful two-point try it logs the passer and receiver, or the runner. The picks
+       match the box score credit for credit, and logging them changes no draw.
+     - `describe.sim_details(..., names=...)` writes each simulated event with names
+       (`names.Names.cast`):
+       - The play's passer, target and carrier are the logged picks. On a play without picks
+         (a flag), the passer is the quarterback the offence has in.
+       - Each other name is its real player's role in the real game, played by the simulated
+         side's player of that role in the replayed game: the same depth, else the next deeper
+         free player, else the nearest shallower one. Then the related groups: a cornerback's
+         role falls to a safety.
+       - Two names in one play are never one player.
+       - A name the table doesn't hold takes the role its field gives: a tackler is a
+         linebacker, a fair catch the first punt returner.
+       - A tackler the log alone writes (after a play told from the log) gets a role drawn as
+         real tacklers' roles are.
+       - A successful two-point try is a real one of the kind the player layer played: a pass
+         or a run.
+     - `describe` replays each game with its real starting quarterback as the passer: the one
+       who threw, was sacked or scrambled on the team's first dropback (`roles.real_starters`).
+       `players` instead takes the quarterback with the most dropbacks a game in the team's
+       other games. The two differ in 74 of the 3,134 team-games of 2021–26: Murray rather
+       than Brissett for ARI in week 2 of 2025, Wilson rather than Dart for NYG. The simulated
+       game's main passer now differs from the real game's in 2.7% of the 1,920 replayed
+       team-games (3.9% with `players`' choice); these are mostly games whose real starter
+       left early.
+     - The measure leaves names and team codes in (`masked=True` takes them out, as before).
+       - Each real game's texts are kept in one fold with its replays' texts, which name the
+         same players.
+       - A fold's texts are left out of the other folds' training where they tell the same
+         real play. A real play is never learned on one side and met again, copied, on the
+         other. (Step 2 instead kept a simulated event with the real game its details came
+         from.)
+     - `describe.defender_lines` credits each defender with what the texts read:
+       - a tackle for each tackler named after a run, a catch, a scramble or a return;
+       - a sack, shared out among those named;
+       - a pass defended, and an interception.
+
+       Each defender's role is from the game the text belongs to (a replay's, from the real
+       game it replays), counted by team-game.
+   - **Results** (two seeds; 80,243 real events, and 160,679 and 160,939 simulated). AUC by
+     kind of event, seed 0 / seed 1, names left in, and B and C with names taken out; the sd
+     over folds is 0.001 to 0.017:
+
+     | Events | A: the writer | B: the engine | C: both | B, masked | C, masked |
+     |--------|--------------:|--------------:|--------:|----------:|----------:|
+     | Passes and spikes | 0.539 / 0.539 | 0.533 / 0.522 | 0.564 / 0.555 | 0.508 / 0.509 | 0.541 / 0.543 |
+     | Runs and kneels | 0.577 / 0.579 | 0.551 / 0.553 | 0.613 / 0.612 | 0.508 / 0.510 | 0.573 / 0.574 |
+     | Sacks and scrambles | 0.540 / 0.537 | 0.549 / 0.552 | 0.580 / 0.582 | 0.522 / 0.513 | 0.555 / 0.544 |
+     | Punts | 0.515 / 0.515 | 0.537 / 0.545 | 0.547 / 0.555 | 0.506 / 0.521 | 0.515 / 0.532 |
+     | Kickoffs | 0.518 / 0.517 | 0.548 / 0.546 | 0.562 / 0.561 | 0.501 / 0.507 | 0.515 / 0.526 |
+     | Field goals and tries | 0.509 / 0.509 | 0.533 / 0.529 | 0.541 / 0.537 | 0.539 / 0.540 | 0.546 / 0.547 |
+     | Flags | 0.543 / 0.543 | 0.552 / 0.565 | 0.582 / 0.590 | 0.547 / 0.542 | 0.575 / 0.569 |
+     | Timeouts | 0.502 / 0.501 | 0.539 / 0.535 | 0.541 / 0.537 | 0.553 / 0.541 | 0.554 / 0.541 |
+
+     With names taken out, every comparison is within noise of step 2's. Before kickoff
+     kickers had their own order, they were named by position, so a team that kicks off with
+     its punter read wrong, and kickoffs' B was 0.577.
+
+     Defenders' lines, a team-game, real against simulated (seed 0 / seed 1):
+
+     | Role | Tackles | Sacks | Passes defended | Interceptions |
+     |------|--------:|------:|----------------:|--------------:|
+     | LB1 | 7.64: 7.63 / 7.56 | 0.15: 0.17 / 0.18 | 0.27: 0.23 / 0.23 | 0.072: 0.060 / 0.063 |
+     | LB2 | 5.68: 5.72 / 5.65 | 0.23: 0.23 / 0.23 | 0.23: 0.21 / 0.18 | 0.036: 0.035 / 0.042 |
+     | LB3 | 2.91: 3.21 / 3.29 | 0.30: 0.25 / 0.24 | 0.12: 0.11 / 0.10 | 0.017: 0.015 / 0.023 |
+     | LB5 and deeper | 4.98: 4.30 / 4.26 | 0.22: 0.17 / 0.16 | 0.12: 0.09 / 0.08 | 0.024: 0.014 / 0.016 |
+     | S1 | 5.84: 5.85 / 5.81 | 0.06: 0.05 / 0.04 | 0.30: 0.30 / 0.32 | 0.119: 0.143 / 0.142 |
+     | S2 | 5.29: 5.21 / 5.18 | 0.04: 0.04 / 0.04 | 0.30: 0.30 / 0.28 | 0.106: 0.108 / 0.111 |
+     | CB1 | 4.27: 4.18 / 4.10 | 0.02: 0.02 / 0.02 | 0.66: 0.60 / 0.63 | 0.109: 0.133 / 0.135 |
+     | CB2 | 3.80: 3.97 / 3.96 | 0.02: 0.02 / 0.02 | 0.61: 0.55 / 0.60 | 0.091: 0.108 / 0.098 |
+     | CB3 | 2.96: 3.18 / 3.19 | 0.04: 0.03 / 0.03 | 0.42: 0.40 / 0.40 | 0.075: 0.066 / 0.064 |
+     | DL1 | 2.58: 2.79 / 2.78 | 0.39: 0.41 / 0.44 | 0.17: 0.17 / 0.17 | 0.009: 0.010 / 0.010 |
+     | DL2 | 2.36: 2.53 / 2.41 | 0.25: 0.26 / 0.27 | 0.12: 0.10 / 0.11 | 0.005: 0.005 / 0.002 |
+     | All | 64.45: 64.97 / 64.53 | 2.51: 2.41 / 2.46 | 4.02: 3.71 / 3.77 | 0.770: 0.818 / 0.814 |
+
+     - Passes defended: 3.71 and 3.77 a team-game against 4.02. The official text names a
+       defender on more incompletions each season (28.6% in 2021, 30.7% in 2023, 32.1% in
+       2025, 33.3% in 2026), and the drawn plays come from all of 2021–26.
+     - Interceptions: 0.82 and 0.81 against 0.77, the engine's own rate (0.76 against 0.72 in
+       the box scores at the top).
+     - A role deeper than the replayed side has players for goes to the deepest it has.
+       LB5 and deeper make 4.30 and 4.26 tackles against 4.98, mostly fewer on runs (1.60
+       against 2.04), and LB3 make 3.21 and 3.29 against 2.91.
+   - **What gives each side away** (the runs of words that weigh most; B, names left in):
+     - Runs (0.55, against 0.51 masked): a back's own gaps and directions. "24-B.Corum up the
+       middle", "17-J.Allen left guard" and "33-J.Williams left tackle" point to real runs;
+       "4-J.Cook right end" and "38-R.Stevenson right end" to simulated ones. A drawn run
+       keeps its real carrier's direction and gives it to the simulated carrier.
+     - Passes, sacks and scrambles: defenders above or below their role's average.
+       "(1-M.Parsons)", "(95-M.Garrett)" and "(41-P.Wilson)" point to real plays, and so does
+       "(12-T.Hunter)": JAX's two-way player is listed a receiver, so he never defends in the
+       simulated games. "(22-J.Smith)", "(8-Ja.Horn)" and "(2-H.Landry)" point to simulated
+       ones. Receivers' own routes also show: "left to 7-B.Thomas" is real.
+     - Kickoffs: kickers' own lengths. "42-E.Evans kicks 65" and "2-E.McPherson kicks 60"
+       are real; "34-D.Zvada kicks 65" and "7-H.Butker kicks 65" are simulated.
+     - Punts: a team's punts, read with its long snapper. "Center-48-M.Fraboni, out of
+       bounds" is real; "Center-69-T.Ott, out of bounds" is simulated.
+     - Flags: players flagged more than their role's average ("on TEN-55-J.Latham").
+     - Field goals and tries, and timeouts: the clock in a half's last seconds, as before
+       (gap 2).
+     - C: A's tells and B's together, and "#P". Texts written from the log alone name nobody:
+       0.33% of simulated texts and 0.20% of the writer's texts of real events.
+   - **Speed and tests.**
+     - `describe` takes 7 minutes (two seeds side by side): the fit 1 minute, the replays 2½,
+       the names table 25 seconds, writing 35 seconds, and the classifier 2¼ minutes (names
+       left in and taken out).
+     - `tests/test_names.py`:
+       - names resolved by jersey and surname, by surname and initial when the jersey
+         changed or is missing, by the season's roster, and the other team's same jersey
+         told apart;
+       - depth by earlier games with this game's players first;
+       - returners' and kickoff kickers' order;
+       - official names (the game's own, the week's jersey with another game's spelling, the
+         short name);
+       - the role mapping: the picks, the next deeper player, the related groups, returners,
+         kickoff kickers, a field goal's kicker, names no table holds, and unnamed tacklers.
+     - `tests/test_describe.py`: a simulated game's events named with its players (a catch,
+       an interception returned and tackled by the intended receiver, a kickoff by a punter,
+       and a flag with no picks); no real player's name left; the same seed, the same text.
+     - `tests/test_players.py`: the logged passer, receivers and carriers match the box score
+       credit for credit, and logging changes no draw.
+     - The full suite passes (246 tests).
+   - **What's left.** Players' own habits in the drawn plays (gap 8). The rows besides plays
+     (injuries, linemen reporting as eligible, quarter ends): step 4.
 4. **The game's own rows.** A game's text has rows besides its plays:
    - its start and end, and the end of each quarter;
    - timeouts, numbered as the officials number them;

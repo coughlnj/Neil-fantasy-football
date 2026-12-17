@@ -276,6 +276,18 @@ def assign_roles(exp: pd.DataFrame, starts=None) -> pd.DataFrame:
     return e
 
 
+def real_starters(pp: pd.DataFrame, exp: pd.DataFrame) -> np.ndarray:
+    """Whether each row of exp is its team's starting quarterback in that game: the quarterback
+    (by exp's position) who passed, was sacked or scrambled on the team's first dropback there
+    (pp, read_player_plays). For assign_roles' `starts` where the games are the real ones."""
+    qbs = exp.loc[exp["position"] == "QB", ["game", "team", "player"]]
+    db = pp.loc[pp["event"].isin(["pass", "sack", "scramble"]), ["game", "team", "play_id", "passer"]]
+    db = db.rename(columns={"passer": "player"}).merge(qbs, on=["game", "team", "player"])
+    first = db.sort_values(["game", "play_id"], kind="stable").drop_duplicates(["game", "team"])
+    keys = pd.MultiIndex.from_frame(first[["game", "team", "player"]])
+    return pd.MultiIndex.from_frame(exp[["game", "team", "player"]]).isin(keys)
+
+
 def role_class(exp: pd.DataFrame) -> np.ndarray:
     """Each player's class for the prior of their lifts: their role (QB, RB1, ...) or, below the
     roles, their position (QBx, RBx, WRx, TEx; OTH for anyone else)."""

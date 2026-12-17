@@ -18,6 +18,7 @@ from . import benchmark as B
 from . import describe as D
 from . import gaps as G
 from . import models as M
+from . import names as Nm
 from . import roles as Ro
 from . import teams as T
 from . import tendencies as H
@@ -109,9 +110,12 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
                  test_seasons=(2025, 2026), reps: int = 2, seed: int = 0, log=print) -> dict:
     """Write every event of the regular-season games of `test_seasons` in the official
     play-by-play's style, real and replayed `reps` times with their players (as run_players
-    replays them, fitted on `seasons`), and tell them apart with a text classifier
-    (describe.measure). Each simulated event is written with the details of the real play
-    behind it (describe.sim_details)."""
+    replays them, fitted on `seasons`, but with each game's real starting quarterback as its
+    passer: roles.real_starters), and tell them apart with a text classifier
+    (describe.measure), names and team codes left in and taken out. Each simulated event is
+    written with the details of the real play behind it and the simulated game's players
+    (describe.sim_details, names.Names); the defenders' lines by role compare what the texts
+    credit each defensive role with (describe.defender_lines)."""
     seasons, test_seasons = list(seasons or range(2021, 2027)), list(test_seasons)
     t = time.time()
     events, games = load_events(pbp_dir, seasons)
@@ -120,8 +124,9 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
     model = M.fit(T.with_line_offsets(events, games), recent_seasons=seasons[-2:])
     log(f"fitted on {len(seasons)} seasons in {time.time() - t:.0f}s")
     pp = Ro.read_player_plays(pbp_dir, seasons, nflverse_dir)
-    exp = Ro.assign_roles(Ro.expected_usage(Ro.who_played(nflverse_dir, seasons), Ro.usage_counts(pp)))
-    exp = Ro.situational_lifts(pp, exp)
+    exp = Ro.expected_usage(Ro.who_played(nflverse_dir, seasons), Ro.usage_counts(pp))
+    # The game's own starter throws, so that the texts name the passer the real game had.
+    exp = Ro.situational_lifts(pp, Ro.assign_roles(exp, starts=Ro.real_starters(pp, exp)))
     exp = exp[exp["game"].isin(games["game"])]
     logs: list = []
     Ro.replay_players(model, H.name_teams(events, games), games, exp, test_seasons, reps=reps, seed=seed,
@@ -131,15 +136,21 @@ def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nf
     # The real events the engine drew from, by their number in the simulated log's `source`.
     sources = model.sources.merge(events.merge(pbp, on=["game", "play_id"], how="left"), on=["game", "play_id"],
                                   how="left")
+    names = Nm.build(pbp_dir, nflverse_dir, seasons, log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
     counts: dict = {}
-    sim = D.sim_texts(pd.concat(logs, ignore_index=True), sources, seed=seed, counts=counts)
+    sim = D.sim_texts(pd.concat(logs, ignore_index=True), sources, seed=seed, counts=counts, names=names)
     real = events[events["season"].isin(test_seasons) & events["game"].isin(games["game"])]
     real = D.real_texts(real.merge(pbp, on=["game", "play_id"], how="left"))
     log(f"wrote {len(real)} real events and {len(sim)} simulated ({time.time() - t:.0f}s)")
     ways = pd.Series(counts).unstack(fill_value=0)
     log("simulated events by how they were written:\n" + ways.to_string())
     table, words = D.measure(real, sim, seed=seed, log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"))
-    return {"table": table, "words": words, "real": real, "sim": sim, "ways": ways}
+    masked, masked_words = D.measure(real, sim, seed=seed, masked=True,
+                                     log=lambda msg: log(f"masked: {msg} ({time.time() - t:.0f}s)"))
+    lines = D.defender_lines(real, sim, names)
+    log(f"defenders' lines ({time.time() - t:.0f}s)")
+    return {"table": table, "words": words, "masked": masked, "masked_words": masked_words, "lines": lines,
+            "real": real, "sim": sim, "ways": ways}
 
 
 def main(argv=None):
@@ -187,9 +198,16 @@ def main(argv=None):
               "(what the engine misses)")
         print("C: official text against the writer's text of simulated events (both together)")
         print(out["table"].round(3).to_string())
+        print("\n== the same, names and team codes taken out")
+        print(out["masked"].round(3).to_string())
         print("\n== what gives each side away: word sequences that point to the first side | to the second")
         for (group, name), (first, second) in out["words"].items():
             print(f"{group}, {name}: {first} | {second}")
+        print("\n== names and team codes taken out")
+        for (group, name), (first, second) in out["masked_words"].items():
+            print(f"{group}, {name}: {first} | {second}")
+        print("\n== defenders' lines by role, a team-game: real (official text) against simulated")
+        print(out["lines"].round(3).to_string())
         return
     if args.command == "players":
         out = run_players(args.pbp_dir, args.nflverse_dir, args.seasons, reps=args.reps, seed=args.seed)

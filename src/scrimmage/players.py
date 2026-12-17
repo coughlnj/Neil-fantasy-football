@@ -483,6 +483,9 @@ class Box:
         return np.where(gone, self.rosters.relief[games, side], qb)
 
     def on_play(self, games, side, play):
+        """Credit each play's players; returns who they were (IDs, None for none): the passer
+        (the quarterback in, on every play), the receiver of a thrown pass and the ball
+        carrier of a run, a scramble or a catch."""
         self.team_plays[games, side] += 1
         event = np.asarray(play["event"])
         levels = situation(play, len(games))
@@ -523,10 +526,23 @@ class Box:
         add("rush_yards", games, side, carrier, ran, yards)
         add("rush_td", games, side, carrier, ran & scored)
         add("fumbles_lost", games, side, carrier, np.asarray(play["fumble_lost"]) == 1)
+        caught = np.full(len(games), -1)
+        if thrown.any():
+            caught[t] = receiver
+        return {"passer": self._ids(games, side, qb), "receiver": self._ids(games, side, caught),
+                "carrier": self._ids(games, side, np.where(ran | complete, carrier, -1))}
+
+    def _ids(self, games, side, slot) -> np.ndarray:
+        """The players in these slots (None where -1)."""
+        out = np.full(len(games), None, dtype=object)
+        ok = slot >= 0
+        out[ok] = self.rosters.player[games[ok], side[ok], slot[ok]]
+        return out
 
     def on_try(self, games, side):
         """A two-point try that succeeded: a pass (the quarterback and a receiver) or a run, the
-        ball picked as at the goal line on a short third down (TRY_LEVELS)."""
+        ball picked as at the goal line on a short third down (TRY_LEVELS). Returns who they
+        were, as on_play."""
         m = len(games)
         levels = {d: np.full(m, TRY_LEVELS.get(d, -1)) for d in SITUATIONS}
         passed = self.rng.random(m) < self.try_pass
@@ -535,6 +551,9 @@ class Box:
         runner = self._choose(self._weights("carries", games, side, levels), games, side)
         self._add("two_pt", games, side, qb, passed)
         self._add("two_pt", games, side, np.where(passed, catcher, runner), np.ones(m, dtype=bool))
+        return {"passer": self._ids(games, side, np.where(passed, qb, -1)),
+                "receiver": self._ids(games, side, np.where(passed, catcher, -1)),
+                "carrier": self._ids(games, side, np.where(passed, -1, runner))}
 
 
 def draftkings(s: dict) -> np.ndarray:

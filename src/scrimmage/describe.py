@@ -19,7 +19,12 @@ yards and how the play ended. It doesn't hold the rest:
 what followed it (a fumble, a return, a lateral, a muff, a flag). `write` turns events back into
 the official text: the numbers the log holds from the log, the rest from the details. An event
 without details is written from its log alone (`log_details`), and what the log doesn't hold
-is left out. `mask` takes out names and team codes for the measure.
+is left out. `mask` takes out names and team codes.
+
+A simulated event is written with the details of the real play the engine drew it from
+(`sim_details`), its players the simulated game's: the passer, target and ball carrier the
+player layer picked, and everyone else the simulated side's player of the real one's role
+(names.Names.cast).
 
 Spots are kept in the log's frame: yards from the goal line the side with the ball (at a
 kickoff, the receiving side) is heading for, as the log's `yl` is.
@@ -31,7 +36,7 @@ import re
 import numpy as np
 import pandas as pd
 
-NAME = r"(?:\d{1,2}-)?[A-Z][a-z]{0,2}\.(?:St\. |Van |)[A-Z][A-Za-z'\-]*"
+NAME = r"(?:\d{1,2}-)?[A-Z][a-z]{0,2}\.(?:St\. |Van |)[A-Z][A-Za-z'\-]*(?: (?:III|II|IV)(?![A-Za-z]))?"
 TEAM = r"[A-Z]{2,3}"
 SPOT = r"(?:[A-Z]{2,3} -?\d{1,2}|50)"
 YARDS = r"(?:no gain|-?\d+ yards?)"
@@ -663,11 +668,13 @@ def _return(at: float, there: float, scored: bool) -> list:
 KINDS = {"pass": ("catch", "incomplete", "pick"), "run": ("run",), "sack": ("sack",), "scramble": ("scramble",),
          "punt": ("punt", "blocked_punt"), "kickoff": ("kickoff",)}
 MODELLED = ("field_goal", "extra_point", "two_point", "kneel", "spike")
-SOURCE_COLUMNS = ["game", "season", "event", "offence", "defence", "yl", "yards", "touchdown", "safety", "fg_made",
-                  "kick_distance", "xp_good", "two_pt_good", "desc"]
+SOURCE_COLUMNS = ["game", "play_id", "season", "event", "offence", "defence", "yl", "yards", "touchdown", "safety",
+                  "fg_made", "kick_distance", "xp_good", "two_pt_good", "desc"]
 NAMED = ("passer", "target", "carrier", "interceptor", "kicker", "punter", "center", "holder", "fc", "downer",
          "blocker", "by", "muffer", "player")
 FREE = ("tk", "hit", "defended", "forced", "res")          # free text that may name players
+PLAYER = re.compile(rf"{NAME}|{UNKNOWN}")                   # a player named in free text, or one left out
+RETURN_KIND = {"punt": "PR", "kickoff": "KR"}
 SPOT_KEYS = ("end", "at", "touched", "out", "out2", "kfrom", "impetus", "tbspot", "land")
 PLAIN_TAGS = (None, "Shotgun", "No Huddle", "No Huddle, Shotgun")
 SHORTEST_PUNT = 10              # a punt moved shorter than this (and than it was) is written from the log
@@ -740,7 +747,103 @@ def _read(event: str, d: dict, complete: float = np.nan, pick: float = np.nan) -
     return event != "pass" or p["kind"] == ("pick" if pick == 1 else "catch" if complete == 1 else "incomplete")
 
 
-def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts: dict | None = None) -> list[dict]:
+def _current_passer(log: pd.DataFrame) -> np.ndarray:
+    """Each event's offence's quarterback: the passer the player layer last had in on that
+    side's snaps in the game (the next one's before its first; None with none)."""
+    if "passer" not in log:
+        return np.full(len(log), None, dtype=object)
+    side = log["game"].astype(str) + "|" + log["home_off"].astype(str)
+    passer = log["passer"].where(log["passer"].map(lambda x: isinstance(x, str) and bool(x)))
+    current = passer.groupby(side).ffill().fillna(passer.groupby(side).bfill())
+    return np.array([x if isinstance(x, str) else None for x in current], dtype=object)
+
+
+def _players_in(d: dict) -> list:
+    """The players a play's details name, in order (each field's name before free text's):
+    [(name, field, side, returns)], side 0 the offence and 1 the defence as the field has it
+    (the real game's rosters settle it where they can) and returns "PR" or "KR" for the
+    returner of a punt or a kickoff, "KO" for a kickoff's kicker. A player left out (UNKNOWN)
+    is one too."""
+    out: list = []
+    p = d.get("play") or {}
+    returns = RETURN_KIND.get(p.get("kind"))
+    kicking = 1 if p.get("kind") == "kickoff" else 0          # at a kickoff the receiving side has the ball
+    receiving = 1 - kicking
+
+    def scan(x, side, returner=False):
+        if not isinstance(x, dict):
+            return
+        for k in NAMED:
+            v = x.get(k)
+            if not (isinstance(v, str) and v):
+                continue
+            s, r = side, None
+            if k in ("interceptor", "blocker"):
+                s = 1 - side
+            elif k in ("fc", "muffer"):
+                s, r = receiving, returns
+            elif k == "downer":
+                s = 1 if x.get("downed") == "def" else 0
+            elif k == "carrier" and returner:
+                r = returns
+            elif k == "kicker" and x.get("kind") == "kickoff":
+                r = "KO"
+            out.append((v, k, s, r))
+        for k in FREE:
+            v = x.get(k)
+            if isinstance(v, str):
+                out.extend((m, k, 1 - side, None) for m in PLAYER.findall(v))
+        rec = x.get("recovery")
+        if isinstance(rec, dict) and isinstance(rec.get("by"), str) and rec["by"]:
+            out.append((rec["by"], "by", 0 if rec.get("side") == "off" else 1 if rec.get("side") == "def" else side,
+                        None))
+
+    scan(p, kicking)
+    first = True
+    for kind, f in d.get("after", []):
+        if kind == "flag":
+            if isinstance(f.get("player"), str) and f["player"]:
+                out.append((f["player"], "player", 0 if f.get("side") == "off" else 1, None))
+        elif kind in ("carry", "lateral", "fumble", "muff"):
+            side = receiving if returns else 1 if p.get("kind") == "pick" else 0
+            scan(f, side, returner=bool(returns) and first and kind == "carry")
+            first = first and kind not in ("carry", "muff")
+    return out
+
+
+def _renamed(x, names: dict):
+    """Details with each player named as `names` has him (UNKNOWN for one it doesn't)."""
+    if isinstance(x, dict):
+        return {k: names.get(v, UNKNOWN) if k in NAMED and isinstance(v, str) and v else
+                PLAYER.sub(lambda m: names.get(m.group(0), UNKNOWN), v) if k in FREE and isinstance(v, str) else
+                _renamed(v, names) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return type(x)(_renamed(v, names) for v in x)
+    return x
+
+
+def _cast(d: dict, names, real_game: str, real_teams: tuple, sim_game: str, sim_teams: tuple, picks,
+          current, rng: np.random.Generator) -> dict:
+    """A simulated event's details (from a real play in `real_game`) with the simulated game's
+    players: the play's passer, target and ball carrier those the player layer picked (`picks`:
+    passer, receiver, carrier; the passer `current` where it has none), everyone else the
+    simulated side's player of the real one's role (names.Names.cast)."""
+    found = _players_in(d)
+    if not found:
+        return d
+    p = d.get("play") or {}
+    passer, receiver, carrier = (x if isinstance(x, str) and x else None for x in picks)
+    seeds: dict = {}
+    for field, pick in (("passer", passer or (current if isinstance(current, str) else None)),
+                        ("target", receiver), ("carrier", carrier)):
+        name = p.get(field)
+        if isinstance(name, str) and name and name != UNKNOWN and pick:
+            seeds.setdefault(name, pick)
+    return _renamed(d, names.cast(real_game, real_teams, sim_game, sim_teams, found, seeds, rng))
+
+
+def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts: dict | None = None,
+                names=None) -> list[dict]:
     """The details of each simulated event (a simulated log with `source`) from the real one
     behind it. `sources` holds the real events by their number in `source` (model.sources
     joined to the real log and its play-by-play's `desc`, SOURCE_COLUMNS).
@@ -763,7 +866,14 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
     (after a loss or not). An event whose real play isn't read, or doesn't match the log, is
     written from its log alone (log_details), as a real one is (`_read`). Each event's details
     name the real event they come from ("source", a row of `sources`). `counts`, when given,
-    gathers how each event was written."""
+    gathers how each event was written.
+
+    With `names` (names.Names), the players are the simulated game's (`_cast`): the passer,
+    target and ball carrier the player layer picked (the log's `passer`, `receiver` and
+    `carrier`; the offence's quarterback in, on an event without its picks), everyone else
+    the simulated side's player of the real one's role. A successful two-point try is a real
+    one of the kind the player layer played (a pass or a run). Without, every player is
+    UNKNOWN."""
     log = log.reset_index(drop=True)
     n = len(log)
     base = log_details(log)
@@ -795,14 +905,23 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
     season = np.fmin(season, latest)
     style = _tackle_style(real)
     parsed: dict = {}
+    keep = names is not None
+    if keep:
+        sim_game = log["game"].astype(str).str.split("#").str[0].to_numpy()
+        sim_off, sim_de = sim_teams(log)
+        picks = np.column_stack([log[c].to_numpy(object) if c in log else np.full(n, None, dtype=object)
+                                 for c in ("passer", "receiver", "carrier")])
+        current = _current_passer(log)
+        real_game = real["game"].to_numpy(object)
 
     def details(j):
         if j not in parsed:
-            parsed[j] = _unnamed(parse(desc[j], off[j], de[j]))
+            d = parse(desc[j], off[j], de[j])
+            parsed[j] = d if keep else _unnamed(d)
         return parsed[j]
 
     rng = np.random.default_rng(seed)
-    pools = _real_tries(real) if np.isin(event, MODELLED).any() or free_kick.any() else {}
+    pools = _real_tries(real, keep) if np.isin(event, MODELLED).any() or free_kick.any() else {}
     out = []
     for i in range(n):
         ev, how, d = event[i], "log", None
@@ -857,12 +976,20 @@ def sim_details(log: pd.DataFrame, sources: pd.DataFrame, seed: int = 0, counts:
                         "as drawn"
         elif ev in MODELLED and pools.get(ev):
             result = {"field_goal": fg_made, "extra_point": xp_good, "two_point": two_pt_good}.get(ev, 1.0)
-            d = _like(pools[ev], result == 1, kick_distance if ev == "field_goal" else np.nan, season[i], rng)
+            kind = None
+            if keep and ev == "two_point" and result == 1:
+                # As the player layer played it: a pass, or a run.
+                kind = "pass" if isinstance(picks[i, 1], str) else "run" if isinstance(picks[i, 2], str) else None
+            d = _like(pools[ev], result == 1, kick_distance if ev == "field_goal" else np.nan, season[i], rng, kind)
             how = "like a real one" if d is not None else "log"
         if how in ("as drawn", "told from the log"):
             d = {**d, "source": j}
         if d is not None and "source" in d and style:
             d = _restyled(d, style, real_season[d["source"]], season[i], rng)
+        if keep and d is not None and "source" in d:
+            s = d["source"]
+            d = _cast(d, names, real_game[s], (off[s], de[s]), sim_game[i], (sim_off[i], sim_de[i]), picks[i],
+                      current[i], rng)
         if counts is not None:
             counts[(ev, how)] = counts.get((ev, how), 0) + 1
         out.append(d if d is not None else base[i])
@@ -929,10 +1056,11 @@ def _told_from_log(r: dict, row, head: dict, delta: float, there: float) -> dict
             play["tk"] = p.get("tk") or (None if alone else UNKNOWN)
     after = []
     if fumble == 1:
+        # Recovered and run back by a defender the real play doesn't name (UNKNOWN: one with names).
         lost = next((f for k, f in r["after"] if k == "fumble"), {})
         after.append(("fumble", {**{k: lost[k] for k in ("carrier", "forced", "hit") if k in lost},
-                                 "recovery": {"side": "def", "cap": "RECOVERED", "at": end}}))
-        after += _return(end, there, def_td == 1)
+                                 "recovery": {"side": "def", "cap": "RECOVERED", "at": end, "by": UNKNOWN}}))
+        after += [(k, {**f, "carrier": UNKNOWN}) for k, f in _return(end, there, def_td == 1)]
     for k, f in r["after"]:
         if k == "flag":
             # A flag enforced at a spot moved the ball after a play that didn't score.
@@ -980,18 +1108,20 @@ def _flag_from(r: dict, head: dict, yl: float, delta: float, pen: float) -> dict
     return d
 
 
-def _real_tries(real: pd.DataFrame) -> dict:
+def _real_tries(real: pd.DataFrame, named: bool = False) -> dict:
     """Real field goals, tries, kneels and spikes read whole (every sentence; after the play
-    only flags that didn't move the ball), by kind: their details, result (made, good) and a
-    field goal's length; and the real free kicks after a safety that were returned (no flag,
-    no muff), with the return's end."""
+    only flags that didn't move the ball), by kind: their details, result (made, good), a
+    field goal's length and how a two-point try was played; and the real free kicks after a
+    safety that were returned (no flag, no muff), with the return's end. Their players are
+    UNKNOWN unless `named`."""
     pools: dict = {}
     events = real["event"].to_numpy()
     for ev in MODELLED:
         idx = np.flatnonzero(events == ev)
-        keep, result, dist, seasons = [], [], [], []
+        keep, result, dist, seasons, kinds = [], [], [], [], []
         for j in idx:
-            d = _unnamed(parse(real["desc"].iat[j], real["offence"].iat[j], real["defence"].iat[j]))
+            d = parse(real["desc"].iat[j], real["offence"].iat[j], real["defence"].iat[j])
+            d = d if named else _unnamed(d)
             p = d["play"]
             # Read whole, and nothing after the play but flags that didn't move the ball.
             still = all(k == "flag" and not f.get("noplay") and not np.isfinite(f.get("at", np.nan))
@@ -1017,10 +1147,13 @@ def _real_tries(real: pd.DataFrame) -> dict:
             result.append(made)
             dist.append(float(real["kick_distance"].iat[j]) if ev == "field_goal" else np.nan)
             seasons.append(float(real["season"].iat[j]))
-        pools[ev] = (keep, np.array(result, dtype=bool), np.array(dist), np.array(seasons))
+            kinds.append(p.get("how"))
+        pools[ev] = (keep, np.array(result, dtype=bool), np.array(dist), np.array(seasons),
+                     np.array(kinds, dtype=object))
     kicks, ends = [], []
     for j in np.flatnonzero(events == "kickoff"):
-        d = _unnamed(parse(real["desc"].iat[j], real["offence"].iat[j], real["defence"].iat[j]))
+        d = parse(real["desc"].iat[j], real["offence"].iat[j], real["defence"].iat[j])
+        d = d if named else _unnamed(d)
         p = d["play"]
         if (p is None or p["kind"] != "kickoff" or p.get("kfrom") != 20 or p.get("onside") or p.get("res")
                 or d["other"] or [k for k, _ in d["after"]] != ["carry"]):
@@ -1034,11 +1167,14 @@ def _real_tries(real: pd.DataFrame) -> dict:
     return pools
 
 
-def _like(pool, result: bool, dist: float, season: float, rng: np.random.Generator) -> dict | None:
+def _like(pool, result: bool, dist: float, season: float, rng: np.random.Generator,
+          kind: str | None = None) -> dict | None:
     """A real one's details, of the same result and from `season` where it has any (and, for
-    a field goal, about as long)."""
-    keep, results, dists, seasons = pool
+    a field goal, about as long; for a two-point try, played as `kind` where it has any)."""
+    keep, results, dists, seasons, kinds = pool
     idx = np.flatnonzero(results == result)
+    if kind is not None and (kinds[idx] == kind).any():
+        idx = idx[kinds[idx] == kind]
     if (seasons[idx] == season).any():
         idx = idx[seasons[idx] == season]
     if np.isfinite(dist):
@@ -1092,51 +1228,64 @@ def sim_teams(log: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return np.where(at_home, home, away), np.where(at_home, away, home)
 
 
+def _keys(game, play_id) -> np.ndarray:
+    """Each real event's key, "<game>|<play id>" (None without either)."""
+    play = pd.to_numeric(pd.Series(play_id), errors="coerce").to_numpy(float)
+    return np.array([f"{g}|{int(p)}" if isinstance(g, str) and np.isfinite(p) else None
+                     for g, p in zip(game, play)], dtype=object)
+
+
 def real_texts(log: pd.DataFrame) -> pd.DataFrame:
-    """Real events (a log with `offence`, `defence` and the official `desc`) as text, names and
-    teams masked: the official description, the writer's from the log and the details the
-    description holds ('full'; from the log alone where the play isn't read, as for a
-    simulated event: `_read`), and the writer's from the log alone ('log')."""
+    """Real events (a log with `offence`, `defence` and the official `desc`) as text: the
+    official description, the writer's from the log and the details the description holds
+    ('full'; from the log alone where the play isn't read, as for a simulated event: `_read`),
+    and the writer's from the log alone ('log'), with each event's offence, defence and key
+    (its game and play id)."""
     log = log[log["offence"].notna() & log["defence"].notna()].reset_index(drop=True)
     off, de = log["offence"].to_numpy(), log["defence"].to_numpy()
     base = log_details(log)
     ended = [log[c].to_numpy(float) if c in log else np.full(len(log), np.nan) for c in ("complete", "interception")]
     details = [parse(s, o, e) for s, o, e in zip(log["desc"], off, de)]
     details = [d if _read(ev, d, c, k) else b for d, b, ev, c, k in zip(details, base, log["event"], *ended)]
-    full = write(log, details, off, de)
-    alone = write(log, base, off, de)
-    official = [mask(s if isinstance(s, str) else "", o, e) for s, o, e in zip(log["desc"], off, de)]
-    return pd.DataFrame({"game": log["game"], "event": log["event"], "official": official,
-                         "full": [mask(s, o, e) for s, o, e in zip(full, off, de)],
-                         "log": [mask(s, o, e) for s, o, e in zip(alone, off, de)]})
+    out = pd.DataFrame({"game": log["game"], "event": log["event"], "offence": off, "defence": de,
+                        "official": [s if isinstance(s, str) else "" for s in log["desc"]],
+                        "full": write(log, details, off, de), "log": write(log, base, off, de)})
+    if "play_id" in log:
+        out["key"] = _keys(log["game"], log["play_id"])
+    return out
 
 
 def sim_texts(log: pd.DataFrame, sources: pd.DataFrame | None = None, seed: int = 0,
-              counts: dict | None = None) -> pd.DataFrame:
-    """Simulated events as text, names and teams masked: the writer's from their log and the
-    real plays behind them ('full', with `sources`: sim_details; 'real_game' the game of the
-    real play each one's details come from), and from their log alone ('log')."""
+              counts: dict | None = None, names=None) -> pd.DataFrame:
+    """Simulated events as text: the writer's from their log and the real plays behind them
+    ('full', with `sources`: sim_details, its players the simulated game's with `names`;
+    'real_game' the game of the real play each one's details come from, 'key' that play's),
+    and from their log alone ('log'), with each event's offence and defence."""
     log = log.reset_index(drop=True)
     off, de = sim_teams(log)
-    alone = write(log, log_details(log), off, de)
-    out = {"game": log["game"], "event": log["event"], "log": [mask(s, o, e) for s, o, e in zip(alone, off, de)]}
+    out = {"game": log["game"], "event": log["event"], "offence": off, "defence": de,
+           "log": write(log, log_details(log), off, de)}
     if sources is not None:
-        details = sim_details(log, sources, seed, counts)
-        full = write(log, details, off, de)
-        out["full"] = [mask(s, o, e) for s, o, e in zip(full, off, de)]
+        details = sim_details(log, sources, seed, counts, names)
+        out["full"] = write(log, details, off, de)
         drawn = np.array([d.get("source", -1) for d in details])
+        at = np.maximum(drawn, 0)
         games = sources.reindex(columns=["game"])["game"].to_numpy(object)
-        out["real_game"] = np.where(drawn >= 0, games[np.maximum(drawn, 0)], None)
+        out["real_game"] = np.where(drawn >= 0, games[at], None)
+        if "play_id" in sources:
+            out["key"] = np.where(drawn >= 0, _keys(sources["game"], sources["play_id"])[at], None)
     return pd.DataFrame(out)
 
 
 def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows: int = 20000, paired: bool = False,
-              top: int = 5) -> dict:
+              top: int = 5, keys_a=None, keys_b=None) -> dict:
     """Train a text classifier to tell texts `a` from texts `b`: logistic regression on words
-    and their pairs and triples (tf-idf), every game's texts in one fold. Returns the
+    and their pairs and triples (tf-idf), every group's texts in one fold. Returns the
     cross-validated AUC (0.5: can't tell), its sd over folds, the rows on each side, and the
     word sequences that most point to each side. With `paired`, a[i] and b[i] describe the
-    same event and are drawn together."""
+    same event and are drawn together. With `keys_a` and `keys_b` (the real play each text
+    tells), a fold's texts are left out of the others' training where they tell the same real
+    play: a copy is never learned on one side and met again on the other."""
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import roc_auc_score
@@ -1152,6 +1301,10 @@ def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows:
     x = np.r_[a[ia], b[ib]]
     y = np.r_[np.ones(n), np.zeros(n)]
     groups = np.r_[np.asarray(groups_a, dtype=object)[ia], np.asarray(groups_b, dtype=object)[ib]].astype(str)
+    keys = None
+    if keys_a is not None and keys_b is not None:
+        keys = np.r_[np.asarray(keys_a, dtype=object)[ia], np.asarray(keys_b, dtype=object)[ib]]
+        keys = np.array([k if isinstance(k, str) else "" for k in keys])
 
     def fit(rows):
         vec = TfidfVectorizer(token_pattern=r"\S+", ngram_range=(1, 3), lowercase=False, min_df=2, sublinear_tf=True)
@@ -1161,6 +1314,9 @@ def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows:
 
     aucs = []
     for train, test in StratifiedGroupKFold(folds, shuffle=True, random_state=seed).split(x, y, groups):
+        if keys is not None:
+            told = np.unique(keys[test])
+            train = train[~np.isin(keys[train], told[told != ""])]
         vec, clf = fit(train)
         aucs.append(roc_auc_score(y[test], clf.predict_proba(vec.transform(x[test]))[:, 1]))
     vec, clf = fit(np.arange(len(x)))
@@ -1171,7 +1327,7 @@ def text_test(a, b, groups_a, groups_b, folds: int = 5, seed: int = 0, max_rows:
 
 
 def measure(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed: int = 0, max_rows: int = 20000,
-            log=lambda msg: None) -> tuple[pd.DataFrame, dict]:
+            masked: bool = False, log=lambda msg: None) -> tuple[pd.DataFrame, dict]:
     """The three comparisons by event group (real_texts, sim_texts):
 
     - A: official descriptions against the writer's text of the same real events, from their
@@ -1181,29 +1337,97 @@ def measure(real: pd.DataFrame, sim: pd.DataFrame, folds: int = 5, seed: int = 0
       the engine misses, as the text shows it;
     - C: official descriptions against the writer's text of simulated events: both together.
 
-    Each game's texts are kept in one fold, and so are a simulated event's and the real
-    play's whose details it took (`real_game`): a real play can't be learned on one side and
-    met again, copied, on the other. Simulated texts without the real plays behind them are
-    compared as written from their logs alone (B against the real ones written so too).
-    Returns a table of AUCs (and their sd over folds) by group, and the word sequences that
-    most tell each side apart, by (group, comparison)."""
+    Names and team codes are left in (`masked`: taken out, `mask`). Each real game's texts are
+    kept in one fold with its replays', which name the same players; and a fold's texts are
+    left out of the others' training where they tell the same real play (`key`): a real play
+    is never learned on one side and met again, copied, on the other. Simulated texts without
+    the real plays behind them are compared as written from their logs alone (B against the
+    real ones written so too). Returns a table of AUCs (and their sd over folds) by group, and
+    the word sequences that most tell each side apart, by (group, comparison)."""
+    def texts(frame, cols):
+        out = frame.copy()
+        if masked:
+            for c in cols:
+                out[c] = [mask(t, o, e) for t, o, e in zip(frame[c], frame["offence"], frame["defence"])]
+        return out
+
+    real = texts(real, [c for c in ("official", "full", "log") if c in real])
+    sim = texts(sim, [c for c in ("full", "log") if c in sim])
     rows, words = [], {}
     full = "full" in sim
     for group, events in GROUPS.items():
         r, s = real[real["event"].isin(events)], sim[sim["event"].isin(events)]
         row = {"group": group, "real": len(r), "sim": len(s)}
-        fold = "sim:" + s["game"].astype(str)
-        if "real_game" in s:
-            fold = fold.where(s["real_game"].isna(), s["real_game"].astype(str))
+        fold = s["game"].astype(str).str.split("#").str[0]          # the real game it replays
+        keys = (r["key"], s["key"]) if "key" in r and "key" in s else (None, None)
         for name, (left, right) in COMPARISONS.items():
             if name == "A":
                 out = text_test(r[left], r[right], r["game"], r["game"], folds, seed, max_rows, paired=True)
             else:
                 if not full:
                     left, right = ("log" if left == "full" else left), "log"
-                out = text_test(r[left], s[right], r["game"].astype(str), fold, folds, seed, max_rows)
+                out = text_test(r[left], s[right], r["game"].astype(str), fold, folds, seed, max_rows,
+                                keys_a=keys[0], keys_b=keys[1])
             row[name], row[f"{name}_sd"] = out["auc"], out["auc_sd"]
             words[(group, name)] = (out["a"], out["b"])
         rows.append(row)
         log(f"{group}: A {row['A']:.3f}, B {row['B']:.3f}, C {row['C']:.3f}")
     return pd.DataFrame(rows).set_index("group"), words
+
+
+# ---------------------------------------------------------------------------- defenders' lines
+LINES = ("tackles", "sacks", "passes defended", "interceptions")
+
+
+def credits(frame: pd.DataFrame, column: str, names) -> pd.DataFrame:
+    """What each text of `frame` (real_texts or sim_texts) credits each defender with, as its
+    text reads: a tackle for each tackler named after a run, a catch, a scramble or a return,
+    a sack (shared out among those named), a pass defended and an interception. Each credit
+    has the player's team and role (position group and depth; names.Names) in the game, the
+    real one a simulated game replays; a name the game's players don't have has none."""
+    rows = []
+    for game, o, e, text in zip(frame["game"].astype(str), frame["offence"], frame["defence"], frame[column]):
+        if not isinstance(text, str) or not text:
+            continue
+        d = parse(text, o, e)
+        p = d["play"] or {}
+        found = []
+        kind = p.get("kind")
+        if kind == "sack":
+            who = MASK_NAME.findall(p.get("tk") or "")
+            found += [(w, "sacks", 1.0 / len(who)) for w in who]
+        elif kind in ("catch", "run", "scramble"):
+            found += [(w, "tackles", 1.0) for w in MASK_NAME.findall(p.get("tk") or "")]
+        if kind in ("incomplete", "pick"):
+            found += [(w, "passes defended", 1.0) for w in MASK_NAME.findall(p.get("defended") or "")]
+        if kind == "pick" and isinstance(p.get("interceptor"), str):
+            found.append((p["interceptor"], "interceptions", 1.0))
+        for k, f in d["after"]:
+            if k in ("carry", "lateral"):
+                found += [(w, "tackles", 1.0) for w in MASK_NAME.findall(f.get("tk") or "")]
+        real_game = game.split("#")[0]
+        for who, line, value in found:
+            at = names.resolve(real_game, who)
+            role = names.role(real_game, *at) if at else None
+            rows.append((game, at[0] if at else None, role[0] if role else None, role[1] if role else np.nan,
+                         line, value))
+    return pd.DataFrame(rows, columns=["game", "team", "group", "depth", "line", "value"])
+
+
+def defender_lines(real: pd.DataFrame, sim: pd.DataFrame, names, column: str = "full", top: int = 4) -> pd.DataFrame:
+    """Defenders' lines by role, real against simulated: each line (LINES) a team-game for each
+    defensive role (group and depth, the first `top` of each group; deeper ones together), from
+    the official text of the real games and the writer's of the simulated ones."""
+    out = {}
+    for side, frame, col in (("real", real, "official"), ("sim", sim, column)):
+        c = credits(frame, col, names)
+        team_games = 2 * frame["game"].nunique()
+        c = c[c["group"].isin(["DL", "LB", "CB", "S"])]
+        role = c["group"] + np.where(c["depth"] <= top, c["depth"].fillna(0).astype(int).astype(str), f"{top + 1}+")
+        out[side] = c.assign(role=role).pivot_table(index="role", columns="line", values="value", aggfunc="sum",
+                                                    fill_value=0.0) / team_games
+    table = pd.concat(out, axis=1).fillna(0.0)
+    table = table.reindex(columns=pd.MultiIndex.from_product([("real", "sim"), LINES]), fill_value=0.0)
+    table = table.swaplevel(axis=1).sort_index(axis=1, level=0, sort_remaining=False)
+    return table.reindex(columns=[(line, side) for line in LINES for side in ("real", "sim")]) \
+        .sort_values(("tackles", "real"), ascending=False)

@@ -801,3 +801,49 @@ def test_players_leave_the_games_as_they_were(fitted):
     with_players, _ = simulate(model, n, np.random.default_rng(9), on_play=box.on_play, on_try=box.on_try)
     without, _ = simulate(model, n, np.random.default_rng(9))
     assert all(np.array_equal(with_players[k], without[k]) for k in without)
+
+
+@needs_data
+def test_the_log_names_each_plays_players(fitted):
+    """The engine logs whom the player layer picked on each play (the passer, the receiver of
+    a thrown pass, the ball carrier) as the box score credits them; logging changes no draw."""
+    _, model = fitted
+    n = 60
+    relief = [{"player": f"qbr{s}", "position": "QB", "targets": 0.0, "carries": 0.3, "passer": False, "db": 1.0,
+               "game": g, "side": s} for g in range(n) for s in (0, 1)]
+    r = P.Rosters.from_frame(pd.concat([roster_rows(g, s) for g in range(n) for s in (0, 1)]
+                                       + [pd.DataFrame(relief)]), n)
+
+    def play(log_games):
+        box = P.Box(r, np.random.default_rng(3), exit_rate={})
+        stats, log = simulate(model, n, np.random.default_rng(4), log_games=log_games, on_play=box.on_play,
+                              on_try=box.on_try)
+        return box, stats, log
+    box, stats, log = play(n)
+    box0, stats0, _ = play(0)
+    assert all(np.array_equal(stats[k], stats0[k]) for k in stats)
+    assert all(np.array_equal(box.stats[k], box0.stats[k]) for k in P.STATS)
+    side = np.where(log["home_off"] == 1, 0, 1)
+    snaps = log["event"].isin(["pass", "run", "sack", "scramble"]).to_numpy()
+    # The quarterback in throws (the relief once he has left) and is named on every snap.
+    assert log["passer"][snaps].isin(["qb0", "qb1", "qbr0", "qbr1"]).all() and log["passer"][snaps].eq(
+        np.char.add("qb", side[snaps].astype(str))).mean() > 0.9
+    assert log["passer"][~snaps & (log["event"] != "two_point")].isna().all()
+
+    def counted(rows, column):
+        got = np.zeros(box.stats["targets"].shape)
+        for g, s, p in zip(log["game"][rows], side[rows], log[column][rows]):
+            got[int(g), s, list(r.player[int(g), s]).index(p)] += 1
+        return got
+    assert np.array_equal(counted(log["event"] == "pass", "passer"), box.stats["pass_att"])
+    thrown = (log["event"] == "pass") & log["receiver"].notna()
+    assert thrown.sum() > 0.9 * (log["event"] == "pass").sum()
+    assert np.array_equal(counted(thrown, "receiver"), box.stats["targets"])
+    assert np.array_equal(counted(thrown & (log["complete"] == 1), "receiver"), box.stats["receptions"])
+    assert np.array_equal(counted(log["event"].isin(["run", "scramble"]), "carrier"), box.stats["carries"])
+    assert (log["carrier"][(log["event"] == "pass") & (log["complete"] == 1)]
+            == log["receiver"][(log["event"] == "pass") & (log["complete"] == 1)]).all()
+    # A two-point try that succeeded: the passer and receiver of a pass, or the runner.
+    good = (log["event"] == "two_point") & (log["two_pt_good"] == 1)
+    assert good.sum() > 0 and (log["receiver"][good].notna() ^ log["carrier"][good].notna()).all()
+    assert log["passer"][good & log["receiver"].notna()].notna().all()
