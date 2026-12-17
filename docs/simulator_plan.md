@@ -6895,9 +6895,65 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
 
 ### Phase 6: the opponent field
 
-- Check the field generator against the real contest standings we have from several
-  weeks: stack rates, ownership, salary used and duplicate lineups. Adjust it where it
-  differs.
+Phases 1 to 5 made the games real; this phase checks the other half of a contest, the
+opponents. The weekly run grades every lineup against a simulated field of 118,849 opponents
+(`ffsim/field.py`). Each opponent's lineup is drawn around ETR's projected ownership, shaken by
+how far that projection usually misses. The field is made of four kinds of entrant (one entry,
+2–19, 20–149 and 150), each with its own stacking and its own share of optimizer-style lineups.
+It was fitted on the four November Flea Flickers (the kinds of entrant on 8 and 15 November,
+their stacking on all four) and hasn't been checked on a contest since. This phase measures it
+against real fields it wasn't fitted on, as phases 1 to 5 measured games: whether a classifier
+can tell a real lineup from a simulated one, and whether a lineup wins the same against each.
+It changes ffsim's field, not Scrimmage.
+
+The data are the standings DraftKings lets entrants download: every entry's lineup, and every
+player's ownership and points. They're kept in `data/raw/contests/`, not committed, since they
+hold entrants' usernames. This container holds two:
+- 6 December, final;
+- 13 December at 1:35 pm ET. The players of games not yet started still read "LOCKED" there, a
+  fifth of all roster spots, and their ownership isn't listed.
+
+The four November standings the field was fitted on aren't here. Each week added, the final
+13 December standings among them, lets every step be fitted on some weeks and checked on the
+others.
+
+Measured with `ffsim field-check` (step 1). It takes each week with standings and the
+projections as they stood at lock. It builds the field as the weekly run does, from the
+projected ownership and its four shaken versions, and again from the real ownership, to tell
+the builder's misses from ETR's. Then it compares:
+
+- how lineups are built, by kind of entrant: stack shapes and bring-backs, players from one team
+  and from one game, running backs with their quarterback and their defense, the flex, salary
+  left, each lineup's projection and ownership, and duplicates;
+- a classifier (gradient-boosted trees, each real entrant's lineups kept in one fold) that tries
+  to tell a real lineup from a simulated one, by kind of entrant, with the players named and
+  with only each lineup's shape, and what gives the simulated ones away;
+- what the field is for. Both fields are scored on the week's real points and on the same
+  simulated slates: the cash line, the top 1% and 0.1%, and the winning score. Then a fixed set
+  of lineups (the user's entries and a sample of real ones) is graded against the real field
+  and against the simulated one on those slates: ROI, top-1% rate and duplicates. Matching here
+  is what counts; the rest says why it doesn't.
+
+The phase has five steps, fixed now. What the measure shows beyond them goes to the known gaps.
+
+1. **The real fields, and the measure.** The standings and each week's projections at lock in
+   one place, and `ffsim field-check` as above.
+2. **Ownership as projected.** ETR's projected ownership against the real one, every week: by
+   position, salary and projection, and how much a team's or a game's players miss together
+   (a game the field crowds into). Then whether the four shaken versions spread as the real
+   misses do. Shake it as it really misses.
+3. **Stacks, games and pairs.** Which players real lineups put together, real against
+   simulated: stack shapes by quarterback, bring-backs, three or more players from one game,
+   running backs with their quarterback, and how much more often each pair of players appears
+   together than their ownership alone would give. Refit the stacking and pairing weights, and
+   add what's missing (building around one game: the top end the README's known gaps name).
+4. **How well entrants build.** Each kind's spread of lineup projections and ownership, the
+   salary it leaves, its weakest lineups (players ruled out, swaps not made), its share of
+   optimizer-style lineups and the duplicates they make across entrants. Refit the kinds on
+   every week.
+5. **Entrants, not entries.** One entrant's lineups as a set: the same lineup entered more than
+   once, exposures, and the cores a 150-lineup set shares. Draw each entrant's lineups together
+   if that changes the payout lines or our lineups' grades.
 
 ### Phase 7: use it for the slate
 
