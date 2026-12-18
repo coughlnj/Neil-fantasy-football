@@ -36,7 +36,15 @@ STACKS = [("QB", "WR1"), ("QB", "WR1", "WR2"), ("QB", "WR1", "TE1"), ("QB", "WR1
           # with the quarterback's own lead back: the whole offence has to score
           ("QB", "RB1"), ("QB", "RB1", "WR1"), ("QB", "RB1", "WR1", "WR2"), ("QB", "RB1", "WR1", "TE1"),
           ("QB", "RB1", "WR1", "WR2", "TE1"), ("QB", "RB1", "WR1", "WR2", "WR3")]
-LEVELS = (0.10, 0.50, 0.90, 0.99)
+LEVELS = (0.10, 0.50, 0.90, 0.99)     # the percentiles of each player's range kept and scored
+
+
+def quantile_score(q: np.ndarray, actual: np.ndarray, level: float) -> np.ndarray:
+    """The quantile (pinball) score of a simulated percentile q at `level` against the actual
+    value: lower is better, and on average it is lowest at the true percentile. For the 99th,
+    a real score above q costs 0.99 a point and one below it 0.01."""
+    q, actual = np.asarray(q, dtype=float), np.asarray(actual, dtype=float)
+    return np.where(actual >= q, level * (actual - q), (1 - level) * (q - actual))
 
 
 def roles(slate: pd.DataFrame) -> pd.Series:
@@ -79,9 +87,10 @@ def score_week(slate: pd.DataFrame, actual: pd.Series, scores: np.ndarray, engin
     base = {"engine": engine, "season": season, "week": week}
     p = pit(scores, y)
     extra = ["qb_link"] if "qb_link" in slate else []
-    players = slate[["gsis_id", "name", "position", "team", "mean", *extra]].assign(
+    levels = np.quantile(scores, LEVELS, axis=1)
+    players = slate[["gsis_id", "name", "position", "team", "game", "mean", *extra]].assign(
         role=role, actual=y, crps=crps(scores, y), pit=p, sim_mean=scores.mean(axis=1), sim_sd=scores.std(axis=1),
-        **base)[played]
+        **{f"q{round(100 * level)}": levels[k] for k, level in enumerate(LEVELS)}, **base)[played]
 
     z = normal_scores(scores)
     z_actual = ndtri(np.clip(p, 0.5 / n, 1 - 0.5 / n))
@@ -257,9 +266,16 @@ def report(out_dirs) -> dict:
 
     def coverage(frame: pd.DataFrame) -> pd.Series:
         q = frame["pit"]
-        return pd.Series({"n": len(frame), "crps": frame["crps"].mean(),
-                          "below 10th %": 100 * (q < 0.10).mean(), "below median %": 100 * (q < 0.50).mean(),
-                          "above 90th %": 100 * (q > 0.90).mean(), "above 99th %": 100 * (q > 0.99).mean()})
+        out = {"n": len(frame), "crps": frame["crps"].mean(),
+               "below 10th %": 100 * (q < 0.10).mean(), "below median %": 100 * (q < 0.50).mean(),
+               "above 90th %": 100 * (q > 0.90).mean(), "above 99th %": 100 * (q > 0.99).mean()}
+        for level in LEVELS:        # the players' own percentiles, kept since phase 7 step 4
+            column = f"q{round(100 * level)}"
+            kept = frame[column].notna() if column in frame else None
+            if kept is not None and kept.any():
+                out[f"quantile score {column}"] = quantile_score(frame.loc[kept, column], frame.loc[kept, "actual"],
+                                                                 level).mean()
+        return pd.Series(out)
 
     by_position = players.groupby(["position", "engine"]).apply(coverage).unstack("engine")
     overall = players.groupby("engine").apply(coverage)

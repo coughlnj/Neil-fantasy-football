@@ -7,8 +7,8 @@ import pytest
 from ffsim.history import defence_games, dk_points
 from ffsim.ids import match_players, normalise
 from ffsim.pbp.slate import attach_ids
-from ffsim.walkforward import (crps, moneyline_check, normal_scores, pit, projection_files, real_slate, roles,
-                               score_week)
+from ffsim.walkforward import (crps, moneyline_check, normal_scores, pit, projection_files, quantile_score,
+                               real_slate, report, roles, score_week)
 
 
 def stats_row(**values):
@@ -87,6 +87,35 @@ def test_roles_and_weekly_scoring():
     assert pairs[pairs["pair"] == "QB-TE1"]["team"].tolist() == ["A"]   # H's tight end did not play
     assert set(stacks["stack"]) >= {"QB+WR1+WR2", "QB+WR1+oWR1"}
     assert stacks["pit"].between(0, 1).all()
+
+
+def test_each_players_percentiles_kept_and_scored(tmp_path):
+    rng = np.random.default_rng(4)
+    y = rng.standard_normal(200000)
+    grid = np.linspace(1.8, 2.9, 23)
+    # The quantile score is lowest at the true 99th percentile, 2.3263 for a standard normal.
+    best = grid[np.argmin([quantile_score(q, y, 0.99).mean() for q in grid])]
+    assert best == pytest.approx(2.3263, abs=0.06)
+    # A real score above the 99th costs 0.99 a point, one below it 0.01.
+    assert np.allclose(quantile_score([2.0, 2.0], [3.0, 1.0], 0.99), [0.99, 0.01])
+
+    slate = toy_slate()
+    scores = slate["mean"].to_numpy(float)[:, None] + 4 * rng.standard_normal((len(slate), 3000))
+    actual = slate["mean"].astype(float) + 5.0
+    actual.iloc[3] = np.nan
+    players, pairs, stacks = score_week(slate, actual, scores, "default", 2026, 14)
+    played = actual.notna().to_numpy()
+    assert np.allclose(players["q99"], np.quantile(scores[played], 0.99, axis=1))
+    assert np.allclose(players["q10"], np.quantile(scores[played], 0.10, axis=1))
+    assert set(players["game"]) == {"A v H"}
+    for name, frame in (("players", players), ("pairs", pairs), ("stacks", stacks)):
+        frame.to_csv(tmp_path / f"{name}.csv", index=False)
+    overall = report(str(tmp_path))["overall"]
+    assert overall.loc["default", "quantile score q99"] == pytest.approx(
+        quantile_score(players["q99"], players["actual"], 0.99).mean())
+    # A run from before the percentiles were kept still reports, without their scores.
+    players.drop(columns=["q10", "q50", "q90", "q99"]).to_csv(tmp_path / "players.csv", index=False)
+    assert "quantile score q99" not in report(str(tmp_path))["overall"]
 
 
 def test_a_real_slates_other_quarterbacks_are_not_its_qb():

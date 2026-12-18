@@ -33,8 +33,9 @@ python -m scrimmage describe --out out/describe
 ffsim walkforward --seasons 2023 2025 --engines default hybrid scrimmage --out out/wf
                                              # slates on past weeks (phase 4; about 80 minutes a season)
 ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmage \
-    --projections data/raw/projections --out out/wf_etr
-                                             # ETR's real slates, once played (phase 4 step 4)
+    --projections data/raw/projections --qb-links --team-spread --out out/wf_etr
+                                             # ETR's real slates, once played (phase 4 step 4;
+                                             # about 13 minutes)
 ffsim field-check data/raw/contests/2026-12-06_198386147.csv
                                              # the opponent field against a real contest's
                                              # (phase 6; 15-20 minutes a week)
@@ -44,6 +45,8 @@ ffsim field-check --ownership-only data/raw/contests/*.csv
 ffsim replay --out out/replay                # every simulator's grades against real finishes, on
                                              # every played week with ETR's projections (phase 7;
                                              # 10-12 minutes a week)
+ffsim verdict                                # phase 7's rule on the replays and ETR's slates:
+                                             # whether Scrimmage stays in the usual weekly run
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
@@ -143,7 +146,9 @@ known before the week and grades lineups as the weekly run does. Each lineup's r
 then scores the grades: real lineups where the contest's final standings are kept, and lineups
 drawn from the weekly run's field. It reports each simulator's top fifth and top 2% (how often
 they finished in the top 1%, and their ROI), the log score of its top-1% and cash chances
-against a constant chance, and where two simulators disagree (see phase 7).
+against a constant chance, and where two simulators disagree (see phase 7). `ffsim verdict`
+takes phase 7's rule on the replays and the walk-forward on ETR's slates: it put Scrimmage in
+the usual weekly run.
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -8049,7 +8054,7 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
      correlation 0.88). Each step was fitted on one week. The final 13 December standings and
      November's would refit steps 2 to 4 on some weeks and check them on the others.
 
-### Phase 7: use it for the slate
+### Phase 7: use it for the slate (done; step 3's run on the next slate waits for its projections)
 
 Phases 1 to 6 made the games, the players, the slates and the opponents real. This phase puts
 Scrimmage to work on the slate: in `ffsim simulate` and in the weekly run beside the default
@@ -8390,7 +8395,7 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
    that does best on average (`compare_week_sets`). `ffsim grade`, `ask` and `live` take its
    simulation file as they take the others'. It is rehearsed on 13 December's last projections
    (`2026-12-13_v5.csv`), then run on the next slate whose projections come in. The usual run
-   (`both`) waits for step 4.
+   (`both`) waited for step 4, which put Scrimmage in it.
    - **The weekly run.**
      - `--engine all` runs the default, hybrid and play-by-play simulators, then Scrimmage
        (`out/week/scrimmage/`). `--engine scrimmage` runs Scrimmage alone. The usual run is as
@@ -8475,7 +8480,11 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
      - The run on the next slate, 20 December, once its projections come in.
      - `ffsim live` could play the games not yet started with Scrimmage. Those under way would
        stay with the default simulator.
-4. **The verdict.** Two tests, against the current two simulators:
+4. **The verdict.** Done on the weeks on hand: Scrimmage joins the usual run, and neither
+   current simulator leaves. `ffsim week` now runs the default and hybrid simulators and
+   Scrimmage (`--engine usual`, the default). `--engine both` is the usual run before it. The
+   verdict is taken again as standings and played weeks come in (`ffsim verdict`). Two tests,
+   against the current two simulators:
    - the walk-forward on every week ETR's projections are kept for, once played (weeks 10 to
      14 now, and each week after);
    - the replays on every contest with final standings (6 December now; 13 December's and
@@ -8492,6 +8501,122 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
 
    The verdict is taken on the weeks on hand once steps 1 to 3 are done. It is taken again as
    standings and played weeks come in, and the usual run changes only by the rule.
+   - **How the rule is read** (`ffsim verdict`, `replay.verdict`).
+     - The replayed weeks are weeks 10 to 14 of 2026 with drawn lineups, and week 13 (6
+       December) with real ones too. A week replayed with both counts once, as the average of
+       its two scores: its lineups win or lose on the same points, so two sets of one week
+       aren't two weeks. That makes five weeks.
+     - Each standard error is of a difference, Scrimmage's score less a current simulator's.
+       For the replays it is week by week. For the walk-forward it is player-game by
+       player-game, with the players of one game moving together (52 games).
+     - The best calibrated tops are the 99th percentiles with the lowest quantile score. A
+       real score costs 0.99 for each point it lands above the 99th percentile and 0.01 for
+       each point below it, averaged over the player-games.
+     - The rule's two parts stand apart. A current simulator leaves if Scrimmage beats it by
+       more than two standard errors, whether Scrimmage joins or not.
+     - Read otherwise, the verdict is the same:
+       - counting each replay as a week of its own (six), Scrimmage is 0.01 ± 0.21 above the
+         hybrid and 0.37 ± 0.22 above the default (1.7 standard errors);
+       - on drawn lineups alone, it is 0.05 ± 0.25 below the hybrid and 0.27 ± 0.23 above the
+         default.
+   - **The walk-forward**, run again with the code as it is now: `ffsim walkforward --seasons
+     2026 --weeks 10 14 --engines default hybrid scrimmage --projections data/raw/projections
+     --qb-links --team-spread --out out/wf_etr` (3,000 simulations a week, 13 minutes). It now
+     keeps each player's 10th, 50th, 90th and 99th percentiles (`q10` to `q99` in
+     `players.csv`) and reports their quantile scores (`walkforward.quantile_score`).
+
+     | Each player's real points (1,259 player-games, 52 games) | Default | Hybrid | Scrimmage |
+     |-|-:|-:|-:|
+     | CRPS | 2.868 | 2.872 | 2.867 |
+     | Above the 99th percentile (ideally 1%) | 4.85% | 3.18% | 2.07% |
+     | Quantile score, 99th percentile | 0.314 | 0.278 | 0.237 |
+     | – over Scrimmage's (± se) | +0.076 ± 0.016 | +0.041 ± 0.011 | |
+     | – 10th, median, 90th | 0.654, 2.014, 1.201 | 0.661, 2.000, 1.196 | 0.655, 2.000, 1.200 |
+
+     - The scores match phase 4 step 4's (0.314, 0.279 and 0.239), which scored the draws
+       apart from the walk-forward, on 1,272 player-games.
+     - Scrimmage's tops are the best calibrated, 3.7 standard errors better than the
+       hybrid's.
+     - Its 99th percentiles score best for quarterbacks, running backs, wide receivers and
+       tight ends. For defences the default's do (0.149, against 0.170 for the hybrid and
+       0.164 for Scrimmage), though no defence scored above any simulator's 99th.
+   - **The replays**, step 1's (`out/replay`), as they stand. The top-1% log score (x1000,
+     against a constant chance; higher is better):
+
+     | Week | Default | Hybrid | Scrimmage |
+     |-|-:|-:|-:|
+     | 10 (15 November) | +0.76 | +1.31 | +1.46 |
+     | 11 (22 November) | −0.50 | −0.03 | −1.00 |
+     | 12 (29 November) | −1.07 | −1.55 | −1.06 |
+     | 13 (6 December): drawn, real, the week | −2.63, −2.13, −2.38 | −2.04, −1.58, −1.81 | −1.90, −1.26, −1.58 |
+     | 14 (13 December) | −0.58 | −0.12 | −0.18 |
+     | Average | −0.75 | −0.44 | −0.47 |
+
+     Scrimmage beats the hybrid in three weeks of five and the default in four.
+   - **The verdict.**
+     - Scrimmage's log score is 0.03 ± 0.25 below the hybrid's, the better current
+       simulator's: no more than one standard error below it. Its 99th percentiles score
+       best. So Scrimmage joins the usual run.
+     - It beats the default by 0.28 ± 0.24, 1.2 standard errors, and trails the hybrid, so
+       neither leaves. The hybrid beats the default by 0.32 ± 0.20.
+     - Joining says Scrimmage ranks lineups as well as the better current simulator does, as
+       far as five weeks can tell, and has the best calibrated tops. It doesn't say Scrimmage
+       ranks them better. No simulator's top-1% chances beat a constant chance yet.
+   - **The usual run.**
+     - `ffsim week` without `--engine` runs the default and hybrid simulators and Scrimmage
+       (`WEEK_ENGINES["usual"]` in `cli.py`). It grades the three sets on every simulator's
+       fresh slates against one field, and ranks the set that does best on average, as step
+       3's run did with four. Without its data the run skips Scrimmage with a note.
+     - `--engine both` runs the default and hybrid simulators alone, the usual run before.
+       `--engine all` adds the play-by-play simulator.
+     - Rehearsed on 13 December's last projections without `--seed`, as the usual run goes:
+       `ffsim week 2026-12-13_v5.csv --entries DKEntries_2026-12-10.csv`, with the weekly
+       defaults and the opponent fields kept apart from earlier runs'. Each set on each
+       simulator's fresh slates against one field, expected ROI (adjusted):
+
+       | Set | Default | Hybrid | Scrimmage | Average |
+       |-|-:|-:|-:|-:|
+       | Default | +40% | +29% | +25% | +31% |
+       | Hybrid | +35% | +93% | +21% | +50% |
+       | Scrimmage | +36% | +38% | +43% | +39% |
+
+     - The hybrid set did best on average, as in step 3's rehearsal. Its ranking filled every
+       open entry, leaving the one already holding a lineup as it was.
+     - The Scrimmage set came second on average and first on Scrimmage's own slates. In step
+       3's rehearsal it came third there. Two picks on one simulator differ by 6 to 19 points
+       (step 2), so one slate says little about the sets.
+     - It took 39 minutes, with 3.0 GB at the peak, during Scrimmage's runs:
+       - 13 for the default simulator's part, building its pick's field and the grading field;
+       - 8 for the hybrid's, building its pick's field;
+       - 17 for Scrimmage's, building its pick's field, with 5.4 and 3.4 minutes for its two
+         runs;
+       - 2 for the comparison.
+     - `--engine both` took 33 minutes on this slate two days before, and the same two parts
+       took 21 here: timings move with the machine. Scrimmage's part took 17 of the 39
+       minutes.
+   - **Tests.**
+     - `tests/test_history.py`: each player's percentiles, kept and scored. The quantile score
+       is lowest at a normal's true 99th percentile, `score_week` keeps the percentiles, and
+       the report scores them. A walk-forward run before they were kept still reports.
+     - `tests/test_replay.py`: the rule on made-up weeks and walk-forwards.
+       - Level with the hybrid and with the best tops, Scrimmage joins, and a default it
+         beats by far leaves.
+       - With the worst tops it stays an option, and the default leaves all the same.
+       - More than one standard error below the hybrid, nothing changes.
+       - `ffsim verdict` prints and saves the verdict.
+     - `tests/test_ffsim.py`: the usual run's three simulators, `both` and `all`, and a
+       simulator skipped without its data.
+     - The full suite passes (299 tests).
+   - **What's left: taking it again.**
+     - When 13 December's final standings come, delete `out/replay/2026-14.csv.gz`, so that
+       `ffsim replay` replays week 14 with the real lineups too. Then run `ffsim verdict`.
+     - November's standings add real lineups to weeks 10 to 12, which have ETR's projections
+       kept (delete those weeks' files first). 8 November has no projections kept, so it can't
+       be replayed.
+     - Each week played: keep its projections at lock in `data/raw/projections` and refresh
+       the nflverse data. Then run the walk-forward with the new week (`--weeks 10 N`; weeks
+       done are kept) and `ffsim replay` (weeks replayed are kept), then `ffsim verdict`.
+     - If the rule changes the usual run, `WEEK_ENGINES["usual"]` changes with it.
 
 ## Data
 

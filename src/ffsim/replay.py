@@ -308,6 +308,96 @@ def disagreements(tables: pd.DataFrame, engines, fee: float) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+CURRENT = ("default", "hybrid")     # the weekly run's usual simulators when phase 7's rule was fixed
+TOP1 = "log score gain, top 1% (x1000)"
+NAMES = {"default": "the default simulator", "hybrid": "the hybrid simulator", "scrimmage": "Scrimmage"}
+
+
+def week_scores(by_week: pd.DataFrame, column: str = TOP1) -> pd.DataFrame:
+    """Each simulator's score by week (rows: season and week; columns: simulators), from
+    summary()'s by_week table. A week replayed with both sets of lineups, real and drawn, counts
+    once, as their average: its lineups win or lose on the same points."""
+    return by_week.groupby(["season", "week", "engine"])[column].mean().unstack("engine")
+
+
+def clustered(d: pd.Series, groups=None) -> tuple[float, float, int]:
+    """The mean of d, its standard error with the rows of one group moving together (by default
+    each row its own), and how many groups."""
+    d = pd.Series(d).dropna()
+    g = pd.Series(np.arange(len(d)) if groups is None else np.asarray(pd.Series(groups).loc[d.index]), index=d.index)
+    mean = float(d.mean())
+    per = (d - mean).groupby(g).sum()
+    k = len(per)
+    se = float(np.sqrt(k / (k - 1) * (per ** 2).sum()) / len(d)) if k > 1 else np.nan
+    return mean, se, k
+
+
+def verdict(by_week: pd.DataFrame, players: pd.DataFrame, new: str = "scrimmage", current=CURRENT) -> dict:
+    """Phase 7 step 4's rule (the Scrimmage plan), fixed before it was first taken:
+    - `new` joins the weekly run's usual simulators if its top-1% log score, averaged over the
+      replayed weeks, is no more than one standard error below the better current simulator's,
+      and its 99th percentiles score best in the walk-forward (the quantile score);
+    - a current simulator leaves the usual run if `new` beats its score by more than two
+      standard errors;
+    - otherwise `new` stays an option (`ffsim week --engine all`).
+    `by_week` is summary()'s table, `players` the walk-forward's (walkforward.score_week, with
+    each player's percentiles). Each standard error is of a difference: week by week for the
+    replays, and for the walk-forward with a game's players moving together. Returns the scores
+    (`table`), the differences (`gaps`), the weeks' scores (`weekly`), whether `new` joins, who
+    leaves, and the verdict in words (`lines`)."""
+    from .walkforward import quantile_score
+
+    weekly = week_scores(by_week)
+    engines = [*current, new]
+    missing = [e for e in engines if e not in weekly]
+    if missing:
+        raise ValueError(f"no replays of {', '.join(missing)}")
+    if "q99" not in players or players["q99"].isna().all():
+        raise ValueError("the walk-forward kept no percentiles (q99): run it again")
+    kept = players.dropna(subset=["q99"])
+    kept = kept.assign(qs=quantile_score(kept["q99"], kept["actual"], 0.99))
+    wide = kept.pivot_table(index=["season", "week", "game", "gsis_id"], columns="engine", values="qs")
+    missing = [e for e in engines if e not in wide]
+    if missing:
+        raise ValueError(f"no walk-forward of {', '.join(missing)}")
+    games = wide.index.to_frame(index=False)[["season", "week", "game"]].astype(str).agg(" ".join, axis=1)
+    games.index = wide.index
+    score, tops = weekly[engines].mean(), wide[engines].mean()
+    table = pd.DataFrame({"top-1% log score (x1000)": score, "replayed weeks": weekly[engines].notna().sum(),
+                          "99th percentile's quantile score": tops, "player-games": wide[engines].notna().sum()})
+    gaps, rows = {}, []
+    for engine in current:
+        log_gap = clustered(weekly[new] - weekly[engine])
+        top_gap = clustered(wide[new] - wide[engine], games)
+        gaps[engine] = log_gap
+        rows.append({"against": engine, "log score, new over it": log_gap[0], "se": log_gap[1], "weeks": log_gap[2],
+                     "quantile score, new over it": top_gap[0], "quantile se": top_gap[1], "games": top_gap[2]})
+    best = max(current, key=lambda e: score[e])
+    lead, se, weeks = gaps[best]
+    near = bool(lead >= -se)
+    best_tops = bool(all(tops[new] < tops[e] for e in current))
+    joins = near and best_tops
+    leaves = [e for e in current if gaps[e][0] > 2 * gaps[e][1]]
+    name = NAMES.get(new, new)
+    first = name[0].upper() + name[1:]
+    lines = [f"Top-1% log score over {weeks} replayed weeks (x1000, against a constant chance): "
+             + ", ".join(f"{NAMES.get(e, e)} {score[e]:+.2f}" for e in engines) + ".",
+             f"{first} is {abs(lead):.2f} ± {se:.2f} {'above' if lead >= 0 else 'below'} {NAMES.get(best, best)}, "
+             f"the better current one: {'no more' if near else 'more'} than one standard error below it.",
+             f"Its 99th percentiles in the walk-forward score {tops[new]:.3f}, against "
+             + " and ".join(f"{tops[e]:.3f} for {NAMES.get(e, e)}" for e in current)
+             + (": the best." if best_tops else ": not the best."),
+             f"So {name} {'joins the usual run' if joins else 'stays an option (ffsim week --engine all)'}."]
+    for engine in current:
+        d, s, _ = gaps[engine]
+        lines.append(f"{NAMES.get(engine, engine)[0].upper() + NAMES.get(engine, engine)[1:]} "
+                     f"{'leaves the usual run' if engine in leaves else 'stays'}: {name} "
+                     f"{'beats' if d >= 0 else 'trails'} it by {abs(d):.2f} ± {s:.2f}, "
+                     f"{abs(d) / s:.1f} standard errors" + (" (more than two)." if engine in leaves else "."))
+    return {"table": table, "gaps": pd.DataFrame(rows), "weekly": weekly, "joins": joins, "leaves": leaves,
+            "lines": lines}
+
+
 def run(projections_dir: str, out_dir: str, settings: dict, contest: Contest, engines=ENGINES,
         weeks: list[tuple[int, int]] | None = None, contests_dir: str | None = "data/raw/contests",
         entries_dir: str | None = "data/raw/dkentries", n_sims: int = 20000, sample: int = 20000, seed: int = 1,

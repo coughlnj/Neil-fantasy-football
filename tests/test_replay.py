@@ -237,3 +237,84 @@ def test_replay_summary_from_saved_weeks(tmp_path, capsys):
     assert list(paired["engine"]) == ["scrimmage - default"]
     assert paired["log score gain, top 1% (x1000)"].iloc[0] > 0
     assert (out / "overall.csv").exists() and (out / "disagree.csv").exists()
+
+
+def verdict_inputs(scrimmage_over_hybrid, default_under_scrimmage, tops):
+    """A replay by_week table for weeks 10 to 14 (week 13 replayed with real lineups too) and a
+    walk-forward's players, with each simulator's 99th percentile set to `tops`."""
+    hybrid = np.array([1.0, 0.5, -0.2, 0.8, 0.3])
+    scrimmage = hybrid + np.asarray(scrimmage_over_hybrid)
+    default = scrimmage - np.asarray(default_under_scrimmage)
+    rows = []
+    for i, week in enumerate(range(10, 15)):
+        for engine, score in (("default", default), ("hybrid", hybrid), ("scrimmage", scrimmage)):
+            rows.append({"season": 2026, "week": week, "set": "drawn", "engine": engine, R.TOP1: score[i]})
+            if week == 13:      # the real lineups score 1 more: the week counts once, at 0.5 over its drawn ones
+                rows.append({"season": 2026, "week": week, "set": "real", "engine": engine, R.TOP1: score[i] + 1})
+    rng = np.random.default_rng(5)
+    games = [(week, f"G{g}") for week in range(10, 15) for g in range(12)]
+    actual = 10 + 3 * rng.standard_normal(len(games) * 8)
+    players = pd.DataFrame([{"engine": engine, "season": 2026, "week": week, "game": game, "gsis_id": f"{game}-{p}",
+                             "actual": actual[8 * k + p], "q99": tops[engine]}
+                            for engine in tops for k, (week, game) in enumerate(games) for p in range(8)])
+    return pd.DataFrame(rows), players
+
+
+def test_the_verdict_by_the_rule():
+    calibrated = {"default": 14.0, "hybrid": 15.5, "scrimmage": 17.0}   # the true 99th of N(10, 3) is 16.98
+    # Scrimmage level with the hybrid and the best tops: it joins; the default, beaten by far more
+    # than two standard errors, leaves.
+    by_week, players = verdict_inputs([0.1, -0.05, 0.05, -0.1, 0.02], [1.0, 1.1, 0.9, 1.05, 0.95], calibrated)
+    out = R.verdict(by_week, players)
+    assert out["weekly"].loc[(2026, 13), "hybrid"] == pytest.approx(0.8 + 0.5)
+    assert out["weekly"].loc[(2026, 12), "hybrid"] == pytest.approx(-0.2)
+    assert out["table"].loc["hybrid", "top-1% log score (x1000)"] == pytest.approx((1.0 + 0.5 - 0.2 + 1.3 + 0.3) / 5)
+    assert out["table"].loc["scrimmage", "replayed weeks"] == 5 and out["table"]["player-games"].eq(480).all()
+    tops = out["table"]["99th percentile's quantile score"]
+    assert tops["scrimmage"] < tops["hybrid"] < tops["default"]
+    gaps = out["gaps"].set_index("against")
+    assert gaps.loc["hybrid", "log score, new over it"] == pytest.approx(0.004)
+    d = np.array([0.1, -0.05, 0.05, -0.1, 0.02])
+    assert gaps.loc["hybrid", "se"] == pytest.approx(d.std(ddof=1) / np.sqrt(5))
+    assert gaps.loc["hybrid", "weeks"] == 5 and gaps.loc["hybrid", "games"] == 60
+    assert out["joins"] and out["leaves"] == ["default"]
+    assert "So Scrimmage joins the usual run." in out["lines"]
+    assert any(line.startswith("The default simulator leaves the usual run") for line in out["lines"])
+    assert any(line.startswith("The hybrid simulator stays") for line in out["lines"])
+
+    # The same replays with Scrimmage's tops the worst: it doesn't join. The rule's two parts are
+    # apart, so the default leaves all the same.
+    worst = {"default": 17.0, "hybrid": 15.5, "scrimmage": 14.0}
+    out = R.verdict(*verdict_inputs([0.1, -0.05, 0.05, -0.1, 0.02], [1.0, 1.1, 0.9, 1.05, 0.95], worst))
+    assert not out["joins"] and out["leaves"] == ["default"]
+    assert "So Scrimmage stays an option (ffsim week --engine all)." in out["lines"]
+
+    # Scrimmage more than one standard error below the hybrid, and level with the default: it
+    # stays an option and nothing leaves.
+    out = R.verdict(*verdict_inputs([-0.5, -0.6, -0.4, -0.55, -0.45], [-0.2, 0.3, -0.1, 0.1, -0.15], calibrated))
+    assert not out["joins"] and out["leaves"] == []
+    assert any("more than one standard error below it" in line for line in out["lines"])
+
+    with pytest.raises(ValueError, match="no replays of scrimmage"):
+        R.verdict(by_week[by_week["engine"] != "scrimmage"], players)
+    with pytest.raises(ValueError, match="run it again"):
+        R.verdict(by_week, players.drop(columns="q99"))
+
+
+def test_the_verdict_command(tmp_path, capsys):
+    from ffsim.cli import main
+
+    by_week, players = verdict_inputs([0.1, -0.05, 0.05, -0.1, 0.02], [0.1, 0.3, -0.2, 0.2, 0.0],
+                                      {"default": 14.0, "hybrid": 15.5, "scrimmage": 17.0})
+    replay, wf = tmp_path / "replay", tmp_path / "wf"
+    replay.mkdir()
+    wf.mkdir()
+    by_week.to_csv(replay / "by_week.csv", index=False)
+    with pytest.raises(SystemExit, match="ffsim walkforward"):
+        main(["verdict", "--replay", str(replay), "--walkforward", str(wf)])
+    players.to_csv(wf / "players.csv", index=False)
+    main(["verdict", "--replay", str(replay), "--walkforward", str(wf)])
+    printed = capsys.readouterr().out
+    assert "So Scrimmage joins the usual run." in printed and "The default simulator stays" in printed
+    assert "99th percentile's quantile score" in printed and "±" in printed
+    assert (replay / "verdict.txt").read_text().splitlines()[-3] == "So Scrimmage joins the usual run."

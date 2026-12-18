@@ -25,6 +25,10 @@ from .simulate import fit_report, load_simulation, save_simulation, simulate_sla
 
 HYBRID_PROFILE = "data/fitted/hybrid_profile.json"
 FIELD_CACHE = "out/.field_cache"     # opponent fields kept between commands on the same slate
+# The weekly run's simulators by --engine. Scrimmage joined the usual run by phase 7's rule (the
+# Scrimmage plan, step 4: `ffsim verdict`); `both` is the usual run before it.
+WEEK_ENGINES = {"usual": ["classic", "hybrid", "scrimmage"], "both": ["classic", "hybrid"],
+                "all": ["classic", "hybrid", "pbp", "scrimmage"]}
 
 
 def with_team_spread(scores, players, settings):
@@ -839,6 +843,23 @@ def compare_week_sets(args, engines: list[str], names: dict, note, step) -> None
     note(f"  Upload file for every open entry, best lineups first: {upload}")
 
 
+def week_engines(args, note) -> list:
+    """The simulators of a weekly run (`--engine`, by WEEK_ENGINES), less any whose data are
+    missing, each skipped with a note."""
+    engines = list(WEEK_ENGINES.get(args.engine, [args.engine]))
+    if "pbp" in engines and not os.path.isdir(args.pbp_data):
+        engines.remove("pbp")
+        note(f"Skipping the play-by-play simulator: no data in {args.pbp_data} (run scripts/fetch_pbp.py).")
+    if "hybrid" in engines and not os.path.exists(args.profile):
+        engines.remove("hybrid")
+        note(f"Skipping the hybrid simulator: no profile at {args.profile} (run ffsim fit-hybrid).")
+    if "scrimmage" in engines and not (os.path.isdir(args.pbp_data) and os.path.isdir(args.nflverse_data)):
+        engines.remove("scrimmage")
+        note(f"Skipping Scrimmage: it needs play-by-play data in {args.pbp_data} and nflverse data in "
+             f"{args.nflverse_data} (run scripts/fetch_pbp.py and scripts/fetch_nflverse.py).")
+    return engines
+
+
 def cmd_week(args) -> None:
     """The whole weekly run for one projections file."""
     import contextlib
@@ -879,18 +900,7 @@ def cmd_week(args) -> None:
             print(moved.round(2).to_string(index=False) if len(moved) else f"No projection moved by {args.min_change} points or more.")
             note(f"{len(moved)} players' projections moved by {args.min_change:g}+ points since the previous file.")
 
-        engines = {"both": ["classic", "hybrid"],
-                   "all": ["classic", "hybrid", "pbp", "scrimmage"]}.get(args.engine, [args.engine])
-        if "pbp" in engines and not os.path.isdir(args.pbp_data):
-            engines.remove("pbp")
-            note(f"Skipping the play-by-play simulator: no data in {args.pbp_data} (run scripts/fetch_pbp.py).")
-        if "hybrid" in engines and not os.path.exists(args.profile):
-            engines.remove("hybrid")
-            note(f"Skipping the hybrid simulator: no profile at {args.profile} (run ffsim fit-hybrid).")
-        if "scrimmage" in engines and not (os.path.isdir(args.pbp_data) and os.path.isdir(args.nflverse_data)):
-            engines.remove("scrimmage")
-            note(f"Skipping Scrimmage: it needs play-by-play data in {args.pbp_data} and nflverse data in "
-                 f"{args.nflverse_data} (run scripts/fetch_pbp.py and scripts/fetch_nflverse.py).")
+        engines = week_engines(args, note)
         common = (["--config", args.config] if args.config else []) + (["--seed", str(args.seed)] if args.seed is not None else [])
         # Every grading below meets one opponent field (built once, then reused): each set on its
         # fresh slates, your own lineups and, at the end, the sets against each other.
@@ -1074,7 +1084,8 @@ def cmd_walkforward(args) -> None:
     tables = walkforward.report([args.out] + (args.also or []))
     titles = {
         "overall": "Each player's actual score against his simulated range (ideal: 10% below the 10th percentile, "
-                   "50% below the median, 10% above the 90th, 1% above the 99th; lower crps is better)",
+                   "50% below the median, 10% above the 90th, 1% above the 99th; lower crps and quantile scores "
+                   "are better)",
         "by_position": "The same, by position",
         "pairs": "How pairs of players move together: simulated correlation against the real one across games "
                  "(on a normal scale; a leading o = the opponent)",
@@ -1118,6 +1129,34 @@ def cmd_replay(args) -> None:
     print("\nWhere two simulators disagree: lineups only one of them rates in its top fifth, over every week:\n")
     print(result["disagree"].round(2).to_string(index=False))
     print(f"\nBy week: {args.out}/by_week.csv; each week's lineups and grades: {args.out}/SEASON-WEEK.csv.gz")
+
+
+def cmd_verdict(args) -> None:
+    """Phase 7's rule (the Scrimmage plan, step 4): does Scrimmage join the weekly run's usual
+    simulators, from the replays (ffsim replay) and the walk-forward on ETR's weeks."""
+    from .replay import verdict
+
+    by_week, players = os.path.join(args.replay, "by_week.csv"), os.path.join(args.walkforward, "players.csv")
+    for path, how in ((by_week, "ffsim replay"), (players, "ffsim walkforward --projections data/raw/projections")):
+        if not os.path.exists(path):
+            raise SystemExit(f"No {path}: run {how} first.")
+    try:
+        result = verdict(pd.read_csv(by_week), pd.read_csv(players))
+    except ValueError as e:
+        raise SystemExit(f"No verdict: {e}.")
+    with pd.option_context("display.width", 200, "display.max_columns", None):
+        print("Each simulator's top-1% log score over the replayed weeks (higher is better) and its 99th "
+              "percentiles' quantile score in the walk-forward (lower is better):\n")
+        print(result["table"].round(3).to_string())
+        print("\nScrimmage against each current simulator (± standard error):\n")
+        print(result["gaps"].round(3).to_string(index=False))
+        print("\nBy week:\n")
+        print(result["weekly"].round(3).to_string())
+    print("\n" + "\n".join(result["lines"]))
+    path = os.path.join(args.replay, "verdict.txt")
+    with open(path, "w") as fh:
+        fh.write("\n".join(result["lines"]) + "\n")
+    print(f"\nSaved to {path}")
 
 
 def cmd_diff(args) -> None:
@@ -1358,6 +1397,13 @@ def main(argv=None) -> None:
     p.add_argument("--seed", type=int, default=1)
     p.set_defaults(func=cmd_replay)
 
+    p = sub.add_parser("verdict", help="phase 7's rule: whether Scrimmage joins the weekly run's usual simulators, "
+                                       "from the contest replays and the walk-forward on ETR's weeks")
+    p.add_argument("--replay", default="out/replay", help="folder of `ffsim replay` (its by_week.csv)")
+    p.add_argument("--walkforward", default="out/wf_etr",
+                   help="folder of `ffsim walkforward --projections` (its players.csv)")
+    p.set_defaults(func=cmd_verdict)
+
     p = sub.add_parser("diff", help="show whose projection changed between two files")
     p.add_argument("old")
     p.add_argument("new")
@@ -1369,9 +1415,9 @@ def main(argv=None) -> None:
     p.add_argument("projections")
     p.add_argument("--entries", help="DraftKings entries export for the slate (salaries, player IDs, upload file)")
     p.add_argument("--my-lineups", action="append", help="a lineup file of yours to grade; repeatable")
-    p.add_argument("--engine", choices=["both", "classic", "pbp", "hybrid", "scrimmage", "all"], default="both",
-                   help="both (the usual run): the default and hybrid simulators; all: those, the play-by-play one "
-                        "and Scrimmage")
+    p.add_argument("--engine", choices=[*WEEK_ENGINES, "classic", "hybrid", "scrimmage", "pbp"], default="usual",
+                   help="usual (the default): the default and hybrid simulators and Scrimmage; both: the default and "
+                        "hybrid simulators alone; all: the usual three and the play-by-play one")
     p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile for the hybrid simulator")
     p.add_argument("--ownership", default="Large Field", help="ownership column to use when the file has it")
     p.add_argument("--exposure", action="append", metavar="NAME=SHARE", help="exposure limit for one player; repeatable")
