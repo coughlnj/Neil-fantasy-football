@@ -8054,7 +8054,7 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
      correlation 0.88). Each step was fitted on one week. The final 13 December standings and
      November's would refit steps 2 to 4 on some weeks and check them on the others.
 
-### Phase 7: use it for the slate (done; step 3's run on the next slate waits for its projections)
+### Phase 7: use it for the slate (done)
 
 Phases 1 to 6 made the games, the players, the slates and the opponents real. This phase puts
 Scrimmage to work on the slate: in `ffsim simulate` and in the weekly run beside the default
@@ -8389,13 +8389,12 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
      - Two portfolios picked on two runs of 50,000 slates of their own differ by 6 to 19
        points of ROI on the same slates. That noise is the portfolio builder's
        (`ffsim lineups`), not Scrimmage's, and it is there with every simulator.
-3. **In the weekly run.** Done, but for the run on the next slate, which waits for its
-   projections. `ffsim week --engine all` builds a set on Scrimmage's slates as on the others'.
-   It grades every set on every simulator's fresh slates against one field, and ranks the set
-   that does best on average (`compare_week_sets`). `ffsim grade`, `ask` and `live` take its
-   simulation file as they take the others'. It is rehearsed on 13 December's last projections
-   (`2026-12-13_v5.csv`), then run on the next slate whose projections come in. The usual run
-   (`both`) waited for step 4, which put Scrimmage in it.
+3. **In the weekly run.** Done. `ffsim week --engine all` builds a set on Scrimmage's slates as
+   on the others'. It grades every set on every simulator's fresh slates against one field, and
+   ranks the set that does best on average (`compare_week_sets`). `ffsim grade`, `ask` and
+   `live` take its simulation file as they take the others'. It was rehearsed on 13 December's
+   last projections (`2026-12-13_v5.csv`). The usual run (`both`) waited for step 4, which put
+   Scrimmage in it. The first usual run with it was on the next slate, 20 December (below).
    - **The weekly run.**
      - `--engine all` runs the default, hybrid and play-by-play simulators, then Scrimmage
        (`out/week/scrimmage/`). `--engine scrimmage` runs Scrimmage alone. The usual run is as
@@ -8476,8 +8475,32 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
        - one field for each seed, though only two simulators' slates carry the links;
        - Scrimmage skipped without its data.
      - The full suite passes (295 tests).
+   - **The run on the next slate, 20 December.** The usual run (step 4), on ETR's projections
+     two days before the games (`2026-12-20_v1.csv`), with the export of 18 December: 11
+     contests and 1,445 open entries, none holding a lineup.
+     - 309 players matched the slate, in 11 games, 308 of them projected above 0. Scrimmage
+       found week 15 of 2026. Its home teams' chances of winning were within 0.03 of the
+       moneylines' in nine games of 11, and 0.05 at most (Indianapolis at Tennessee).
+     - Each set on each simulator's fresh slates against one field, expected ROI (adjusted):
+
+       | Set | Default | Hybrid | Scrimmage | Average |
+       |-|-:|-:|-:|-:|
+       | Default | +73% | +69% | +45% | +62% |
+       | Hybrid | +69% | +128% | +53% | +83% |
+       | Scrimmage | +56% | +61% | +59% | +59% |
+
+     - The hybrid set did best on average, as in both rehearsals, and its ranking filled every
+       open entry: all 150 in each 150-entry contest, the best 94 in the one of 94, and the
+       best lineup in the one-entry contest.
+     - Each set did best on its own simulator's slates. The Scrimmage set came third on
+       average, where step 4's rehearsal had it second.
+     - It took 38 minutes, with 3.2 GB at the peak, during Scrimmage's first run:
+       - 13 for the default simulator's part, building its pick's field and the grading field;
+       - 7 for the hybrid's, building its pick's field;
+       - 16 for Scrimmage's, building its pick's field, with 5.3 and 3.2 minutes for its two
+         runs;
+       - 2 for the comparison.
    - **What's left.**
-     - The run on the next slate, 20 December, once its projections come in.
      - `ffsim live` could play the games not yet started with Scrimmage. Those under way would
        stay with the default simulator.
 4. **The verdict.** Done on the weeks on hand: Scrimmage joins the usual run, and neither
@@ -8487,8 +8510,8 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
    against the current two simulators:
    - the walk-forward on every week ETR's projections are kept for, once played (weeks 10 to
      14 now, and each week after);
-   - the replays on every contest with final standings (6 December now; 13 December's and
-     November's when they come; each week after) and on every drawn week.
+   - the replays on every contest with final standings (6 and 13 December now; November's
+     when they come; each week after) and on every drawn week.
 
    The rule, fixed now, uses the top-1% log score averaged over the replayed weeks, with a
    standard error from the weeks:
@@ -8642,6 +8665,6 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
 | nflverse snap counts and player IDs | Who took an offensive snap in each game; NFL player IDs through `players.csv` | Have: 2021–2026 (phase 3) |
 | nflverse participation and FTN charting | Who was on the field, personnel, play-action | Have: participation 2021–2025 (published after each season; from 2016 upstream), FTN charting 2022–2026 (play-action from step 4) |
 | nflverse schedule | Every game's spread, total and moneylines, the coming week's included | Have (phase 4) |
-| ETR projections | Mean, floor, ceiling, ownership | Have: weeks 10 to 14 of 2026 (15 November to 13 December; 6 and 13 December in 13 and 5 versions through the week), each new week as it's uploaded |
+| ETR projections | Mean, floor, ceiling, ownership | Have: weeks 10 to 15 of 2026 (15 November to 20 December; 6 and 13 December in 13 and 5 versions through the week), each new week as it's uploaded |
 | Odds feed with player props | Prop lines and prices | Needs an API key |
 | DraftKings contest standings | Every entry's lineup; each player's ownership and points | Have: the Flea Flickers of 6 and 13 December, final, in `data/raw/contests/` (13 December's as first downloaded before the late games too, in `snapshots/`), not committed (they hold entrants' usernames); the November ones wanted (phase 6) |
