@@ -1267,11 +1267,17 @@ def test_heavily_shared_lineups_can_be_left_out(tmp_path, capsys):
 
     path = tmp_path / "slate.csv"
     sample_slate(3, seed=5).to_csv(path, index=False)              # a short slate, so the field repeats itself
+    # A double-up pays every place alike, so a lineup the field holds too loses nothing by it and the
+    # picks take the field's favourites. In a top-heavy contest the split puts them off, and whether one
+    # pick is shared anyway comes down to the seed.
+    contest = tmp_path / "double_up.json"
+    contest.write_text(json.dumps({"name": "Double-up", "entry_fee": 10, "entries": 1000,
+                                   "payouts": [{"from": 1, "to": 450, "prize": 20}]}))
     quick = tmp_path / "quick.json"
     quick.write_text(json.dumps({"field": {**QUICK_FIELD, "groups": load_settings()["field"]["groups"], "ownership_scenarios": 1}}))
     out = tmp_path / "out"
     main(["simulate", str(path), "--sims", "2000", "--seed", "1", "--out", str(out)])
-    common = ["lineups", str(out / "simulation.npz"), "--config", str(quick), "--contest", "contests/sample_small_gpp.json",
+    common = ["lineups", str(out / "simulation.npz"), "--config", str(quick), "--contest", str(contest),
               "--sampled", "3000", "--candidates", "300", "--optimizer-lineups", "30", "--finalists", "200", "--portfolio", "10",
               "--field", "3000", "--show", "0", "--seed", "1", "--out", str(tmp_path / "lineups.csv")]
     main(common + ["--portfolio-out", str(tmp_path / "free.csv")])

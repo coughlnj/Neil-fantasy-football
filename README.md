@@ -95,16 +95,18 @@ ROI is only as good as the simulated opponents, so the field is built to hit exp
 
 **Ownership is treated as an estimate.** The provider's projected ownership misses: across the 8 and 15 November contests, players projected at 1-3% landed about 50% above or below that, narrowing to about 20% for players above 25%, with no lean either way. The 6 and 13 December contests (`ffsim field-check`) gave the same from 1.7% up and wider misses below it (about 70% either way at 0.7%). They also showed the field crowding into one side of a game and leaving the other: one side's quarterback, pass catchers and defense come in above their projections together while the other side's come in below (about 15% either way, on top of each player's own miss). A lineup's ROI moves by about 20 points across ownership that plausible, so lineups are graded against four opponent fields (`field.ownership_scenarios`), each built from ownership shaken by those amounts (`field.ownership_error`), with the simulated slates shared out between them. Tested on both November weeks, ranking candidates this way agreed better with their ranking against the real ownership (rank correlation 0.80, against 0.70 from the projected ownership alone). Built alongside the main field and the search, the extra fields add about two minutes to a build on a 4-core machine. The shaking also lifts every lineup's ROI by about 14 points, which is now calibrated out (see "Reading the ROI numbers"). Set it to 1 to grade against the projected ownership as given.
 
-The salary figures are the average of the 8 November, 6 December and 13 December 2026 $5 Flea Flickers (about 119,000 entries each; 13 December's from the lineups of its early games). Real lineups shared with another entrant leave much less unspent than the rest (on 6 December $31-54 on average by kind of entrant, against $107-113), so this target shapes the duplicates too.
+The salary figures are the average of the 8 November, 6 December and 13 December 2026 $5 Flea Flickers (about 119,000 entries each). Real lineups shared with another entrant leave much less unspent than the rest (on 6 December $31-54 on average by kind of entrant, against $107-113), so this target shapes the duplicates too.
 
-**Stacking follows the slate.** How often the real field double-stacks moves from week to week: lineups with two or more of the quarterback's own pass catchers were 35%, 33%, 40% and 45% of the 8, 15, 22 and 29 November Flea Flickers, highest when a popular quarterback had cheap, popular teammates (Lawrence with Meyers, Cameron and Strange on 29 November). So stack shapes are not set in advance. Each simulated lineup is drawn one pick at a time, each pick leaning toward or away from the players already in. Once a simulated entrant picks a quarterback, their favourite among his pass catchers becomes much more likely to be picked, his other pass catchers somewhat more likely, and a third less so than a second. Once the lineup holds one of his pass catchers, the opposing team's pass catchers (the bring-back) become more likely too, a second one less so (`stacking` in each entry of `field.groups`). The rest is drawn as usual, so a quarterback with several popular teammates gets doubled up and one with a single expensive receiver does not. Each kind of entrant has its own weights, fitted on the 6 December Flea Flicker with the field built from its real ownership and each kind's leans in place (see below), and checked on 13 December's 1 pm games, which the fit didn't see, with the field built from ETR's projected ownership:
+**Stacking follows the slate.** How often the real field double-stacks moves from week to week: lineups with two or more of the quarterback's own pass catchers were 35%, 33%, 40% and 45% of the 8, 15, 22 and 29 November Flea Flickers, highest when a popular quarterback had cheap, popular teammates (Lawrence with Meyers, Cameron and Strange on 29 November). So stack shapes are not set in advance. Each simulated lineup is drawn one pick at a time, each pick leaning toward or away from the players already in. Once a simulated entrant picks a quarterback, their favourite among his pass catchers becomes much more likely to be picked, his other pass catchers somewhat more likely, and a third less so than a second. Once the lineup holds one of his pass catchers, the opposing team's pass catchers (the bring-back) become more likely too, a second one less so (`stacking` in each entry of `field.groups`). The rest is drawn as usual, so a quarterback with several popular teammates gets doubled up and one with a single expensive receiver does not. Each kind of entrant has its own weights, fitted on the 6 and 13 December Flea Flickers together, each week's field built from its real ownership with each kind's leans in place (see below). Real against simulated, the field built from the real ownership and from ETR's projected ownership (as the weekly run builds it):
 
-| Week | No pass catcher, real / simulated | Two or more | Three or more | Stacks with a bring-back |
+| Field | No pass catcher | Two or more | Three or more | Stacks with a bring-back |
 |---|---|---|---|---|
-| 6 Dec (fitted) | 12.7 / 13.2% | 38.8 / 38.0% | 2.8 / 2.9% | 36.4 / 36.0% |
-| 13 Dec, 1 pm games | 9.9 / 10.4% | 38.2 / 39.3% | 2.7 / 4.2% | 45.3 / 45.6% |
+| 6 Dec, real | 12.7% | 38.8% | 2.8% | 36.4% |
+| 6 Dec, simulated from the real / ETR's ownership | 12.5 / 13.6% | 38.9 / 39.8% | 2.5 / 3.4% | 37.3 / 38.5% |
+| 13 Dec, real | 10.5% | 36.0% | 2.3% | 44.8% |
+| 13 Dec, simulated from the real / ETR's ownership | 10.3 / 10.8% | 36.9 / 35.4% | 3.0 / 3.1% | 44.0 / 45.0% |
 
-The previous weights, fitted on the four November contests, put three of the quarterback's pass catchers together in 6.2% of 13 December's lineups (real: 2.7%). Weights fitted on 6 December without the leans gave 3.6%; with them the field puts three together more often on 13 December, and that week's other stacking and pairing measures miss a little more too (refitting on every week as standings come in should settle it). Measured with `ffsim field-check` (see "Checking the field against a real contest").
+Fitted on either week alone, the weights missed the other week by about twice what the fit on both misses either: over 17 stacking and pairing measures, 6 December's weights missed 13 December's real field by 0.14 on average (in logs) and 13 December's missed 6 December's by 0.15, while the fit on both misses them by 0.08 each. Both weeks were in that fit, so a week it didn't see will likely be missed by more. Measured with `ffsim field-check` (see "Checking the field against a real contest").
 
 `ffsim field out/simulation.npz` prints what the sampled field actually looks like on each of these, plus the players whose field ownership is furthest from your projection. Add `--out out/field.csv` to save the lineups.
 
@@ -116,72 +118,72 @@ The field is made of the four kinds of real entrant, by how many entries they pl
 - **Value lean:** toward or away from players who project more points per $1,000 than their position's average. Casual entrants lean away from value and toward the popular players, 150-entry players the other way.
 - **Taste:** real kinds of entrant favour different players by more than those two leans explain. Each field draws a random lean for every player, and each kind follows it by its own weight (casual entrants strongly, 150-entry players slightly against it), so the kinds pull apart much as real ones do.
 - **Value spread:** some entrants chase value harder than others, so each lineup draws its own value lean around its kind's.
-- **Sharp share:** about a quarter of single and 2-19 entrants' lineups are built as 150-entry players build theirs (with their own kind's stacking and pairing). Real single entries are a mass of weak lineups and a share built like the big players'.
+- **Sharp share:** a fifth of single entrants' lineups and a quarter of 2-19 entrants' are built as 150-entry players build theirs (with their own kind's stacking and pairing). Real single entries are a mass of weak lineups and a share built like the big players'.
 - **Optimizer-style lineups:** 0.2% of every kind's lineups are the highest-projected of 20 draws leaning hard toward value. They fill the few lineups very close to the best one.
 
-Fitted on the 6 December Flea Flicker with the field built from its real ownership, so the provider's ownership misses do not get in the way; the shares are the average of the 8 and 15 November and 6 and 13 December contests:
+Fitted on the 6 and 13 December Flea Flickers together, each week's field built from its real ownership, so the provider's ownership misses do not get in the way; the shares are the average of the 8 and 15 November and 6 and 13 December contests:
 
 | Kind of entrant | Share | Sharpness | Value lean | Taste | Value spread | Sharp share |
 |---|---|---|---|---|---|---|
-| Single entry | 12.4% | 1.36 | -1.80 | 0.85 | 0.58 | 23% |
-| 2-19 entries | 28.4% | 1.26 | -1.38 | 0.61 | 0.85 | 28% |
-| 20-149 entries | 21.5% | 0.87 | 0.88 | -0.01 | 1.93 | - |
-| 150 entries | 37.8% | 0.72 | 2.05 | -0.19 | 1.66 | - |
+| Single entry | 12.4% | 1.49 | -2.08 | 0.92 | 0.96 | 20% |
+| 2-19 entries | 28.4% | 1.35 | -1.54 | 0.65 | 0.96 | 24% |
+| 20-149 entries | 21.5% | 0.82 | 1.06 | 0.00 | 1.52 | - |
+| 150 entries | 37.8% | 0.61 | 2.36 | -0.18 | 1.34 | - |
 
-`ffsim field-check` measures each kind's leans: over the players at 0.5% owned or more, the log of the kind's ownership over the whole field's, set against each player's log ownership and his value. On 6 December, real against the field built from the real ownership:
+`ffsim field-check` measures each kind's leans: over the players at 0.5% owned or more, the log of the kind's ownership over the whole field's, set against each player's log ownership and his value. Real against the field built from the real ownership, on 6 December and then 13 December:
 
 | Kind of entrant | Lean toward the popular players | Lean toward value | Left over (sd) |
 |---|---|---|---|
-| Single entry | 0.17 / 0.22 | -1.10 / -0.99 | 0.42 / 0.36 |
-| 2-19 entries | 0.13 / 0.14 | -0.84 / -0.75 | 0.25 / 0.21 |
-| 20-149 entries | -0.06 / -0.05 | 0.26 / 0.15 | 0.14 / 0.17 |
-| 150 entries | -0.19 / -0.23 | 1.19 / 1.08 | 0.29 / 0.28 |
+| Single entry | 0.17 / 0.30, 0.24 / 0.22 | -1.10 / -1.27, -1.23 / -1.08 | 0.42 / 0.37, 0.37 / 0.34 |
+| 2-19 entries | 0.13 / 0.20, 0.18 / 0.17 | -0.84 / -0.93, -0.86 / -0.78 | 0.25 / 0.22, 0.21 / 0.20 |
+| 20-149 entries | -0.06 / -0.09, -0.09 / -0.09 | 0.26 / 0.26, 0.38 / 0.29 | 0.13 / 0.18, 0.15 / 0.16 |
+| 150 entries | -0.19 / -0.33, -0.31 / -0.24 | 1.19 / 1.39, 1.40 / 1.13 | 0.29 / 0.28, 0.32 / 0.27 |
 
-On 13 December's 1 pm games, which the fit didn't see, every kind leans the right way, by half to two-thirds as much as the real ones (real entrants leaned harder that week). The kinds fitted on November leaned the wrong way on both, if only slightly on value.
+Real entrants leaned harder on 13 December, so the fit on both weeks leans harder than 6 December's entrants did and less than 13 December's. Fitted on either week alone, the kinds missed the other week's lean toward value by 0.34-0.38 on average, against 0.13-0.19 for the fit on both. Built from ETR's projected ownership, as in the weekly run, the field leans less than from the real ownership, which brings it nearer the real leans than the kinds fitted on 6 December alone (on value within 0.07 on average on 6 December and 0.32 on 13 December, against 0.26 and 0.40).
 
-The field now has the real field's spread of lineup projections (sd 7.10 points real; 6.83 from the real ownership and 6.29 from ETR's, against 5.91-6.30 before) and its share of lineups at each distance below the slate's best lineup: 0.48% of real lineups project within 4 points of it, 0.52% of simulated ones (0.06% before), and 60% project 15 or more below it, 60-61% of simulated ones (67% before). Lineups near the best are held by another entrant about as often as real ones; casual entrants' lineups half as often (below).
+The field has about the real field's spread of lineup projections (on 6 December sd 7.10 points real, 6.63 from the real ownership and 6.18 from ETR's; on 13 December 9.19, 9.31 and 8.08) and its share of lineups at each distance below the slate's best lineup. On 6 December 0.48% of real lineups project within 4 points of it and 0.38-0.43% of simulated ones, and 60% project 15 or more below it, 60-61% of simulated ones. On 13 December 0.93% project within 4 points (0.98% from the real ownership, 1.23% from ETR's) and 70% 15 or more below (68% from the real ownership, 60% from ETR's, whose ownership was chalkier than the real one that week). Lineups near the best are held by another entrant about as often as real ones (less often on 6 December and more often on 13 December, 2-8 points from the best); casual entrants' lineups half as often (below).
 
 Building around games (`pairing` in each entry of `field.groups`): after each pick the players left lean toward or away from it, by how the two stand to each other. The defense leans toward its own running backs, and away from the quarterback it faces and from players facing it. Running backs lean toward the quarterback and the quarterback's opponent, and away from their own pass catchers. Away from the quarterback's game, pass catchers facing each other lean together, and so do a running back and an opposing pass catcher, while two pass catchers of one team lean apart: lineups build a second game as real ones do. The kinds differ most here: single entries put the defense with its quarterback more often than their ownership alone would give, and a player against their own defense half as often, while 150-entry players do both much less (`ffsim.field.PAIRING` lists the weights).
 
-`ffsim field-check` measures each kind of pair as a lift: how much more often its pairs share a lineup than their players' ownership alone would give. On 6 December, real against simulated (from the real ownership), before the pairing was fitted and now:
+`ffsim field-check` measures each kind of pair as a lift: how much more often its pairs share a lineup than their players' ownership alone would give. Real against simulated (from the real ownership), on 6 December before the pairing was fitted and now, and on 13 December now:
 
-| Pair | Real | Before | Now |
-|---|---|---|---|
-| Two pass catchers of the quarterback's team | 1.51 | 1.72 | 1.50 |
-| The quarterback with an opposing pass catcher | 1.56 | 1.85 | 1.53 |
-| A running back with his own pass catcher | 0.89 | 1.04 | 0.88 |
-| Pass catchers facing each other in a game other than the quarterback's | 0.51 | 0.36 | 0.51 |
-| A player facing the lineup's defense | 0.32 | 0.26 | 0.34 |
+| Pair | 6 Dec real | Before | Now | 13 Dec real | Now |
+|---|---|---|---|---|---|
+| Two pass catchers of the quarterback's team | 1.51 | 1.72 | 1.48 | 1.42 | 1.44 |
+| The quarterback with an opposing pass catcher | 1.56 | 1.85 | 1.57 | 1.63 | 1.55 |
+| A running back with his own pass catcher | 0.89 | 1.04 | 0.83 | 0.97 | 1.07 |
+| Pass catchers facing each other in a game other than the quarterback's | 0.51 | 0.36 | 0.47 | 0.45 | 0.48 |
+| A player facing the lineup's defense | 0.32 | 0.26 | 0.32 | 0.32 | 0.33 |
 
-The 6 December field at full size, from ETR's projected ownership (the weekly run's) and from the real ownership:
+The 6 and 13 December fields at full size, from ETR's projected ownership (the weekly run's) and from the real ownership:
 
-| Measure | Real | Projected ownership | Real ownership |
-|---|---|---|---|
-| A player facing own defense | 7.1% | 8.0% | 7.9% |
-| RB with own defense | 16.2% | 17.9% | 16.6% |
-| QB with own RB / opposing RB | 17.0% / 22.8% | 16.8% / 24.9% | 16.7% / 22.7% |
-| Both sides of a game other than the QB's | 50.5% | 50.0% | 50.8% |
-| 5 or more from one game | 9.0% | 9.3% | 8.5% |
-| Spread (sd) of projected lineup totals | 7.10 | 6.29 | 6.83 |
-| Spread (sd) of lineup ownership (sum of log projected ownership) | 3.75 | 3.20 | 3.76 |
-| Bottom 1% of projected lineup totals | 111.5 | 114.7 | 112.6 |
-| Holds a player the projections leave out | 0.8% | 0% | 0% |
-| Shares its lineup with another entry | 5.8% | 3.5% | 3.1% |
-| In a group of 5+ identical lineups | 1.1% | 0.4% | 0.4% |
-| Cash line / top 1% (scored on real results) | 138.6 / 173.4 | 141.6 / 177.0 | 138.4 / 174.3 |
+| Measure | 6 Dec real | Projected ownership | Real ownership | 13 Dec real | Projected ownership | Real ownership |
+|---|---|---|---|---|---|---|
+| A player facing own defense | 7.1% | 7.6% | 7.5% | 6.3% | 7.2% | 6.9% |
+| RB with own defense | 16.2% | 16.8% | 15.7% | 23.4% | 22.1% | 23.2% |
+| QB with own RB / opposing RB | 17.0% / 22.8% | 15.9% / 27.5% | 15.8% / 24.9% | 21.4% / 16.9% | 21.7% / 16.8% | 21.3% / 14.3% |
+| Both sides of a game other than the QB's | 50.5% | 49.0% | 49.0% | 42.0% | 43.8% | 44.1% |
+| 5 or more from one game | 8.9% | 9.5% | 8.7% | 10.0% | 14.0% | 12.2% |
+| Spread (sd) of projected lineup totals | 7.10 | 6.18 | 6.63 | 9.19 | 8.08 | 9.31 |
+| Spread (sd) of lineup ownership (sum of log projected ownership) | 3.75 | 3.13 | 3.68 | 4.69 | 3.87 | 4.88 |
+| Bottom 1% of projected lineup totals | 111.5 | 114.7 | 112.6 | 112.3 | 119.3 | 113.9 |
+| Holds a player the projections leave out | 0.8% | 0% | 0% | 0.9% | 0% | 0% |
+| Shares its lineup with another entry | 5.8% | 3.1% | 2.7% | 9.4% | 10.5% | 8.4% |
+| In a group of 5+ identical lineups | 1.1% | 0.3% | 0.3% | 2.2% | 3.7% | 2.9% |
+| Cash line / top 1% (scored on real results) | 138.6 / 173.4 | 141.0 / 175.9 | 138.9 / 174.2 | 161.8 / 202.3 | 158.7 / 201.0 | 160.9 / 202.7 |
 
-Casual entrants' lineups are held by another entrant half as often as real ones (1.0% of single entries' against 2.3%, 1.4% of 2-19 entrants' against 3.0%). Three-quarters of their lineups project 15 or more points below the best, and that far below it real lineups are shared 3 to 14 times as often as simulated ones (one 20 points below it was held by 25 entrants): a builder that draws each lineup on its own rarely repeats a weak one.
+Casual entrants' lineups are held by another entrant half as often as real ones (from the real ownership on 6 December 0.9% of single entries' against 2.3% and 1.2% of 2-19 entrants' against 3.0%; on 13 December 2.4% against 5.2% and 3.9% against 5.9%). Three-quarters of their lineups project 15 or more points below the best, and that far below it real lineups are shared 2 to 7 times as often as simulated ones (one 20 points below it was held by 25 entrants on 6 December): a builder that draws each lineup on its own rarely repeats a weak one.
 
 Real entrants also tie their own lineups together. They enter some more than once, build around fewer quarterbacks and reuse cores of two and three players. On 6 December two of a 150-entry player's lineups shared 1.84 players, against 1.37 for the same lineups dealt at random; for 2-19 entrants 2.47 against 1.14. A 150-entry player's most-used trio was in 14.5% of its lineups (6.9% dealt at random), and it used 12.3 quarterbacks (17.9). The builder draws each lineup alone, so its entrants are like lineups dealt at random. A prototype that drew each entrant's lineups together reproduced most of these ties. Once each lineup was drawn the same way, the ties moved the payout lines by 0.2 points at most (the winning score down 0.12, the cash line up 0.2, as its lineups leaned a little toward popular players), far less than either line differs from the real field's slate by slate, and moved the grades and their order no more than one field differs from the next. So the builder still draws each lineup alone, and `ffsim field-check` measures each entrant's lineups as a set (see `docs/simulator_plan.md`, phase 6, step 5).
 
 Known gaps:
 
-- **A few contests.** The kinds of entrant and their stacking and pairing are fitted to 6 December (the kinds' shares to four contests, the salary left to three), the ownership misses to 6 and 13 December. On 13 December's 1 pm games the stacks and pairs miss more than before the kinds were refitted (three pass catchers with the quarterback in 4.2% of lineups against 2.7% real). Each fit should be redone on every week as standings come in.
+- **Two contests.** The kinds of entrant, their stacking and pairing, and the ownership misses are fitted to 6 and 13 December together (the kinds' shares to four contests, the salary left to three). Fitted on either week alone, the stacking and pairing missed the other week by about twice what the fit on both misses either, so a week the fit hasn't seen will likely be missed by more than these two are. Each fit should be redone on every week as standings come in.
 - **Flex split follows the ownership projections.** With actual ownership it matches; when the provider overstates running backs, so does the field.
 - **Entrants' ties are measured, not drawn.** Some real entrants enter one lineup many times (one entered the same lineup 150 times on 8 November; 1.7% of 6 December's real lineups were entered more than once by their entrant), and their lineups share players and quarterbacks more than lineups drawn alone; the simulated field draws each lineup alone. On 6 December drawing them together didn't change the payout lines or grades beyond the noise; `ffsim field-check` reports the ties for each week added. Duplicates on 8 November stay low under every setting tried, which looks specific to that slate.
-- **Casual entrants' duplicates.** Single and 2-19 entrants' lineups are held by another entrant half as often as real ones, and 20-149 entrants' three-quarters as often, so the weekly grading splits their prizes less: 2-19 and 20-149 entrants' real lineups grade 4 and 6 points above what the real field gives them. Most of those lineups' real copies are their own entrant's repeats, but those sit in 2-3% of them; without them the gap is the same.
+- **Casual entrants' duplicates.** Single and 2-19 entrants' lineups are held by another entrant half as often as real ones, and 20-149 entrants' three-quarters as often, so the weekly grading splits their prizes less. On 13 December the field from ETR's ownership copied 150-entry players' lineups too often instead (17% held by another entrant, against 9% real), and every kind's real lineups graded below what the real field gave them, by 2-12 points; on 6 December they graded within 1 point of it, apart from 150-entry players' 7 below.
 - **Players ruled out.** 0.8% of 6 December's real lineups (1.9% of single entries') held a player the projections leave out, mostly players ruled out who then scored nothing; the simulated field never does. Otherwise the bottom 1% of simulated lineups now projects about as low as the real field's (112.6-114.7 points against 111.5).
-- **Salary left.** Simulated lineups leave $128 unspent on average against $111 in the real field: those that leave some leave more.
+- **Salary left.** Simulated lineups leave $126-131 unspent on average, against $111 in the real field on 6 December and $128 on 13 December: those that leave some leave more.
 - **The top end depends on the week.** When one game turns into a shootout, the real field has more lineups built around it than the simulated one (15 November: top 1% at 229.4 real, 225 simulated); on 8 November and 6 December the simulated top end was slightly higher. The field now builds a second game as often as real lineups do (both sides of one in 50% of lineups on 6 December, against 42% before); whether that closes the 15 November gap needs those standings.
 
 Output columns worth knowing:

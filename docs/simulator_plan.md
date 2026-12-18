@@ -7306,9 +7306,10 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
    - **What's left.**
      - 13 December was wilder than the fitted shaking. Its lowest level, its teams and its
        splits all sat at the top of the shaken versions (the 99th to 100th percentile), and
-       Cleveland's split was about 4 sd. More
-       weeks will say whether such weeks are the usual: a heavier tail than the normal's, or
-       a split that changes from week to week.
+       Cleveland's split was about 4 sd. Its final standings say the same: the 94th to 100th
+       percentile for the lowest level, the teams, the games and the splits. More weeks will
+       say whether such weeks are the usual: a heavier tail than the normal's, or a split
+       that changes from week to week.
      - The players projected under 0.5%, twice as owned as projected and mostly in casual
        entrants' lineups: step 4 (the weakest lineups).
      - The leans (the low end up, 8.5–16% down, poor value up) are left out of the shaking,
@@ -7319,8 +7320,12 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
      - The ROIs swing more with the draw of the four shaken versions, and twelve versions
        rank better than four. More versions (`field.ownership_scenarios`) would steady both,
        at more time building fields.
-     - Refit on every week added (`ffsim field-check --ownership-only` on all the standings):
-       the final 13 December standings, the four November ones and the weeks after.
+     - Refit on every week added (`ffsim field-check --ownership-only` on all the standings).
+       On the final 6 and 13 December standings together (274 players, 23 games), the fit
+       lands within 0.01 of the settings at every level, with a split of 0.14 against 0.15.
+       Each week's own fit scored the other week's misses worse than the settings do (by 2.2
+       and 1.6 in log-likelihood), and the fit on both beat the settings by 0.06 over both.
+       So the settings stay. Next: the four November standings and the weeks after.
 3. **Stacks, games and pairs.** Done. The opponent field is now drawn one pick at a time, each
    pick leaning toward or away from the players already in, with each kind of entrant's own
    weights. Fitted on 6 December, it puts players together as that week's real field did.
@@ -7545,8 +7550,9 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
    - **What's left.**
      - One week's weights, fitted to the real ownership. On 13 December's early games the
        misses halved, but a player facing the defense went from about right to a third too
-       common, and the 150-entry players' stacks are still too deep. Refit on every week
-       added: the fit takes 10 rounds of about 75 seconds.
+       common, and the 150-entry players' stacks are still too deep. Now refitted on the
+       final 6 and 13 December standings together, with step 4's kinds (step 4, the stacks on
+       another week). Refit on every week added.
      - Each QB's shapes. The field's shapes are right, each QB's no better than before (6.5
        points on two pass catchers). What makes the field double up one QB more than his
        teammates' ownership gives isn't in the builder.
@@ -7841,20 +7847,98 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
        players' stacking raised single entries' sharing (1.13% to 1.44%) but took their stacks
        off (no pass catcher 31.6% to 27.0%, real 29.8%). Entrants' own styles are step 5's.
        The copies far from the best (one lineup 20 points below it held by 25 entrants) aren't
-       in a builder that draws each lineup on its own.
+       in a builder that draws each lineup on its own. On 13 December's final standings it went
+       the other way for the big players. The field from ETR's ownership copied 150-entry
+       players' lineups too often (17% held by another entrant, against 9% real and 14% from
+       the real ownership), and it put 41% of lineups within 15 points of the best (real 30%,
+       32% from the real ownership). ETR's ownership was chalkier than the real one that week
+       (step 2).
      - Entrants. About half of a kind's spread lies between its entrants; the builder draws
        each lineup's value lean afresh. Step 5.
      - Players ruled out and swaps not made: 0.8% of real lineups, 1.9% of single entries'.
        The simulated field never holds them.
      - The stacks on another week. On 13 December's early games the 17 stacking and pairing
        statistics miss by 0.167 against step 3's 0.128: three pass catchers, the defense with
-       its own players and a second game's pairs. Both fits are one week's. Refit both on every
-       week added, as standings come in (the final 13 December ones, and November's).
+       its own players and a second game's pairs. Both fits were one week's. With the final 13
+       December standings, both are now refitted on the two weeks together. Each round built
+       both weeks' fields, each from its real ownership with its own kinds' shares and salary
+       left, and moved each setting by the two weeks' average miss. The kinds took 14 rounds,
+       then their stacking and pairing 8, as before (16 and 10 minutes). 13 December's own fit
+       was made the same way, to check each week's fit on the other week; 6 December's is the
+       one that was in place. Simulated less real over three seeds, with fields from the real
+       ownership, on 6 / 13 December:
+
+       | Miss | 6 December's fit | 13 December's fit | Both weeks' fit |
+       |---|---|---|---|
+       | 17 stacking and pairing statistics (average \|log\|) | 0.034 / 0.137 | 0.154 / 0.053 | 0.078 / 0.083 |
+       | The kinds' lean on log ownership (average \|miss\|) | 0.028 / 0.081 | 0.153 / 0.053 | 0.080 / 0.036 |
+       | The kinds' lean on value | 0.069 / 0.335 | 0.378 / 0.084 | 0.192 / 0.126 |
+       | The kinds' sd of lineup projections (points) | 0.18 / 0.91 | 0.45 / 0.14 | 0.27 / 0.32 |
+       | Casual lineups 6–10 points below the best (% points) | 0.34 / 0.89 | 1.05 / 0.11 | 0.86 / 0.31 |
+       | Lineups within 4 points of the best (% points) | +0.01 / +0.18 | −0.27 / −0.25 | −0.13 / −0.09 |
+       | Lineups shared with another entry (% points) | −0.6 / +2.0 | −1.4 / +0.2 | −1.1 / +0.9 |
+
+       Each week's own fit misses the other week by about twice what the fit on both misses
+       either week. On every line, the fit on both misses each week by less than the other
+       week's own fit does, so it's kept. The seeds move the stacking miss by about 0.01. This
+       is a check, not a test: the fit on both saw each week. A third week will say how far it
+       misses a week it didn't see. Real entrants leaned harder on 13 December and spread
+       their lineups wider (sd 9.2 points against 7.1), so the fit on both leans harder than 6
+       December's entrants did and less than 13 December's.
+
+       The settings moved toward 13 December's:
+       - Single and 2–19 entrants are sharper (1.49 and 1.35, from 1.36 and 1.26) and lean
+         harder away from value (−2.08 and −1.54, from −1.80 and −1.38). A fifth and a quarter
+         of their lineups are built as 150-entry players build theirs (from 23% and 28%).
+       - 150-entry players are flatter (0.61, from 0.72) and lean harder toward value (2.36,
+         from 2.05).
+       - The value spreads sit closer together (0.96–1.52, from 0.58–1.93).
+       - The optimizer's value lean is at the ceiling, 6, and its share is 0.20% (from 0.24%).
+       - In the stacking, the 150-entry players' favourite pass catcher went from 106 to 119
+         and their third from 3.5 to 2.6. Single entries' bring-back went from 1.9 to 2.5.
+       - The salary left is now the average of 8 November and the final 6 and 13 December
+         standings. 13 December's real lineups left $128 unspent on average, 6 December's $111.
+
+       `ffsim field-check` on both weeks, before and after (one seed each), on 6 / 13
+       December:
+
+       | Measure | Before | After |
+       |---|---|---|
+       | Stacking and pairing by kind from the real ownership (5 shapes, 12 pair lifts; average \|log\|) | 0.031 / 0.161 | 0.082 / 0.081 |
+       | The same from ETR's ownership | 0.068 / 0.158 | 0.100 / 0.092 |
+       | The kinds' lean on value from ETR's ownership (average \|miss\|) | 0.26 / 0.40 | 0.07 / 0.32 |
+       | Lineups another entry holds too, from ETR's (real 5.8 / 9.4%) | 3.5 / 11.9% | 3.1 / 10.5% |
+       | In a group of 5 or more, from ETR's (real 1.1 / 2.2%) | 0.4 / 4.8% | 0.3 / 3.7% |
+       | Classifier AUC on shape, from ETR's | 0.787 / 0.816 | 0.781 / 0.807 |
+       | Real lineups ranked by the weekly grading against the real field (rank correlation) | 0.887 / 0.883 | 0.875 / 0.898 |
+       | The user's entries, the same | 0.846 / 0.784 | 0.836 / 0.869 |
+       | Real lineups' ROI, weekly grading less the real field, by kind (average, either way) | 5.2 / 9.6 | 2.1 / 6.0 |
+       | The user's entries' ROI, the same | −0.4 / −16.5 | −6.0 / −14.3 |
+       | Cash line over 10,000 slates from ETR's, less the real field's | +0.51 / +2.73 | +0.50 / +2.60 |
+
+       Over both weeks, the refit misses less on the stacking and pairing, the kinds' leans
+       from ETR's ownership (the weekly run's), the duplicates and how far lineups can be told
+       from real ones. It grades each kind's real lineups closer to the real field, by 3–4
+       points, and ranks them about as well (0.887 on average, against 0.885). The user's
+       entries rank better on 13 December and a little worse on 6 December. They grade 6.0 and
+       14.3 points below the real field (0.4 and 16.5 before), and from seed to seed such
+       grades move by 0.3–5 points (the results above). Refit on every week added: November's
+       standings and the weeks after.
+
+       One test failed with the refit: `test_heavily_shared_lineups_can_be_left_out` needs its
+       picks without the cap to include a lineup the field holds too. On its top-heavy contest
+       the split puts the picker off such lineups, so whether one got in came down to the
+       seed: 2 of 5 seeds with the old field, 1 of 5 with the refit. The test now plays a
+       double-up, which pays every place alike, so sharing costs nothing. Its uncapped picks
+       held 1–3 shared lineups (78–109 expected copies) on all 8 runs tried, with either
+       field. The full suite passes (299 tests).
      - The taste is drawn for each field, so one field's duplicates and stacks are one draw:
        its sharing ran 3.1–3.7% over three seeds. The weekly run grades against four shaken
        fields, each with its own.
-     - Salary: the simulated field leaves $128 unspent on average against $111.
-     - The optimizer's value lean sits near the fit's ceiling (5.78 against 6).
+     - Salary: the simulated field leaves $126–131 unspent on average, against $111 real on 6
+       December and $128 on 13 December.
+     - The optimizer's value lean sits at the fit's ceiling, 6, on the two weeks together
+       (5.78 on 6 December alone, 5.43 on 13 December alone).
 5. **Entrants, not entries.** Done. Real entrants tie their lineups together. They enter some
    lineups more than once, build around fewer quarterbacks and reuse cores of two and three
    players. Two of a 150-entry player's lineups share 1.84 players, against 1.37 for the same
@@ -8051,8 +8135,11 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
 
      On 6 December the user's entries grade 2.1 points below what the real field gave them,
      and real lineups rank against the simulated field much as against the real one (rank
-     correlation 0.88). Each step was fitted on one week. The final 13 December standings and
-     November's would refit steps 2 to 4 on some weeks and check them on the others.
+     correlation 0.88). Each step was fitted on one week. With the final 13 December
+     standings, steps 2 to 4 were refitted on both weeks and each week's fit was checked on
+     the other (step 2's and step 4's What's left). The ownership shaking stood. The kinds and
+     their stacking and pairing moved to the fit on both weeks. November's standings would
+     refit them on more weeks.
 
 ### Phase 7: use it for the slate (done)
 
