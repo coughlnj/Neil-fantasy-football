@@ -8502,10 +8502,10 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
    The verdict is taken on the weeks on hand once steps 1 to 3 are done. It is taken again as
    standings and played weeks come in, and the usual run changes only by the rule.
    - **How the rule is read** (`ffsim verdict`, `replay.verdict`).
-     - The replayed weeks are weeks 10 to 14 of 2026 with drawn lineups, and week 13 (6
-       December) with real ones too. A week replayed with both counts once, as the average of
-       its two scores: its lineups win or lose on the same points, so two sets of one week
-       aren't two weeks. That makes five weeks.
+     - The replayed weeks are weeks 10 to 14 of 2026 with drawn lineups, and weeks 13 and 14
+       (6 and 13 December) with real ones too. A week replayed with both counts once, as the
+       average of its two scores: its lineups win or lose on the same points, so two sets of
+       one week aren't two weeks. That makes five weeks.
      - Each standard error is of a difference, Scrimmage's score less a current simulator's.
        For the replays it is week by week. For the walk-forward it is player-game by
        player-game, with the players of one game moving together (52 games).
@@ -8514,11 +8514,14 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
        each point below it, averaged over the player-games.
      - The rule's two parts stand apart. A current simulator leaves if Scrimmage beats it by
        more than two standard errors, whether Scrimmage joins or not.
-     - Read otherwise, the verdict is the same:
-       - counting each replay as a week of its own (six), Scrimmage is 0.01 ± 0.21 above the
-         hybrid and 0.37 ± 0.22 above the default (1.7 standard errors);
-       - on drawn lineups alone, it is 0.05 ± 0.25 below the hybrid and 0.27 ± 0.23 above the
-         default.
+     - Read otherwise, the verdict is the same at both takes (below). With 13 December's real
+       lineups:
+       - counting each replay as a week of its own (seven), Scrimmage is 0.05 ± 0.18 above the
+         hybrid and 0.34 ± 0.18 above the default (1.8 standard errors);
+       - on drawn lineups alone, it is 0.04 ± 0.25 below the hybrid and 0.23 ± 0.23 above the
+         default;
+       - on the two real weeks alone it leads both, by 0.28 and 0.59, but two weeks give no
+         standard error worth the name.
    - **The walk-forward**, run again with the code as it is now: `ffsim walkforward --seasons
      2026 --weeks 10 14 --engines default hybrid scrimmage --projections data/raw/projections
      --qb-links --team-spread --out out/wf_etr` (3,000 simulations a week, 13 minutes). It now
@@ -8540,8 +8543,9 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
      - Its 99th percentiles score best for quarterbacks, running backs, wide receivers and
        tight ends. For defences the default's do (0.149, against 0.170 for the hybrid and
        0.164 for Scrimmage), though no defence scored above any simulator's 99th.
-   - **The replays**, step 1's (`out/replay`), as they stand. The top-1% log score (x1000,
-     against a constant chance; higher is better):
+   - **The replays**, step 1's (`out/replay`), with week 14 replayed again on 13 December's
+     final standings. The top-1% log score (x1000, against a constant chance; higher is
+     better):
 
      | Week | Default | Hybrid | Scrimmage |
      |-|-:|-:|-:|
@@ -8549,16 +8553,27 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
      | 11 (22 November) | −0.50 | −0.03 | −1.00 |
      | 12 (29 November) | −1.07 | −1.55 | −1.06 |
      | 13 (6 December): drawn, real, the week | −2.63, −2.13, −2.38 | −2.04, −1.58, −1.81 | −1.90, −1.26, −1.58 |
-     | 14 (13 December) | −0.58 | −0.12 | −0.18 |
-     | Average | −0.75 | −0.44 | −0.47 |
+     | 14 (13 December): drawn, real, the week | −0.29, +0.19, −0.05 | −0.05, +0.26, +0.10 | −0.06, +0.50, +0.22 |
+     | Average | −0.65 | −0.39 | −0.39 |
 
-     Scrimmage beats the hybrid in three weeks of five and the default in four.
+     - Scrimmage beats the hybrid in four weeks of five, and the default in four.
+     - On 13 December's real lineups every simulator's chances beat a constant chance, as on
+       week 10's drawn ones. Scrimmage's top fifth finished in the top 1% 1.53% of the time,
+       against 1.30% for the default's, 1.10% for the hybrid's and 0.97% for all.
+     - With the final standings, week 14 is played on the contest's own slate (the players
+       its entrants used, on ETR's projections or not) and scored on DraftKings' own points,
+       as 6 December was. That moved its drawn lineups' scores too. On the projections' slate
+       they were −0.58, −0.12 and −0.18.
    - **The verdict.**
-     - Scrimmage's log score is 0.03 ± 0.25 below the hybrid's, the better current
-       simulator's: no more than one standard error below it. Its 99th percentiles score
-       best. So Scrimmage joins the usual run.
-     - It beats the default by 0.28 ± 0.24, 1.2 standard errors, and trails the hybrid, so
-       neither leaves. The hybrid beats the default by 0.32 ± 0.20.
+     - Taken first, with week 14's drawn lineups alone: Scrimmage's log score was 0.03 ± 0.25
+       below the hybrid's, the better current simulator's, so no more than one standard error
+       below it. Its 99th percentiles scored best. So Scrimmage joined the usual run.
+     - It beat the default by 0.28 ± 0.24, 1.2 standard errors, and trailed the hybrid, so
+       neither left. The hybrid beat the default by 0.32 ± 0.20.
+     - Taken again with 13 December's final standings: Scrimmage is level with the hybrid
+       (0.00 ± 0.25) and beats the default by 0.26 ± 0.24, 1.1 standard errors. The hybrid
+       beats the default by 0.25 ± 0.20. The verdict is the same, and the usual run stays as
+       it is.
      - Joining says Scrimmage ranks lineups as well as the better current simulator does, as
        far as five weeks can tell, and has the best calibrated tops. It doesn't say Scrimmage
        ranks them better. No simulator's top-1% chances beat a constant chance yet.
@@ -8608,11 +8623,10 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
        simulator skipped without its data.
      - The full suite passes (299 tests).
    - **What's left: taking it again.**
-     - When 13 December's final standings come, delete `out/replay/2026-14.csv.gz`, so that
-       `ffsim replay` replays week 14 with the real lineups too. Then run `ffsim verdict`.
      - November's standings add real lineups to weeks 10 to 12, which have ETR's projections
-       kept (delete those weeks' files first). 8 November has no projections kept, so it can't
-       be replayed.
+       kept. Delete those weeks' files in `out/replay` first, so `ffsim replay` plays them
+       again, as week 14's was for 13 December's final standings. 8 November has no
+       projections kept, so it can't be replayed.
      - Each week played: keep its projections at lock in `data/raw/projections` and refresh
        the nflverse data. Then run the walk-forward with the new week (`--weeks 10 N`; weeks
        done are kept) and `ffsim replay` (weeks replayed are kept), then `ffsim verdict`.
@@ -8630,4 +8644,4 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
 | nflverse schedule | Every game's spread, total and moneylines, the coming week's included | Have (phase 4) |
 | ETR projections | Mean, floor, ceiling, ownership | Have: weeks 10 to 14 of 2026 (15 November to 13 December; 6 and 13 December in 13 and 5 versions through the week), each new week as it's uploaded |
 | Odds feed with player props | Prop lines and prices | Needs an API key |
-| DraftKings contest standings | Every entry's lineup; each player's ownership and points | Have: the Flea Flickers of 6 December (final) and 13 December (before the late games), in `data/raw/contests/`, not committed (they hold entrants' usernames); the November ones and the final 13 December ones wanted (phase 6) |
+| DraftKings contest standings | Every entry's lineup; each player's ownership and points | Have: the Flea Flickers of 6 and 13 December, final, in `data/raw/contests/` (13 December's as first downloaded before the late games too, in `snapshots/`), not committed (they hold entrants' usernames); the November ones wanted (phase 6) |
