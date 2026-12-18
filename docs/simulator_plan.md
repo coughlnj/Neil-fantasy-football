@@ -37,7 +37,7 @@ ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmag
                                              # ETR's real slates, once played (phase 4 step 4)
 ffsim field-check data/raw/contests/2026-12-06_198386147.csv
                                              # the opponent field against a real contest's
-                                             # (phase 6; about 15 minutes a week)
+                                             # (phase 6; 15-20 minutes a week)
 ffsim field-check --ownership-only data/raw/contests/*.csv
                                              # ETR's ownership misses on every week, and the
                                              # shaking fitted to them (phase 6 step 2)
@@ -127,10 +127,11 @@ and runs `check`'s game, drive and play classifiers on both.
 `ffsim/fieldcheck.py`). It reads a contest's real lineups from the standings DraftKings lets
 entrants download, and builds the field as the weekly run does from the projections at lock,
 and again from the real ownership. It compares ETR's projected ownership with the real one,
-beside the shaken versions the weekly run grades against, and how lineups are built, by kind of
-entrant, and has a classifier tell real lineups from simulated ones. Then it scores both fields' payout
-lines on the week's real points and on simulated slates, and grades the user's entries and a
-sample of real lineups against each (see phase 6).
+beside the shaken versions the weekly run grades against, and how lineups are built and how
+well (against the slate's best lineup), by kind of entrant, and has a classifier tell real
+lineups from simulated ones. Then it scores both fields' payout lines on the week's real
+points and on simulated slates, and grades the user's entries and a sample of real lineups
+against each (see phase 6).
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -7544,10 +7545,299 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
        the slates, and their top 1% runs 1 to 4 points high on the week's real points, as
        before. The README's known gap (15 November, when one game turned into a shootout and
        the real top 1% was 4 points higher) needs those standings.
-4. **How well entrants build.** Each kind's spread of lineup projections and ownership, the
-   salary it leaves, its weakest lineups (players ruled out, swaps not made), its share of
-   optimizer-style lineups and the duplicates they make across entrants. Refit the kinds on
-   every week.
+4. **How well entrants build.** Done. Each kind of entrant now leans from the field's ownership
+   as its real counterpart does: toward or away from value and the popular players, along a
+   taste of its own that each field draws afresh, and with some of its entrants chasing value
+   harder than others. Casual entrants build about a quarter of their lineups as 150-entry
+   players do, and every kind builds 0.2% of its lineups as an optimizer would. Fitted on 6
+   December, the field now has the real field's spread of lineup projections and its share of
+   lineups at every distance from the best one, and it shares lineups near the best about as
+   often. On 13 December's early games, which the fit didn't see, the kinds' leans miss by a
+   third of what they did. Each kind's stacking and pairing weights (step 3) were refitted with
+   the leans in place.
+
+   `ffsim field-check` now measures how well lineups are built (`build_report`). The best
+   lineup is the highest-projected one the contest's rules allow (`best_lineup`, on ETR's
+   projections), and a lineup's gap is how many points it projects below it. The report gives:
+   - each kind's lineup projections by percentile, its shares within 4, 6, 10 and 15 points of
+     the best, and its lineups holding a player projected under 0.5% owned or leaving $1,000 or
+     more unspent;
+   - lineups by gap, in bands, with the share of each band's lineups another entrant holds too;
+   - each kind's leans (`kind_leans`): over the players at 0.5% or more, the log of the kind's
+     ownership over the whole field's, regressed on the player's log ownership and on his value
+     gap (projected points per $1,000 less his position's ownership-weighted average), and the
+     sd of what's left;
+   - duplicates: lineups another entrant holds too, those held 5 or more times, and those one
+     entrant entered more than once;
+   - the weakest lineups: those holding a player the projections leave out, with their real
+     points.
+
+   Figures are 6 December's unless said: the real field against the fields built from the
+   projected ownership (the weekly run's main field) and from the real ownership. "Before" is
+   step 3's builder, "now" this step's.
+
+   - **Results.**
+     - The best lineup projects 148.6 points: Rattler, Bijan Robinson, Gibbs, London, Evans,
+       Otton, Singletary, Malachi Fields and the Broncos. 13 entrants held it. Lineups by gap,
+       as a percent of lineups / the percent of those another entrant holds too:
+
+       | Points below the best | Real | Real ownership, before | Projected, now | Real ownership, now |
+       |-----------------------|-----:|-----------------------:|---------------:|--------------------:|
+       | 0–2 | 0.08 / 85 | 0 / – | 0.11 / 92 | 0.09 / 85 |
+       | 2–4 | 0.40 / 62 | 0.06 / 10 | 0.41 / 56 | 0.43 / 54 |
+       | 4–6 | 1.40 / 43 | 0.78 / 25 | 1.35 / 36 | 1.29 / 33 |
+       | 6–8 | 3.60 / 26 | 4.60 / 26 | 3.60 / 25 | 3.54 / 24 |
+       | 8–10 | 6.93 / 14.7 | 8.62 / 15 | 6.67 / 12.7 | 6.57 / 12.5 |
+       | 10–12 | 9.99 / 6.2 | 6.41 / 3.6 | 9.91 / 5.2 | 9.52 / 4.4 |
+       | 12–15 | 17.95 / 2.3 | 12.80 / 0.6 | 18.33 / 1.7 | 17.25 / 1.2 |
+       | 15–20 | 26.90 / 0.67 | 30.75 / 0.19 | 29.46 / 0.39 | 27.48 / 0.21 |
+       | 20 or more | 32.76 / 0.36 | 35.98 / 0.01 | 30.17 / 0.017 | 33.81 / 0.025 |
+
+       Before, the field had almost nothing within 4 points of the best (0.06% of lineups
+       against 0.48%) and too much 15 or more below (67% against 60%). Now each band holds
+       about the real share, from either ownership. Within 4 points every kind is close (real
+       0.45, 0.42, 0.48 and 0.53% from single to 150 entries; from the real ownership 0.51,
+       0.43, 0.44 and 0.66%). Lineups near the best are shared about as often as real ones;
+       those 10 or more points below, less (below).
+     - Each kind's leans, real / projected / real ownership:
+
+       | Kind | On log ownership | On points per $1,000 | Left over (sd) |
+       |------|------------------|----------------------|----------------|
+       | Single entry | 0.17 / 0.13 / 0.22 | −1.10 / −0.75 / −0.99 | 0.42 / 0.36 / 0.36 |
+       | 2–19 entries | 0.13 / 0.09 / 0.14 | −0.84 / −0.58 / −0.75 | 0.25 / 0.20 / 0.21 |
+       | 20–149 entries | −0.06 / −0.04 / −0.05 | 0.26 / 0.09 / 0.15 | 0.14 / 0.16 / 0.17 |
+       | 150 entries | −0.19 / −0.15 / −0.23 | 1.19 / 0.90 / 1.08 | 0.29 / 0.28 / 0.28 |
+
+       Casual entrants lean toward the popular players and away from value; 150-entry players
+       the other way, and every kind's lineups differ from the field's ownership by more than
+       the two leans explain. The November kinds had it the other way round on ownership:
+       single entries were the loosest builders (sharpness 0.65), and no kind leaned on value.
+       From the projected ownership the leans come out a quarter to a third weaker than the
+       real ones; the fit was made from the real ownership.
+     - 13 December's early games, which the fit didn't see (the 108 players there at 0.5% or
+       more; the fields from the real ownership of the early games' players and ETR's for the
+       rest), real / before / now:
+
+       | Kind | On log ownership | On points per $1,000 | Left over (sd) |
+       |------|------------------|----------------------|----------------|
+       | Single entry | 0.29 / −0.21 / 0.14 | −1.32 / 0.03 / −0.87 | 0.38 / 0.06 / 0.34 |
+       | 2–19 entries | 0.20 / −0.11 / 0.11 | −0.90 / 0.04 / −0.63 | 0.21 / 0.04 / 0.19 |
+       | 20–149 entries | −0.11 / 0.07 / −0.06 | 0.43 / −0.01 / 0.14 | 0.15 / 0.05 / 0.13 |
+       | 150 entries | −0.37 / 0.15 / −0.17 | 1.53 / −0.07 / 0.90 | 0.32 / 0.04 / 0.26 |
+
+       The average miss on log ownership is 0.12 now against 0.37 before, on value 0.41
+       against 1.08, and on what's left 0.03 against 0.22. Every kind leans the right way now,
+       by half to two-thirds as much as the real ones did (20–149 entrants on value, a third);
+       real entrants leaned harder that week than on 6 December.
+     - The spread. Lineup projections spread with an sd of 7.10 points in the real field, 6.29
+       from the projected ownership and 6.83 from the real (before 5.91 and 6.30); lineup
+       ownership (the sum of the players' log projected ownership) 3.75, 3.20 and 3.76 (before
+       2.97 and 3.39). By kind, without the lineups holding a player the projections leave out:
+       real 7.20, 7.25, 6.65 and 5.68 from single to 150 entries, from the real ownership
+       6.4–6.8, 6.8–7.0, 6.7–6.8 and 5.8–5.9 over three seeds. The bottom 1% of lineups
+       projects 111.5 real, 114.7 and 112.6 now (117.0 and 115.4 before).
+     - Within a kind, about half the spread lies between entrants. The sd of entrants' average
+       projections (each entrant weighted by its lineups) against the sd within an entrant's
+       lineups: 5.5 and 5.4 for 2–19 entrants, 4.7 and 4.7 for 20–149, 3.8 and 4.3 for 150.
+       150-entry players' averages run from 126.7 to 139.1 between their 5th and 95th
+       percentiles. The builder draws each lineup's value lean afresh, so its entrants don't
+       differ: step 5.
+     - The weakest lineups. 0.80% of real lineups hold a player the projections leave out:
+       1.92% of single entries', 1.29% of 2–19 entrants', 0.88% and 0.09% of the bigger
+       kinds'. 73 of the 76 such players scored nothing, and those lineups scored 110.3 points
+       on average against 121.5 for the rest. Andy Dalton, unprojected, scored 12.4 points for
+       Atlanta in 361 lineups, while Michael Penix Jr., projected for 16.0 points and 10%
+       ownership, scored nothing and was still in 6.6% of lineups (7,815): swaps not made.
+       Simulated lineups never hold an unprojected player.
+     - Duplicates. Percent of lineups another entrant holds too:
+
+       | | All | Single entry | 2–19 | 20–149 | 150 |
+       |-|----:|-------------:|-----:|-------:|----:|
+       | Real | 4.22 | 2.32 | 3.03 | 4.59 | 5.39 |
+       | Projected ownership, now | 3.49 | 1.00 | 1.64 | 3.40 | 5.75 |
+       | Real ownership, now | 3.12 | 1.02 | 1.39 | 3.21 | 5.05 |
+
+       In a group of 5 or more: 0.69% real, 0.42% and 0.39% now (before 0.25% either way).
+       Lineups sharing with any other entry, one's own included: 5.80% real, 3.49% and 3.12%
+       now (2.88% and 3.02% before). 1.68% of real lineups are ones their entrant entered more
+       than once (3.0% of 2–19 entrants' lineups, 2.7% of 20–149's, 0.7% of 150's): step 5.
+       - Where real duplicates sit. Shared lineups leave less salary unspent ($31–54 on
+         average by kind, against $107–113) and hold more popular players. A band of the gap
+         from the best is shared about equally by every kind (6–8 points: 26.7% of single
+         entries' lineups there, 25.7% of 150 entrants'): casual entrants share less because
+         fewer of their lineups are near the best. About half of casual entrants' shared
+         lineups are held only by other casual entrants.
+       - Copies far from the best. 700 distinct shared lineups lie 10 or more points below
+         the best, most held by two entrants. One 20.3 points below with $300 unspent was held
+         by 25 entrants of every kind, one 19.1 below by 17 casual entrants, one 10.1 below
+         (with Penix) by 17. A builder that draws each lineup on its own doesn't make these.
+       - From field to field. A simulated field's sharing moves with its taste: from the real
+         ownership, 3.1–3.7% of lineups over three seeds (in a group of 5 or more 0.39–0.53%).
+         The fit used one seed throughout, whose taste gave the most of five tried (3.89%,
+         against 2.95–3.49% at the others, before the stacking refit). 6 December's own salary
+         target and kinds' shares, in place of the averages, moved it by 0.1–0.2 points either
+         way.
+     - How lineups are built. With the leans in place and step 3's stacking, more quarterbacks
+       went without a pass catcher: 15.1% from the real ownership against 12.7% real, and
+       150-entry players 9.1% against 6.1%. Leaning on value draws cheap players from other
+       teams. So each kind's stacking and pairing were refitted (below):
+
+       | A lineup | Real | Projected, before | Now | Real ownership, before | Now |
+       |----------|-----:|------------------:|----:|-----------------------:|----:|
+       | QB with no pass catcher | 12.7 | 14.3 | 14.4 | 13.0 | 13.2 |
+       | QB with 2 pass catchers | 36.0 | 35.9 | 35.3 | 35.7 | 35.1 |
+       | QB with 3 or more | 2.8 | 3.6 | 4.0 | 2.8 | 2.9 |
+       | Stacks with a bring-back (% of stacks) | 36.4 | 38.3 | 37.3 | 36.9 | 36.0 |
+       | 4 or more from one team | 7.2 | 9.2 | 9.1 | 8.2 | 8.2 |
+       | 5 or more from one game | 9.0 | 9.8 | 9.3 | 8.8 | 8.5 |
+       | Both sides of a game other than the QB's | 50.5 | 49.3 | 50.0 | 50.5 | 50.8 |
+       | Salary left: none | 51.3 | 47.3 | 48.7 | 47.0 | 48.7 |
+
+       By kind, QB with no pass catcher, real / real ownership now: 29.8 / 31.1, 17.9 / 18.4,
+       9.2 / 8.5 and 6.1 / 6.1. The pair lifts from the real ownership are within 7% of the
+       real ones but for two rare types (the QB facing the defense, 0.14 against 0.12, and two
+       running backs of one team, 0.90 against 0.76; 0.004 and 0.003 pairs a lineup). Lineups
+       leave $128 unspent on average (before $139; real $111). The target is three contests'
+       average (49.0% use the whole cap and 5.6% leave $500 or more; on 6 December 51.3% and
+       4.7%), and the simulated lineups that leave some leave more.
+     - 13 December's early games again, stacks and pairs: step 3's 17 statistics, the fields
+       from ETR's projected ownership, 80,000 lineups at three seeds each. The average miss,
+       |log(simulated / real)|, is 0.167 now, 0.180 with this step's leans and step 3's
+       weights, and 0.128 for step 3's builder. By kind now 0.132, 0.119, 0.159 and 0.261
+       (step 3 0.101, 0.108, 0.117, 0.205). The leans cost three pass catchers (10.5% of stacks
+       of two or more against 7.0% real, 9.0% with step 3's builder), the defense with its own
+       players (QB + own defense: lift 0.85 against 1.25, 0.95 before) and a second game's
+       pairs (pass catchers facing each other there 0.45 against 0.37, 0.37 before). Mixing
+       kinds that favour different players moves pairs, by how much depends on the slate.
+     - The classifier (AUC):
+
+       | The simulated field | Shape | Named | 1 entry | 2–19 | 20–149 | 150 |
+       |---------------------|------:|------:|--------:|-----:|-------:|----:|
+       | Projected ownership, before | 0.780 | 0.802 | 0.874 | 0.852 | 0.759 | 0.706 |
+       | Projected ownership, now | 0.787 | 0.818 | 0.875 | 0.852 | 0.764 | 0.728 |
+       | Real ownership, before | 0.658 | 0.705 | 0.667 | 0.659 | 0.657 | 0.656 |
+       | Real ownership, now | 0.657 | 0.717 | 0.640 | 0.652 | 0.655 | 0.667 |
+
+       From the real ownership the features this step aimed at read close to 0.5 now: the
+       projection 0.509 (before 0.523), the projected ownership in all 0.505 (0.518), the
+       least-owned player 0.509 (0.528) and the salary left 0.482 (0.468); every other shape
+       feature is within 0.01. From the projected ownership the ownership gives the field away
+       a little more than before (the least-owned player 0.42 against 0.44, the projected
+       ownership in all 0.44 against 0.46): real lineups hold a player ETR put under 0.5% in
+       15.1% of lineups, that field in 8.5%, which is ETR's misses (step 2). With the players
+       named, the real-ownership field reads a little more simulated than before (0.717
+       against 0.705): each field's taste is its own.
+     - Payout lines. On the week's real points the top 1% is 177.0 from the projected
+       ownership and 174.3 from the real (before 176.6 and 174.6; real 173.4), the cash line
+       141.6 and 138.4 (140.3 and 138.3; real 138.6). Over the 10,000 slates the simulated
+       fields' lines sit within 0.6 points of the real field's: from the projected ownership
+       0.4 to 0.5 points high, from the real 0.1 to 0.3 low.
+     - Grading, at three seeds of the shaken versions as in steps 2 and 3: the same lineups and
+       slates, the ROIs and rank correlations the seeds' averages.
+
+       | | Your entries | Real, 1 entry | Real, 2–19 | Real, 20–149 | Real, 150 | All real |
+       |-|-------------:|--------------:|-----------:|-------------:|----------:|---------:|
+       | ROI (%), real field | −13.8 | −39.8 | −31.6 | −12.3 | +8.3 | −18.9 |
+       | ROI (%), weekly grading, before | −21.1 | −40.2 | −31.2 | −10.2 | +5.9 | −18.9 |
+       | ROI (%), weekly grading, now | −15.9 | −39.7 | −27.9 | −6.3 | +4.5 | −17.3 |
+       | Its sd from seed to seed, before | 1.3 | 1.9 | 2.1 | 1.3 | 1.7 | 1.1 |
+       | Its sd from seed to seed, now | 2.2 | 1.3 | 0.3 | 1.4 | 5.4 | 1.4 |
+       | Rank correlation, before | 0.81 | 0.93 | 0.89 | 0.84 | 0.82 | 0.887 |
+       | Rank correlation, now | 0.85 | 0.94 | 0.89 | 0.82 | 0.82 | 0.883 |
+
+       - The user's entries grade 2.1 points below the real field, against 7.3 before, and
+         rank better (0.85 against 0.81).
+       - Real lineups grade 1.6 points high on average. 2–19 and 20–149 entrants' lineups
+         grade 4 and 6 points higher than the real field grades them: they're copied in the
+         real field and rarely in the simulated one, so their prizes are split less. The 500
+         sampled 20–149 lineups average 0.57 real copies; in the simulated fields they meet
+         0.04 opponents with the same lineup on a slate, against 0.59 in the real one.
+         150-entry players' grade swings most with the seed (sd 5.4).
+       - Lineups rank as before (the three seeds' grades averaged: 0.899 against 0.903).
+   - **The change.**
+     - `ffsim/field.py`: each group of the field leans from the field's ownership by
+       `value_lean` times each player's value gap (`value_gap`) and by `random_lean` times a
+       taste: one standard normal draw per player, drawn afresh for each field and shared by
+       every group. With `value_spread`, each lineup's value lean is the group's plus
+       `value_spread` times a draw of its own (`_each_lineup`, through `salary_tilt`, `sample`,
+       `_draw` and `_draw_built`). Without leans the field is drawn as before, draw for draw.
+     - `ffsim/settings.py`: ten groups, `_group` taking the leans. Each kind of entrant's own
+       lineups; for single and 2–19 entrants a "sharp" share built with the 150-entry players'
+       leans and the kind's own stacking and pairing (23% and 28% of the kind); and for every
+       kind 0.2% optimizer-style lineups, each the highest-projected of 20 draws with a value
+       lean of 5.78 (before, 9–18% of each kind, the best of 40 draws). The kinds' shares are
+       the average of the 8 and 15 November and 6 and 13 December Flea Flickers, and the salary
+       left the average of 8 November, 6 December and 13 December's early games. The stacking
+       and pairing weights (`_STACKING`, `_PAIRING`) are refitted.
+     - The fit. Each round builds a calibrated field of the real field's size from 6
+       December's real ownership and moves each parameter toward its real figure: a kind's
+       sharpness by its lean on log ownership, its value lean by its lean on value, its taste
+       by what's left (less the sampling noise), its value spread by its sd of lineup
+       projections, the casual kinds' sharp share by their share of lineups 6 to 10 points
+       below the best, the optimizer share by the field's share within 4 points, and the
+       optimizer's value lean by how often those lineups are held by another entrant. The
+       calibration to the ownership undoes a change every kind makes alike, so the kinds'
+       average sharpness and value lean (by share) are held at 0.975 and 0.415. The first fit
+       (each kind its own optimizer share, the best of 10, no spread) matched the leans but not
+       the spread (sd 6.0 against 6.9) or the duplicates (2.3% against 4.3%). The second added
+       the spread and one optimizer style for every kind; its averages wandered with the
+       noise, and single entries' lineups 6 to 10 points below the best stayed too few: real
+       single entries are a mass of weak lineups and a quarter built like 150-entry players'.
+       The third, kept, added the casual kinds' sharp share and held the averages, with one
+       seed throughout: 14 rounds of 117,756 lineups, the parameters the average of rounds 7
+       to 13 and the last update. The optimizer's value lean reached the fit's ceiling, 6, in
+       the last two rounds.
+     - Then step 3's fit of the stacking and pairing, with the leans in place: 8 rounds of
+       100,000 lineups from step 3's weights, a new seed each round, the weights the average
+       (in logs) of rounds 3 to 7 and the last update. The 150-entry players' favourite pass
+       catcher went from 65.7 to 106; the other weights moved by a fifth or less. Each round's
+       taste moves the statistics, so the kinds' misses stayed at 2–8% on average (step 3's
+       fit, without taste, reached 1–3%).
+     - `ffsim/fieldcheck.py`: `best_lineup`, `kind_leans` and `build_report`; `check_week`
+       returns the report as "builds".
+     - `ffsim field-check` prints the build tables after the pair tables and saves them
+       (`builds_*.csv`).
+   - **Speed and tests.**
+     - A field builds faster: 6 December's from the projected ownership in 137 seconds against
+       150, side by side. The optimizer-style lineups now draw 20 for each one kept over 0.2%
+       of the field, against 40 over 14%. `field-check` on 6 December took 21 minutes with
+       other runs alongside.
+     - `tests/test_ffsim.py`, 1 new test: a value lean moves a group's ownership toward value
+       and its lineups' projections up (about 4.7 points at ±1.5); a taste moves its ownership
+       by an sd of about 0.5 at ±0.6, apart from value, and two fields draw different tastes;
+       a value spread of 2.0 widens its lineups' projections by about a fifth; and without
+       leans the field is drawn as before. The test of the groups' quality reads the new
+       groups: optimizer-style lineups project 5 points or more above the rest and spread
+       less, and single entries project below their sharp share and below 150-entry players.
+     - `tests/test_fieldcheck.py`, 1 new test (12 in all): the build report of a made-up
+       contest against a field drawn alike, one wide receiver left out of the projections. It
+       checks the best lineup, the bands, the leans, the duplicates and the weakest lineups.
+       The test of two fields of one builder now draws both without the taste: a field's own
+       taste moves pairs, stacks and games between fields by more than the draw's noise. Over
+       six seed pairs of 6,000 lineups, the furthest pair type sat 0.09–0.23 (in logs) apart
+       with the taste and 0.03–0.08 without, against the test's 0.1.
+     - The full suite passes (276 tests).
+   - **What's left.**
+     - Casual entrants' duplicates. Single and 2–19 entrants' lineups are held by another
+       entrant half as often as real ones, 20–149 entrants' three-quarters as often, and so
+       their lineups grade 4–6 points high. Giving the casual kinds' sharp share the 150-entry
+       players' stacking raised single entries' sharing (1.13% to 1.44%) but took their stacks
+       off (no pass catcher 31.6% to 27.0%, real 29.8%). Entrants' own styles are step 5's.
+       The copies far from the best (one lineup 20 points below it held by 25 entrants) aren't
+       in a builder that draws each lineup on its own.
+     - Entrants. About half of a kind's spread lies between its entrants; the builder draws
+       each lineup's value lean afresh. Step 5.
+     - Players ruled out and swaps not made: 0.8% of real lineups, 1.9% of single entries'.
+       The simulated field never holds them.
+     - The stacks on another week. On 13 December's early games the 17 stacking and pairing
+       statistics miss by 0.167 against step 3's 0.128: three pass catchers, the defense with
+       its own players and a second game's pairs. Both fits are one week's. Refit both on every
+       week added, as standings come in (the final 13 December ones, and November's).
+     - The taste is drawn for each field, so one field's duplicates and stacks are one draw:
+       its sharing ran 3.1–3.7% over three seeds. The weekly run grades against four shaken
+       fields, each with its own.
+     - Salary: the simulated field leaves $128 unspent on average against $111.
+     - The optimizer's value lean sits near the fit's ceiling (5.78 against 6).
 5. **Entrants, not entries.** One entrant's lineups as a set: the same lineup entered more than
    once, exposures, and the cores a 150-lineup set shares. Draw each entrant's lineups together
    if that changes the payout lines or our lineups' grades.

@@ -249,21 +249,81 @@ def test_best_of_selection_raises_lineup_quality(players, settings):
 def test_field_groups_differ_in_quality_and_duplicate_more(players, settings):
     lineups, realised, group = sample_field_by_group(players, settings, 8000, seed=1)
     names = [g["name"] for g in settings["field"]["groups"]]
-    assert names[::2] == ["single entry", "2-19 entries", "20-149 entries", "150 entries"]
-    assert all(n.endswith(", optimizer") for n in names[1::2])
+    assert list(dict.fromkeys(n.split(",")[0] for n in names)) == ["single entry", "2-19 entries", "20-149 entries",
+                                                                   "150 entries"]
+    style = np.array([n.split(", ")[1] if ", " in n else "own" for n in names])
+    assert set(style) == {"own", "sharp", "optimizer"}
     shares = np.bincount(group, minlength=len(names)) / len(group)
     assert shares == pytest.approx([g["share"] for g in settings["field"]["groups"]], abs=0.01)
     total = players["mean"].to_numpy(float)[lineups].sum(axis=1)
-    guided, optimizer = np.isin(group, [0, 2, 4, 6]), np.isin(group, [1, 3, 5, 7])
-    # Optimizer-style lineups sit higher and cluster tightly; single-entry players build the loosest lineups.
-    assert total[optimizer].mean() > total[guided].mean() + 5
-    assert total[optimizer].std() < total[guided].std()
-    assert total[group == 0].mean() < total[group == 6].mean()
+    optimizer = np.isin(group, np.flatnonzero(style == "optimizer"))
+    sharp = np.isin(group, np.flatnonzero(style == "sharp"))
+    single, big = group == names.index("single entry"), group == names.index("150 entries")
+    # Optimizer-style lineups sit higher and cluster tightly; single-entry players build the loosest lineups,
+    # and those of them who build like 150-entry players build higher.
+    assert total[optimizer].mean() > total[~optimizer].mean() + 5
+    assert total[optimizer].std() < total[~optimizer].std()
+    assert total[single].mean() < total[sharp].mean() and total[single].mean() < total[big].mean()
     uniform = load_settings()
     uniform["field"]["groups"] = None
     flat, _, labels = sample_field_by_group(players, uniform, 3000, seed=1)
     assert set(labels) == {0}
     assert players["mean"].to_numpy(float)[flat].sum(axis=1).std() < total.std()
+
+
+def test_kinds_lean_toward_value_and_their_own_taste(players, settings):
+    """Each kind of entrant leans from the field's ownership: toward points per $1,000
+    (value_lean), and along a taste for some players over others (random_lean) that each field
+    draws anew. Each lineup's value lean can also spread around its group's (value_spread).
+    Without leans the field is drawn as before, draw for draw."""
+    from ffsim.field import value_gap
+
+    quick = {**settings["field"], **QUICK_FIELD}
+    big = next(g for g in settings["field"]["groups"] if g["name"] == "150 entries")
+    stacking, pairing = big["stacking"], big["pairing"]
+    target = target_ownership(players, settings)
+    gap, mean = value_gap(players, target), players["mean"].to_numpy(float)
+    keep = target >= 0.01
+
+    def field(a, b, seed=5, keys=True):
+        groups = []
+        for name, (value_lean, random_lean, *spread) in (("single entry", a), ("150 entries", b)):
+            group = {"name": name, "share": 0.5, "sharpness": 1.0, "best_of": 1.0, "stacking": stacking,
+                     "pairing": pairing}
+            if keys:
+                group.update(value_lean=value_lean, random_lean=random_lean, value_spread=(spread or [0.0])[0])
+            groups.append(group)
+        lineups, _, labels = sample_field_by_group(players, {**settings, "field": {**quick, "groups": groups}}, 6000,
+                                                   seed=seed)
+        return lineups, labels
+
+    def first_kind(lineups, labels):
+        """Group 0's lean from the field's ownership, its lineups' projection over group 1's."""
+        def share(x):
+            return np.bincount(x.ravel(), minlength=len(players)) / len(x)
+
+        lean = np.log((share(lineups[labels == 0]) + 0.002) / (share(lineups) + 0.002))[keep]
+        proj = mean[lineups].sum(axis=1)
+        return lean, proj[labels == 0].mean() - proj[labels == 1].mean()
+
+    def spreads(lineups, labels):
+        """Group 0's spread of lineup projections over group 1's."""
+        proj = mean[lineups].sum(axis=1)
+        return proj[labels == 0].std() / proj[labels == 1].std()
+
+    plain_field = field((0, 0), (0, 0))
+    plain, plain_gap = first_kind(*plain_field)
+    assert np.array_equal(plain_field[0], field((0, 0), (0, 0), keys=False)[0])
+    assert plain.std() < 0.15 and abs(plain_gap) < 1.0 and spreads(*plain_field) < 1.06
+    assert spreads(*field((0, 0, 2.0), (0, 0))) > 1.1         # about 1.2
+    value, value_gap_ = first_kind(*field((1.5, 0), (-1.5, 0)))
+    assert value_gap_ > 3.0                                   # about 4.7 points
+    assert np.corrcoef(value, gap[keep])[0, 1] > 0.3          # about 0.46
+    taste, _ = first_kind(*field((0, 0.6), (0, -0.6)))
+    again, _ = first_kind(*field((0, 0.6), (0, -0.6), seed=6))
+    assert taste.std() > 0.35 and again.std() > 0.35          # about 0.5 to 0.6
+    assert abs(np.corrcoef(taste, gap[keep])[0, 1]) < 0.25
+    assert np.corrcoef(taste, again)[0, 1] < 0.5              # each field draws its own taste
 
 
 def test_field_built_once_and_rebuilt_when_inputs_change(players, settings):

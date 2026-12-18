@@ -8,42 +8,43 @@ POSITIONS = ("QB", "RB", "WR", "TE", "DST")
 
 # How each kind of entrant stacks and pairs players in the opponent field (what the weights mean:
 # field.stacking and field.pairing below, and ffsim.field.PAIRING). Fitted on the 6 December 2026
-# Flea Flicker, its field built from the real ownership, to each kind's share of lineups with one,
-# two and three of the quarterback's pass catchers and with one and two opposing ones, and to how
-# much more often each kind of pair shares a lineup than its players' ownership alone would give
-# (`ffsim field-check`).
+# Flea Flicker, its field built from the real ownership with each kind's leans (field.groups) in
+# place, to each kind's share of lineups with one, two and three of the quarterback's pass catchers
+# and with one and two opposing ones, and to how much more often each kind of pair shares a lineup
+# than its players' ownership alone would give (`ffsim field-check`).
 _STACKING = {
-    "single entry": {"first_teammate": 13.3, "more_teammates": 2.8, "third_teammate": 2.0, "opponent": 1.7,
-                     "opponent_more": 1.5},
-    "2-19 entries": {"first_teammate": 21.8, "more_teammates": 5.3, "third_teammate": 2.8, "opponent": 3.0,
-                     "opponent_more": 2.3},
-    "20-149 entries": {"first_teammate": 43.3, "more_teammates": 7.6, "third_teammate": 3.8, "opponent": 3.9,
-                       "opponent_more": 2.1},
-    "150 entries": {"first_teammate": 65.7, "more_teammates": 8.0, "third_teammate": 3.3, "opponent": 3.8,
+    "single entry": {"first_teammate": 14.8, "more_teammates": 3.3, "third_teammate": 2.4, "opponent": 1.9,
+                     "opponent_more": 1.6},
+    "2-19 entries": {"first_teammate": 23.0, "more_teammates": 5.9, "third_teammate": 3.1, "opponent": 3.4,
+                     "opponent_more": 2.4},
+    "20-149 entries": {"first_teammate": 47.5, "more_teammates": 7.7, "third_teammate": 3.5, "opponent": 4.3,
+                       "opponent_more": 2.2},
+    "150 entries": {"first_teammate": 106.0, "more_teammates": 8.8, "third_teammate": 3.5, "opponent": 4.2,
                     "opponent_more": 2.0},
 }
 _PAIRING = {
-    "single entry": {"dst_vs_qb": 0.17, "dst_with_qb": 1.6, "player_facing_dst": 0.53, "rb_with_own_dst": 1.8,
-                     "catcher_with_own_dst": 1.2, "rb_with_qb": 1.7, "rb_facing_qb": 1.4, "rb_with_own_catcher": 0.93,
-                     "catchers_one_team": 0.77, "catchers_facing": 1.2, "rb_facing_catcher": 1.1, "rbs_facing": 1.4},
-    "2-19 entries": {"dst_vs_qb": 0.15, "dst_with_qb": 1.3, "player_facing_dst": 0.45, "rb_with_own_dst": 2.1,
-                     "catcher_with_own_dst": 1.1, "rb_with_qb": 2.8, "rb_facing_qb": 2.2, "rb_with_own_catcher": 0.9,
-                     "catchers_one_team": 0.83, "catchers_facing": 1.3, "rb_facing_catcher": 1.3, "rbs_facing": 1.6},
-    "20-149 entries": {"dst_vs_qb": 0.1, "dst_with_qb": 0.77, "player_facing_dst": 0.26, "rb_with_own_dst": 2.2,
-                       "catcher_with_own_dst": 0.86, "rb_with_qb": 2.7, "rb_facing_qb": 2.5,
-                       "rb_with_own_catcher": 0.72, "catchers_one_team": 0.82, "catchers_facing": 1.4,
-                       "rb_facing_catcher": 1.3, "rbs_facing": 1.0},
-    "150 entries": {"dst_vs_qb": 0.069, "dst_with_qb": 0.5, "player_facing_dst": 0.16, "rb_with_own_dst": 2.0,
-                    "catcher_with_own_dst": 0.74, "rb_with_qb": 2.2, "rb_facing_qb": 2.4, "rb_with_own_catcher": 0.65,
-                    "catchers_one_team": 0.84, "catchers_facing": 1.3, "rb_facing_catcher": 1.3, "rbs_facing": 0.73},
+    "single entry": {"dst_vs_qb": 0.16, "dst_with_qb": 1.6, "player_facing_dst": 0.49, "rb_with_own_dst": 2.0,
+                     "catcher_with_own_dst": 1.3, "rb_with_qb": 1.9, "rb_facing_qb": 1.4, "rb_with_own_catcher": 0.95,
+                     "catchers_one_team": 0.75, "catchers_facing": 1.2, "rb_facing_catcher": 1.1, "rbs_facing": 1.7},
+    "2-19 entries": {"dst_vs_qb": 0.15, "dst_with_qb": 1.3, "player_facing_dst": 0.43, "rb_with_own_dst": 2.4,
+                     "catcher_with_own_dst": 1.1, "rb_with_qb": 3.1, "rb_facing_qb": 2.4, "rb_with_own_catcher": 0.9,
+                     "catchers_one_team": 0.8, "catchers_facing": 1.3, "rb_facing_catcher": 1.3, "rbs_facing": 1.8},
+    "20-149 entries": {"dst_vs_qb": 0.11, "dst_with_qb": 0.72, "player_facing_dst": 0.25, "rb_with_own_dst": 2.3,
+                       "catcher_with_own_dst": 0.88, "rb_with_qb": 2.9, "rb_facing_qb": 2.7, "rb_with_own_catcher": 0.7,
+                       "catchers_one_team": 0.8, "catchers_facing": 1.4, "rb_facing_catcher": 1.3, "rbs_facing": 1.1},
+    "150 entries": {"dst_vs_qb": 0.068, "dst_with_qb": 0.47, "player_facing_dst": 0.16, "rb_with_own_dst": 2.1,
+                    "catcher_with_own_dst": 0.74, "rb_with_qb": 2.5, "rb_facing_qb": 2.6, "rb_with_own_catcher": 0.61,
+                    "catchers_one_team": 0.76, "catchers_facing": 1.3, "rb_facing_catcher": 1.2, "rbs_facing": 0.81},
 }
 
 
-def _group(name: str, share: float, sharpness: float, best_of: float) -> dict:
+def _group(name: str, share: float, sharpness: float, best_of: float, value_lean: float = 0.0,
+           random_lean: float = 0.0, value_spread: float = 0.0) -> dict:
     """One kind of builder in the field, with its kind of entrant's stacking and pairing."""
     kind = name.split(",")[0]
-    return {"name": name, "share": share, "sharpness": sharpness, "best_of": best_of,
-            "stacking": dict(_STACKING[kind]), "pairing": dict(_PAIRING[kind])}
+    return {"name": name, "share": share, "sharpness": sharpness, "best_of": best_of, "value_lean": value_lean,
+            "random_lean": random_lean, "value_spread": value_spread, "stacking": dict(_STACKING[kind]),
+            "pairing": dict(_PAIRING[kind])}
 
 
 DEFAULTS: dict = {
@@ -99,12 +100,12 @@ DEFAULTS: dict = {
     },
     # How opponents build lineups.
     "field": {
-        # The figures below are measured from the 8 November 2026 $5 Flea Flicker
-        # (118,855 entries).
+        # Measured from the 8 November 2026 $5 Flea Flicker (118,855 entries).
         "min_salary": 48000,
         # Share of lineups by salary left unspent: $0, $100, $200-400, $500-900,
-        # $1,000-1,900, $2,000 or more.
-        "unspent_salary": [0.469, 0.229, 0.234, 0.057, 0.010, 0.001],
+        # $1,000-1,900, $2,000 or more. The average of the 8 November, 6 December and 13
+        # December Flea Flickers (13 December's from the lineups of its early games).
+        "unspent_salary": [0.490, 0.235, 0.219, 0.0475, 0.0077, 0.0009],
         # How strongly opponents stack, as multipliers on a pass catcher's chance of being
         # picked once the lineup's quarterback is chosen: the entrant's favourite among his
         # pass catchers, his others, and any left once two are in (third_teammate). Once the
@@ -114,19 +115,32 @@ DEFAULTS: dict = {
         # teammates gets double-stacked more). Used when groups is None: the 150-entry players'.
         "stacking": dict(_STACKING["150 entries"]),
         # Kinds of builder in the field: the four kinds of real entrant, by how many entries
-        # they play, with their measured shares and their own stacking and pairing weights (see
-        # _STACKING and _PAIRING above). Each kind mixes two styles: lineups guided by
-        # ownership, with a sharpness (below 1 spreads picks toward less popular players), and
-        # a smaller share of optimizer-style lineups, each the highest-projected of best_of
-        # draws, which make most of the duplicates. Shares, sharpness and best_of were fitted on
-        # the 8 and 15 November contests, with each week's field built from its actual
-        # ownership, to each kind's average projection, chalkiness, spread and duplicated
-        # lineups. Set to None for a single uniform field.
+        # they play, with their own stacking and pairing weights (see _STACKING and _PAIRING
+        # above). Each leans from the field's ownership in its own way (_group's arguments after
+        # the share): its sharpness (below 1 spreads picks toward less popular players); its
+        # lean toward value, projected points per $1,000 (single and 2-19 entrants lean away
+        # from it); and a taste for some players over others that casual and 150-entry players
+        # share in opposite directions (random_lean: each field draws its own, as it can't be
+        # known before the contest). Within a kind, some entrants chase value harder than others:
+        # each lineup's value lean spreads around the kind's (value_spread). A share of single
+        # and 2-19 entrants build as 150-entry players do ("sharp"). Every kind also has 0.2%
+        # optimizer-style lineups, each the highest-projected of 20 draws leaning hard toward
+        # value, which pile onto the lineups nearest the slate's best. Fitted on the 6 December
+        # 2026 Flea Flicker with its field built from its real ownership, to each kind's leans,
+        # spread of lineup projections and lineups near the best (`ffsim field-check`); the
+        # kinds' shares are the average of the 8 and 15 November and 6 and 13 December ones.
+        # Set to None for a single uniform field.
         "groups": [
-            _group("single entry", 0.1176, 0.65, 1), _group("single entry, optimizer", 0.0116, 1.0, 40),
-            _group("2-19 entries", 0.2362, 0.7, 1), _group("2-19 entries, optimizer", 0.0384, 1.0, 40),
-            _group("20-149 entries", 0.176, 0.85, 1), _group("20-149 entries, optimizer", 0.0386, 1.0, 40),
-            _group("150 entries", 0.3282, 0.95, 1), _group("150 entries, optimizer", 0.0534, 1.0, 40),
+            _group("single entry", 0.0949, 1.36, 1, -1.80, 0.85, 0.58),
+            _group("single entry, sharp", 0.0287, 0.72, 1, 2.05, -0.19, 1.66),
+            _group("single entry, optimizer", 0.0003, 1.0, 20, 5.78),
+            _group("2-19 entries", 0.2042, 1.26, 1, -1.38, 0.61, 0.85),
+            _group("2-19 entries, sharp", 0.0788, 0.72, 1, 2.05, -0.19, 1.66),
+            _group("2-19 entries, optimizer", 0.00068, 1.0, 20, 5.78),
+            _group("20-149 entries", 0.2143, 0.87, 1, 0.88, -0.01, 1.93),
+            _group("20-149 entries, optimizer", 0.00052, 1.0, 20, 5.78),
+            _group("150 entries", 0.3768, 0.72, 1, 2.05, -0.19, 1.66),
+            _group("150 entries, optimizer", 0.00091, 1.0, 20, 5.78),
         ],
         # How entrants pair the rest of the lineup, as multipliers on a player's chance of being
         # picked once another is in (1 = no effect; ffsim.field.PAIRING says what each pairs).

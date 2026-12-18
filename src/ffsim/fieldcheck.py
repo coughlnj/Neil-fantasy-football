@@ -11,6 +11,9 @@ real one:
 - which players lineups put together: how much more often each kind of pair shares a lineup
   than its players' ownership alone would give, by kind of entrant and pair by pair, stack
   shapes by quarterback, and the most players from one game (pair_report);
+- how well each kind of entrant builds: its lineups' projections and their distance from the
+  slate's best lineup, how its ownership leans from the field's (toward value, and its own
+  taste), its weakest lineups, and the lineups other entrants hold too (build_report);
 - ETR's projected ownership against the real one, and whether the real misses look like one
   more of the shaken versions the weekly run grades against (ownership_misses); fitted over
   weeks, how big the misses are and how a game's two sides split the field (fit_ownership_error);
@@ -35,6 +38,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from .candidates import LineupOptimizer
 from .contest import Contest
 from .draftkings import normalise_name, read_dk_entries
 from .field import (SPLIT_POSITIONS, FieldScenarios, entrant_groups, sample_field_by_group, shaken_ownership,
@@ -335,6 +339,116 @@ def construction(table: pd.DataFrame, kinds: np.ndarray | None = None) -> pd.Dat
         column.update({name: (measure(part) if len(part) else np.nan) for name, measure in MEASURES})
         out[label] = column
     return pd.DataFrame(out)
+
+
+def best_lineup(slate: pd.DataFrame, settings: dict) -> tuple[float, np.ndarray]:
+    """The slate's highest-projected legal lineup, stacked or not and at any salary up to the cap,
+    with its projection."""
+    free = {**settings["candidates"], "min_salary": 0, "min_stack": 0, "allow_dst_vs_qb": True, "max_per_team": None}
+    mean = slate["mean"].fillna(0.0).to_numpy(float)
+    lineup = LineupOptimizer(slate, {**settings, "candidates": free}).solve(mean)
+    if lineup is None:
+        raise ValueError("No legal lineup exists on this slate.")
+    return float(mean[lineup].sum()), lineup
+
+
+def kind_leans(lineups: np.ndarray, kinds: np.ndarray, players: pd.DataFrame, n_slate: int,
+               at_least: float = 0.005) -> pd.DataFrame:
+    """How each kind of entrant's ownership leans from its whole field's, over the slate players in
+    `at_least` of the field's lineups or more: log(kind's ownership / field's) regressed on the
+    field's log ownership and each player's projected points per $1,000, with salary and position
+    held. Returns each kind's two slopes and the sd left over, its own taste."""
+    lineups = np.asarray(lineups)
+    kinds = np.asarray(kinds)
+    slate = players.iloc[:n_slate]
+
+    def share(x):
+        return np.bincount(x.ravel(), minlength=len(players))[:n_slate] / max(len(x), 1)
+
+    field = share(lineups)
+    salary = slate["salary"].to_numpy(float)
+    value = np.divide(slate["mean"].to_numpy(float), salary / 1000, out=np.full(n_slate, np.nan), where=salary > 0)
+    keep = (field >= at_least) & np.isfinite(value)
+    pos = slate["position"].to_numpy()[keep]
+    x = np.column_stack([np.log(field[keep]), value[keep], salary[keep] / 1000]
+                        + [(pos == p).astype(float) for p in ("RB", "WR", "TE", "DST")] + [np.ones(keep.sum())])
+    out = {}
+    for kind in KINDS:
+        mine = kinds == kind
+        if not mine.any():
+            continue
+        lean = np.log((share(lineups[mine])[keep] + 0.001) / (field[keep] + 0.001))
+        beta, *_ = np.linalg.lstsq(x, lean, rcond=None)
+        out[kind] = {"on log ownership": beta[0], "on points per $1,000": beta[1],
+                     "left over (sd)": float((lean - x @ beta).std())}
+    return pd.DataFrame(out).T
+
+
+# Distance from the slate's best lineup (projected points), the bands build_report counts.
+BEST_BANDS = (2, 4, 6, 8, 10, 12, 15, 20)
+
+
+def build_report(week: Week, fields: dict, settings: dict) -> dict:
+    """How well each kind of entrant builds, the real field against simulated ones (`fields`:
+    label -> (lineups, kind of each lineup)):
+    - "quality": by kind, each field's lineup projections (percentiles), how many sit within a few
+      points of the slate's best lineup (best_lineup), hold a player projected under 0.5% or leave
+      $1,000 or more of salary;
+    - "best": the whole field's lineups by their distance from the best lineup, and how many of
+      each band another entrant also holds (in a simulated field, any copy);
+    - "leans": how each kind's ownership leans from its field's (kind_leans);
+    - "copies": by kind, lineups another entrant also holds, held by 5 or more, and (real only)
+      entered more than once by one entrant;
+    - "weakest": by kind, real lineups holding a player the projections leave out (ruled out,
+      mostly), with their real points and the rest's."""
+    players = week.players
+    n_slate = len(week.slate)
+    best, _ = best_lineup(week.slate, settings)
+    key = pd.Series([tuple(r) for r in week.real])
+    held = pd.DataFrame({"key": key, "user": week.entries["user"].to_numpy()})
+    entrants = held.groupby("key")["user"].transform("nunique").to_numpy()
+    within = held.groupby(["key", "user"])["user"].transform("size").to_numpy()
+    real_t = lineup_table(week.real, players)
+    tables = {"real": (real_t, week.entries["kind"].to_numpy(), entrants)}
+    for name, (lineups, kinds) in fields.items():
+        t = lineup_table(np.asarray(lineups), players)
+        tables[name] = (t, np.asarray(kinds), t["copies"].to_numpy())
+    quality, bands, copies_by_kind = {}, {}, {}
+    edges = [-np.inf, *BEST_BANDS, np.inf]
+    labels = [f"{a}-{b}" for a, b in zip((0,) + BEST_BANDS[:-1], BEST_BANDS)] + [f"{BEST_BANDS[-1]}+"]
+    for name, (t, kinds, holders) in tables.items():
+        gap = best - t["projection"].to_numpy()
+        for kind in ("all",) + KINDS:
+            m = np.ones(len(t), bool) if kind == "all" else kinds == kind
+            p = t["projection"][m]
+            col = {f"Projection: {q}": float(p.quantile(v)) for q, v in
+                   (("1st percentile", 0.01), ("5th", 0.05), ("25th", 0.25), ("median", 0.5), ("75th", 0.75),
+                    ("95th", 0.95), ("99th", 0.99))}
+            col.update({f"Within {d} points of the best (%)": _pct(gap[m] <= d) for d in (4, 6, 10, 15)})
+            col["A player projected under 0.5% (%)"] = _pct(t["own_min"][m] < 0.5)
+            col["Salary left $1,000 or more (%)"] = _pct(t["salary_left"][m] >= 1000)
+            quality[(kind, name)] = col
+            copies_by_kind[(kind, name)] = {"Another entrant holds it too (%)": _pct(holders[m] > 1),
+                                            "Held by 5 or more (%)": _pct(holders[m] >= 5)}
+        band = pd.cut(gap, edges, labels=labels)
+        bands[(name, "lineups (%)")] = 100 * pd.Series(band).value_counts(normalize=True).reindex(labels)
+        bands[(name, "held by another (%)")] = 100 * pd.Series(holders > 1).groupby(band, observed=False).mean()
+    real_kinds = week.entries["kind"].to_numpy()
+    for kind in ("all",) + KINDS:
+        m = np.ones(len(real_t), bool) if kind == "all" else real_kinds == kind
+        copies_by_kind[(kind, "real")]["Entered more than once by one entrant (%)"] = _pct(within[m] > 1)
+    leans = pd.concat({name: kind_leans(lineups, kinds, players, n_slate)
+                       for name, (lineups, kinds) in {"real": (week.real, real_kinds), **fields}.items()}, axis=1)
+    off = real_t["off_slate"].to_numpy() > 0
+    weakest = {}
+    for kind in ("all",) + KINDS:
+        m = np.ones(len(real_t), bool) if kind == "all" else real_kinds == kind
+        weakest[kind] = {"Holds a player the projections leave out (%)": _pct(off[m]),
+                         "Their real points": float(real_t["points"][m & off].mean()) if (m & off).any() else np.nan,
+                         "Everyone else's": float(real_t["points"][m & ~off].mean())}
+    order = [(kind, name) for kind in ("all",) + KINDS for name in tables]
+    return {"best": best, "quality": pd.DataFrame(quality)[order], "bands": pd.DataFrame(bands),
+            "leans": leans, "copies": pd.DataFrame(copies_by_kind)[order], "weakest": pd.DataFrame(weakest)}
 
 
 # How two players can sit in one lineup, by their positions (pass catchers are WRs and TEs) and
@@ -840,6 +954,8 @@ def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, 
     gaps = ownership_gaps(players, {"real field": week.real, "projected": projected, "real ownership": actual})
     pairs = pair_report(week, {"projected": (projected, group_kinds(proj_groups, settings)),
                                "real ownership": (actual, group_kinds(act_groups, settings))})
+    builds = build_report(week, {"projected": (projected, group_kinds(proj_groups, settings)),
+                                 "real ownership": (actual, group_kinds(act_groups, settings))}, settings)
     log("Lineups compared. Classifying...")
     kinds = week.entries["kind"].to_numpy()
     users = week.entries["user"].to_numpy()
@@ -858,4 +974,5 @@ def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, 
     graded, grades = grade_both(week, {"projected": projected, "real ownership": actual}, scores, contest, settings,
                                 size, seed, sample, cache_dir, log)
     return {"ownership": ownership, "overall": overall, "by_kind": by_kind, "gaps": gaps, "pairs": pairs,
-            "classify": classes, "lines": lines, "on_points": on_points, "grades": grades, "graded": graded}
+            "builds": builds, "classify": classes, "lines": lines, "on_points": on_points, "grades": grades,
+            "graded": graded}

@@ -595,6 +595,23 @@ def _print_pairs(pairs: dict) -> None:
     print(pairs["games"].round(2).to_string())
 
 
+def _print_builds(builds: dict) -> None:
+    print(f"\nHow well each kind of entrant builds. The slate's best lineup projects {builds['best']:.1f} points; "
+          "each lineup's projection, and how many sit within a few points of the best:\n")
+    print(builds["quality"].round(2).to_string())
+    print("\nLineups by their distance from the best lineup (points), and how many of each band another entrant "
+          "holds too (in a simulated field, any copy):\n")
+    print(builds["bands"].round(2).to_string())
+    print("\nHow each kind's ownership leans from its field's: log(the kind's ownership / the field's), over players "
+          "in 0.5% or more of lineups, on the field's log ownership and on points per $1,000 (salary and position "
+          "held), and the sd left over, the kind's own taste:\n")
+    print(builds["leans"].round(3).to_string())
+    print("\nLineups held more than once (percent of lineups):\n")
+    print(builds["copies"].round(2).to_string())
+    print("\nThe weakest real lineups: those holding a player the projections leave out (ruled out, mostly):\n")
+    print(builds["weakest"].round(2).to_string())
+
+
 def cmd_field_check(args) -> None:
     import json
 
@@ -639,6 +656,7 @@ def cmd_field_check(args) -> None:
                 print("\nBy kind of entrant (by how many entries each has):\n")
                 print(out["by_kind"].round(1).to_string())
                 _print_pairs(out["pairs"])
+                _print_builds(out["builds"])
                 print("\nPlayers' share of lineups (percent) furthest from the real field's, with their projected "
                       "and real ownership:\n")
                 print(out["gaps"].to_string(index=False))
@@ -665,6 +683,8 @@ def cmd_field_check(args) -> None:
                     out[name].to_csv(os.path.join(folder, f"{name}.csv"))
                 for name, table in out["pairs"].items():
                     table.to_csv(os.path.join(folder, f"pairs_{name}.csv"))
+                for name in ("quality", "bands", "leans", "copies", "weakest"):
+                    out["builds"][name].to_csv(os.path.join(folder, f"builds_{name}.csv"))
                 features.to_csv(os.path.join(folder, "classify_features.csv"))
                 pd.DataFrame(rows).T.to_csv(os.path.join(folder, "classify.csv"))
         ownership_tables.append(misses["table"])

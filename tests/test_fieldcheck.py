@@ -164,6 +164,38 @@ def test_a_week_reads_onto_its_slate(contest_files, slate):
         F.load_week(str(folder / "2026-11-15_198000901.csv"), projections, None)
 
 
+def test_build_report_measures_a_simulated_field_as_the_real_one(contest_files, settings):
+    """The real lineups measured again as a simulated field: the same quality, distances from the
+    best lineup and leans; copies counted by lineup there, by entrant in the real field; and the
+    lineups holding the player the projections leave out set apart as the weakest."""
+    folder = contest_files["folder"]
+    week = F.load_week(str(folder / "2026-11-08_198000900.csv"), str(folder / "projections" / "2026-11-08_v2.csv"),
+                       F.entries_export(str(folder / "dkentries"), "198000900"))
+    report = F.build_report(week, {"again": (week.real, week.entries["kind"].to_numpy())}, settings)
+    table = F.lineup_table(week.real, week.players)
+    assert report["best"] >= np.nanmax(table["projection"]) - 1e-6      # no lineup projects above the best
+    quality, bands = report["quality"], report["bands"]
+    for kind in ("all",) + F.KINDS:
+        assert np.allclose(quality[(kind, "real")], quality[(kind, "again")], equal_nan=True)
+    assert np.allclose(bands[("real", "lineups (%)")], bands[("again", "lineups (%)")])
+    assert bands[("real", "lineups (%)")].sum() == pytest.approx(100)
+    pd.testing.assert_frame_equal(report["leans"]["real"], report["leans"]["again"])
+    assert set(report["leans"]["real"].index) == set(F.KINDS)
+    copies = report["copies"]
+    held = pd.DataFrame({"key": [tuple(r) for r in week.real], "user": week.entries["user"].to_numpy()})
+    twice = 100 * held.duplicated(keep=False).mean()
+    assert copies.loc["Entered more than once by one entrant (%)", ("all", "real")] == pytest.approx(twice)
+    another = "Another entrant holds it too (%)"
+    assert copies.loc[another, ("all", "real")] <= copies.loc[another, ("all", "again")] + 1e-9
+    off = (week.real >= len(week.slate)).any(axis=1)
+    weakest = report["weakest"]["all"]
+    assert 0 < off.mean() < 1
+    assert weakest["Holds a player the projections leave out (%)"] == pytest.approx(100 * off.mean())
+    made = week.entries["entry_id"].astype(int).to_numpy() - 1000         # each entry's made-up lineup
+    real_points = contest_files["points"][contest_files["lineups"][made]].sum(axis=1)
+    assert weakest["Their real points"] == pytest.approx(real_points[off].mean(), abs=0.5)
+
+
 def test_lineup_table_measures_how_a_lineup_is_built():
     players = pd.DataFrame({
         "name": list("abcdefghijk"),
@@ -238,12 +270,16 @@ def test_pair_lifts_count_each_relationship(contest_files, slate):
 
 def test_pair_report_finds_the_same_builder_alike(slate, settings):
     """Two fields the builder drew, one as the real field: their pairs, kind by kind and pair by
-    pair, their quarterbacks' stack shapes and their games agree within the draw's noise."""
-    fields = [sample_field_by_group(slate, settings, 6000, seed=s) for s in (21, 22)]
+    pair, their quarterbacks' stack shapes and their games agree within the draw's noise. Each
+    field draws its own taste (the groups' random_lean), which moves pairs, stacks and games from
+    field to field by more than that, so these two are drawn without it."""
+    plain = {**settings, "field": {**settings["field"],
+                                   "groups": [{**g, "random_lean": 0.0} for g in settings["field"]["groups"]]}}
+    fields = [sample_field_by_group(slate, plain, 6000, seed=s) for s in (21, 22)]
     players = slate.assign(real_own=100 * fields[0][1], points=slate["mean"], on_slate=True)
-    entries = pd.DataFrame({"kind": F.group_kinds(fields[0][2], settings)})
+    entries = pd.DataFrame({"kind": F.group_kinds(fields[0][2], plain)})
     week = F.Week("made up", players, fields[0][0], entries)
-    out = F.pair_report(week, {"same builder": (fields[1][0], F.group_kinds(fields[1][2], settings))})
+    out = F.pair_report(week, {"same builder": (fields[1][0], F.group_kinds(fields[1][2], plain))})
     types = out["types"]
     common = types[types["real pairs per lineup"] >= 0.1]
     assert len(common) >= 10 and (np.log(common["same builder"] / common["real"]).abs() < 0.1).all()
