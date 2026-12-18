@@ -128,10 +128,10 @@ and runs `check`'s game, drive and play classifiers on both.
 entrants download, and builds the field as the weekly run does from the projections at lock,
 and again from the real ownership. It compares ETR's projected ownership with the real one,
 beside the shaken versions the weekly run grades against, and how lineups are built and how
-well (against the slate's best lineup), by kind of entrant, and has a classifier tell real
-lineups from simulated ones. Then it scores both fields' payout lines on the week's real
-points and on simulated slates, and grades the user's entries and a sample of real lineups
-against each (see phase 6).
+well (against the slate's best lineup), by kind of entrant, and how each entrant's lineups
+go together, and has a classifier tell real lineups from simulated ones. Then it scores both
+fields' payout lines on the week's real points and on simulated slates, and grades the
+user's entries and a sample of real lineups against each (see phase 6).
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -6910,7 +6910,7 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
 
      What's left is gaps 7 to 10.
 
-### Phase 6: the opponent field
+### Phase 6: the opponent field (done)
 
 Phases 1 to 5 made the games real; this phase checks the other half of a contest, the
 opponents. The weekly run grades every lineup against a simulated field of 118,849 opponents
@@ -7838,9 +7838,204 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
        fields, each with its own.
      - Salary: the simulated field leaves $128 unspent on average against $111.
      - The optimizer's value lean sits near the fit's ceiling (5.78 against 6).
-5. **Entrants, not entries.** One entrant's lineups as a set: the same lineup entered more than
-   once, exposures, and the cores a 150-lineup set shares. Draw each entrant's lineups together
-   if that changes the payout lines or our lineups' grades.
+5. **Entrants, not entries.** Done. Real entrants tie their lineups together. They enter some
+   lineups more than once, build around fewer quarterbacks and reuse cores of two and three
+   players. Two of a 150-entry player's lineups share 1.84 players, against 1.37 for the same
+   lineups dealt at random. The builder draws each lineup alone, so its entrants don't tie
+   theirs. A prototype drew each entrant's lineups together and reproduced most of the ties.
+   Once each lineup was drawn the same way, the ties moved the payout lines by 0.2 points at
+   most: the winning score down 0.12, the cash line up 0.2. They moved the grades and their
+   order no more than one field differs from the next. So the builder still draws each lineup
+   alone. `ffsim field-check` now measures each entrant's lineups as a set (`entrant_report`).
+   It also counts the copies of a graded real lineup that its own entrant entered.
+
+   The set measure (`entrant_sets`) covers each kind of entrant that enters more than once:
+   - the lineups an entrant had entered already;
+   - its players per lineup and its quarterbacks;
+   - its most-used player's, quarterback's, pair's and trio's shares of its lineups (the trio
+     is the core its lineups share most);
+   - over every two of its lineups: the players they share, how often 5 or 7 or more, and how
+     often the quarterback.
+
+   It's measured three ways:
+   - on the real field;
+   - on the same lineups dealt at random among each kind's entrants, at their real sizes
+     (`deal_entrants`). That is how lineups drawn one by one fall;
+   - on each simulated field, dealt alike.
+
+   - **Results.**
+     - 6 December, the real field / its lineups dealt at random:
+
+       | Each entrant's lineups | 2–19 | 20–149 | 150 |
+       |------------------------|-----:|-------:|----:|
+       | Entrants | 8,101 | 648 | 313 |
+       | A lineup it had entered already (% of lineups) | 1.86 / 0 | 1.83 / 0.04 | 0.42 / 0.02 |
+       | Players per lineup | 6.68 / 7.66 | 2.18 / 3.09 | 0.66 / 0.90 |
+       | Quarterbacks | 3.05 / 3.31 | 9.16 / 13.06 | 12.32 / 17.92 |
+       | Most-used player (% of its lineups) | 83.5 / 72.6 | 60.5 / 44.9 | 48.8 / 40.1 |
+       | Most-used quarterback (%) | 48.1 / 43.6 | 30.3 / 20.3 | 24.7 / 17.5 |
+       | Most-used pair of players (%) | 70.2 / 53.6 | 38.7 / 20.1 | 25.2 / 15.2 |
+       | Most-used trio of players (%) | 59.2 / 42.7 | 26.6 / 11.9 | 14.5 / 6.9 |
+       | Players two of its lineups share | 2.47 / 1.14 | 2.23 / 1.25 | 1.84 / 1.37 |
+       | Two of its lineups sharing 5 or more (%) | 14.5 / 0.43 | 10.3 / 0.54 | 4.56 / 0.78 |
+       | Two of its lineups sharing 7 or more (%) | 4.92 / 0 | 1.90 / 0.01 | 0.41 / 0.01 |
+       | Two of its lineups with one quarterback (%) | 16.1 / 9.1 | 18.5 / 8.7 | 16.0 / 9.5 |
+
+       The simulated fields, dealt into entrants of the real sizes, read as the real lineups
+       dealt at random. Two lineups share 1.09, 1.22 and 1.43 players in the field from the
+       projected ownership and 1.14, 1.25 and 1.40 in the one from the real ownership (dealt at
+       random 1.14, 1.25 and 1.37). They use 3.4, 12.4–12.7 and 17.3–17.5 quarterbacks.
+     - Repeats. 1.86%, 1.83% and 0.42% of each kind's lineups repeat one their entrant had
+       already entered. 4.0%, 12.0% and 5.8% of the entrants do it.
+     - Near-copies. Two of an entrant's lineups that share 6 to 8 players swap positions about
+       in proportion to the roster. They keep the quarterback in 74%, 83% and 90% of pairs
+       (2–19, 20–149 and 150).
+     - The ties go beyond the quarterback. Two of an entrant's lineups with one quarterback
+       share 3.71, 2.93 and 2.55 other players (dealt at random 1.47, 1.68 and 1.83). Two with
+       different quarterbacks share 1.91, 1.69 and 1.51 (1.01, 1.10 and 1.22). They reuse
+       running backs most (0.75, 0.77 and 0.72 against 0.49, 0.56 and 0.60), then wide
+       receivers, the tight end and the defense.
+     - Entrants differ. Take the average number of players two of an entrant's lineups share.
+       Between the 5th and 95th percentiles it runs from 0.7 to 4.9 for 2–19 entrants with 4 or
+       more lineups, 1.1 to 4.3 for 20–149 and 1.2 to 3.0 for 150. Over the same percentiles
+       150-entry players use 5 to 19 quarterbacks (median 13). Step 4's spread between entrants
+       is part of it.
+     - Copies in grading. A graded real lineup's real copies include the ones its own entrant
+       entered, which no other lineup meets. They are 0.090 of 2–19 lineups' 0.152 copies, 0.38
+       of 20–149 lineups' 0.57 and 0.004 of 150 lineups' 0.076. Single entries' 0.068 are all
+       other entrants'. Own copies sit in 3.4% of the graded 2–19 lineups and 2.2% of the
+       20–149 ones. Leave those lineups out and the real field grades the rest within a point
+       of the whole set: 2–19 −31.2% against −31.6%, 20–149 −11.6% against −12.3%. So own
+       copies aren't why those kinds grade 4–6 points high (step 4). Other entrants' copies
+       differ more: 0.19 for a 20–149 lineup in the real field, against 0.04 in the simulated
+       ones (step 4's casual duplicates).
+     - The prototype (written for this step, not kept in ffsim). Each entrant of a multi-entry
+       kind draws three things:
+       - A taste of its own: a lean on each quarterback, running back and defense, with sd
+         0.65, 0.5–0.8 and 0.6–0.9 by kind. A lognormal draw for each entrant (sd 0.6–0.8)
+         scales it, so some entrants tie their lineups harder than others. A taste on pass
+         catchers too took the quarterbacks' stacks apart: QB with no pass catcher in 23.6% of
+         2–19 lineups (real 17.8%) and 15.8% of 20–149 ones (real 9.1%).
+       - Most of its kind's value spread (0.85–0.9 of the sd), its lineups drawing the rest
+         each.
+       - A plan for each lineup after its first: a repeat of one it has (0.3–1.2%), a near-copy
+         (10–30% times its strength; a fresh draw leaning 2.5 toward one of its lineups'
+         players) or a fresh lineup.
+
+       It is calibrated to the ownership as the builder is, one lineup per entrant, then drawn
+       at the real sizes. One draw from the real ownership, against the real sets:
+
+       | | 2–19 | 20–149 | 150 |
+       |-|-----:|-------:|----:|
+       | Players two of its lineups share | 2.44 (real 2.47) | 1.86 (2.23) | 1.81 (1.84) |
+       | Sharing 5 or more (%) | 16.8 (14.5) | 5.9 (10.3) | 3.7 (4.6) |
+       | A lineup it had entered already (%) | 1.7 (1.9) | 2.2 (1.8) | 0.9 (0.4) |
+       | Most-used trio (%) | 59 (59) | 22 (27) | 15 (14.5) |
+       | Quarterbacks | 2.8 (3.05) | 10.0 (9.2) | 14.8 (12.3) |
+
+       It is close for 2–19 and 150; its 20–149 entrants tie theirs less than real ones do.
+     - What it changes. The test is 6 December from the real ownership, on the 10,000 slates,
+       with one field taste and three draws of each field. Three fields are compared:
+       - lineups drawn alone (as the builder does);
+       - the prototype's lineups one per entrant (each lineup drawn as there, with no ties);
+       - the prototype's lineups drawn together by entrant.
+
+       Payout lines, the gap to the real field's average (sd over the three draws):
+
+       | Line | Drawn alone | One per entrant | Together |
+       |------|------------:|----------------:|---------:|
+       | First | −0.32 (0.09) | −0.32 (0.04) | −0.44 (0.02) |
+       | Top 0.1% | −0.31 (0.01) | −0.41 (0.02) | −0.36 (0.07) |
+       | Top 1% | −0.21 (0.01) | −0.31 (0.03) | −0.20 (0.09) |
+       | Cash line | −0.10 (0.03) | −0.14 (0.02) | +0.09 (0.11) |
+
+       - With entrants drawn together, the winning score falls 0.12 points: it is the best of
+         fewer, tied lineups.
+       - The cash line rises 0.2. Drawn together, the lineups lean a little toward popular
+         players and value: players above 10% owned appear 1.4% more often, those under 5%
+         1–3% less. The lineups project 0.25 points higher on average.
+       - Each move is a fraction of how much the line differs from the real field's slate by
+         slate (sd 0.6 to 6.9 points).
+
+       Grades, ROI (%) (sd over the three draws):
+
+       | | Real field | Drawn alone | One per entrant | Together |
+       |-|-----------:|------------:|----------------:|---------:|
+       | Your entries | −13.8 | −7.9 (4.5) | −7.3 (4.8) | −5.5 (0.8) |
+       | Real, 1 entry | −39.8 | −37.7 (0.9) | −36.5 (0.7) | −37.3 (2.1) |
+       | Real, 2–19 | −31.6 | −28.2 (0.7) | −28.8 (2.0) | −28.8 (1.0) |
+       | Real, 20–149 | −12.3 | −5.4 (1.8) | −4.5 (0.3) | −5.8 (0.7) |
+       | Real, 150 | +8.3 | +16.6 (2.7) | +13.9 (0.3) | +16.2 (2.0) |
+       | All real | −18.9 | −13.7 (0.3) | −14.0 (0.6) | −13.9 (0.4) |
+
+       - Every difference is within the noise from draw to draw.
+       - Lineups rank alike too. Between a field drawn alone and one drawn together, the rank
+         correlation of lineups' ROI is 0.90 for the user's entries, 0.89–0.97 for the real
+         kinds and 0.937 for all real lineups. Between two fields drawn alone it is 0.91,
+         0.89–0.97 and 0.939.
+       - Against the real field's grades, the fields drawn together rank lineups no better. For
+         the user's entries the rank correlation is 0.87, against 0.88 drawn alone.
+     - The prototype's first fits were calibrated with their entrants in place, and their
+       lineups came out weaker one by one:
+       - the 20–149 and 150 entrants' lineups projected 0.4–0.7 points lower, and single
+         entries' 0.3–1.2 higher;
+       - the ownership missed by twice as much: the sd of the miss over players above 5% was
+         0.5–1.0 points, against 0.25. 8,000 calibration lineups hold only 20 150-entry
+         players' tastes.
+
+       Those fields put the top lines 0.1–0.25 points lower and graded the real lineups 2–3
+       points higher. What moved was the lineups, not the ties. Calibrated with one lineup per
+       entrant, the shift went away.
+     - The real ownership a week ends with holds its entrants' tastes: a 150-entry player's
+       taste moves 150 lineups. The weekly run's shaken ownership was fitted to how far the
+       real ownership misses ETR's (step 2), so it holds that swing already. Entrants drawn
+       together on top of it would count it twice.
+   - **The change.**
+     - `ffsim/fieldcheck.py`: `entrant_sets`, `deal_entrants` and `entrant_report`.
+       `check_week` returns the report as "entrants". `grade_both` counts the copies of each
+       graded real lineup that its own entrant entered (`own_copies`; by set, "real copies, the
+       entrant's own").
+     - `ffsim field-check` prints the sets after the build tables and saves them
+       (`entrants.csv`).
+     - The builder still draws each lineup alone (`ffsim/field.py` is unchanged).
+   - **Speed and tests.**
+     - The set measure takes about 10 seconds for the real field and three others.
+       `field-check` on 6 December took 13 minutes.
+     - `tests/test_fieldcheck.py` has 3 new tests (15 in all):
+       - the sets of a few made-up entrants: lineups entered twice, players per lineup,
+         quarterbacks, the most-used player, pair and trio, and the players two lineups share
+         and their quarterback;
+       - lineups dealt into entrants of given sizes, the last one cut short;
+       - the made-up contest's entrants, who hold chunks of a field drawn lineup by lineup:
+         their sets read as the same lineups dealt at random. The players two lineups share
+         differ by under 0.2; over ten seeds the widest gap was 0.12.
+
+       The end-to-end test checks the own copies and the sets table.
+     - The full suite passes (279 tests).
+   - **What's left.**
+     - Entrants' ties are measured, not drawn. On one week they moved the payout lines by 0.2
+       points at most and the grades within the noise; `field-check` reports them for each
+       week added.
+     - The rest is step 4's:
+       - casual entrants' duplicates (other entrants' copies);
+       - players ruled out;
+       - the stacks on another week;
+       - each field's own taste;
+       - salary left;
+       - the optimizer's value lean.
+
+     With this step phase 6 is done. The field the weekly run grades against has been measured
+     against a real Flea Flicker and refitted where it missed:
+     - ETR's ownership misses are shaken as far as they really miss (step 2);
+     - lineups put players together as real ones do (step 3);
+     - each kind of entrant leans, spreads and reaches the best lineup as its real counterpart
+       does (step 4);
+     - entrants' ties, which the builder leaves out, don't change what lineups win (this step).
+
+     On 6 December the user's entries grade 2.1 points below what the real field gave them,
+     and real lineups rank against the simulated field much as against the real one (rank
+     correlation 0.88). Each step was fitted on one week. The final 13 December standings and
+     November's would refit steps 2 to 4 on some weeks and check them on the others.
 
 ### Phase 7: use it for the slate
 

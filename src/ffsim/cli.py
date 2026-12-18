@@ -657,6 +657,11 @@ def cmd_field_check(args) -> None:
                 print(out["by_kind"].round(1).to_string())
                 _print_pairs(out["pairs"])
                 _print_builds(out["builds"])
+                print("\nEach entrant's lineups as a set, by kind of entrant that enters more than once: the real "
+                      "field's, the same lineups dealt at random among each kind's entrants (as lineups drawn one by "
+                      "one fall: the builder draws each lineup alone), and each simulated field's dealt into entrants "
+                      "of the real sizes:\n")
+                print(out["entrants"].round(2).to_string())
                 print("\nPlayers' share of lineups (percent) furthest from the real field's, with their projected "
                       "and real ownership:\n")
                 print(out["gaps"].to_string(index=False))
@@ -679,7 +684,7 @@ def cmd_field_check(args) -> None:
                       "corr is each grading's ROI ranking against the real field's):\n")
                 print(out["grades"].T.round(3).to_string())
             if folder:
-                for name in ("overall", "by_kind", "gaps", "lines", "on_points", "grades", "graded"):
+                for name in ("overall", "by_kind", "entrants", "gaps", "lines", "on_points", "grades", "graded"):
                     out[name].to_csv(os.path.join(folder, f"{name}.csv"))
                 for name, table in out["pairs"].items():
                     table.to_csv(os.path.join(folder, f"pairs_{name}.csv"))

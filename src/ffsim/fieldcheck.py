@@ -14,6 +14,10 @@ real one:
 - how well each kind of entrant builds: its lineups' projections and their distance from the
   slate's best lineup, how its ownership leans from the field's (toward value, and its own
   taste), its weakest lineups, and the lineups other entrants hold too (build_report);
+- each entrant's lineups as a set: the lineups it entered more than once, its exposures and
+  quarterbacks, the cores its lineups share and how many players two of them share, against
+  the same lineups dealt at random among the entrants and the simulated fields dealt alike,
+  since the builder draws each lineup alone (entrant_report);
 - ETR's projected ownership against the real one, and whether the real misses look like one
   more of the shaken versions the weekly run grades against (ownership_misses); fitted over
   weeks, how big the misses are and how a game's two sides split the field (fit_ownership_error);
@@ -451,6 +455,105 @@ def build_report(week: Week, fields: dict, settings: dict) -> dict:
             "leans": leans, "copies": pd.DataFrame(copies_by_kind)[order], "weakest": pd.DataFrame(weakest)}
 
 
+# The kinds of entrant that enter more than once, whose lineups entrant_sets measures as sets.
+SET_KINDS = KINDS[1:]
+
+
+def entrant_sets(lineups: np.ndarray, owner: np.ndarray, kinds: np.ndarray, players: pd.DataFrame) -> pd.DataFrame:
+    """Each entrant's lineups as a set (`owner`: each lineup's entrant), averaged over the entrants
+    of each kind that enters more than once (SET_KINDS): the lineups it had already entered, its
+    players per lineup, its quarterbacks, its most-used player's, quarterback's, pair's and trio's
+    shares of its lineups (the trio is the core its lineups share most), and the players two of
+    its lineups share, how often 5 or 7 or more, and how often their quarterback."""
+    n_p, width = len(players), lineups.shape[1]
+    is_qb = (players["position"] == "QB").to_numpy()
+    pairs = np.array([(a, b) for a in range(width) for b in range(a + 1, width)]).T
+    trios = np.array([(a, b, c) for a in range(width) for b in range(a + 1, width) for c in range(b + 1, width)]).T
+    out = {}
+    for kind in SET_KINDS:
+        rows = np.flatnonzero(kinds == kind)
+        if len(rows) == 0:
+            continue
+        rows = rows[np.argsort(owner[rows], kind="stable")]
+        own = owner[rows]
+        starts = np.flatnonzero(np.r_[True, own[1:] != own[:-1]])
+        stats = []
+        for a, b in zip(starts, np.r_[starts[1:], len(own)]):
+            sets = np.sort(lineups[rows[a:b]], axis=1)
+            n = len(sets)
+            held = np.bincount(sets.ravel(), minlength=n_p)
+            qb = sets[np.arange(n), np.argmax(is_qb[sets], axis=1)]
+            qbs = np.bincount(qb, minlength=n_p)
+            pair = sets[:, pairs[0]] * n_p + sets[:, pairs[1]]
+            trio = (sets[:, trios[0]] * n_p + sets[:, trios[1]]) * n_p + sets[:, trios[2]]
+            row = [n, n - len(np.unique(sets, axis=0)), (held > 0).sum() / n, (qbs > 0).sum(), held.max() / n,
+                   qbs.max() / n, np.unique(pair, return_counts=True)[1].max() / n,
+                   np.unique(trio, return_counts=True)[1].max() / n]
+            if n > 1:
+                x = np.zeros((n, n_p), dtype=np.int16)
+                x[np.arange(n)[:, None], sets] = 1
+                i, j = np.triu_indices(n, 1)
+                shared = (x @ x.T)[i, j]
+                row += [shared.mean(), (shared >= 5).mean(), (shared >= 7).mean(), (qb[i] == qb[j]).mean()]
+            else:
+                row += [np.nan] * 4
+            stats.append(row)
+        s = np.array(stats, dtype=float)
+        # Pairs of lineups need entrants of two or more: none of them, no average.
+        mean = np.array([np.nanmean(c) if np.isfinite(c).any() else np.nan for c in s.T])
+        out[kind] = {"Entrants": len(s), "Lineups": int(s[:, 0].sum()),
+                     "A lineup it had entered already (% of lineups)": 100 * s[:, 1].sum() / s[:, 0].sum(),
+                     "Players per lineup": mean[2], "Quarterbacks": mean[3],
+                     "Most-used player (% of its lineups)": 100 * mean[4],
+                     "Most-used quarterback (% of its lineups)": 100 * mean[5],
+                     "Most-used pair of players (% of its lineups)": 100 * mean[6],
+                     "Most-used trio of players (% of its lineups)": 100 * mean[7],
+                     "Players two of its lineups share": mean[8],
+                     "Two of its lineups sharing 5 or more (%)": 100 * mean[9],
+                     "Two of its lineups sharing 7 or more (%)": 100 * mean[10],
+                     "Two of its lineups with one quarterback (%)": 100 * mean[11]}
+    return pd.DataFrame(out)
+
+
+def deal_entrants(kinds: np.ndarray, sizes: dict, rng: np.random.Generator) -> np.ndarray:
+    """An entrant for each lineup: each kind's lineups dealt at random into entrants of that kind's
+    sizes (`sizes`: kind -> its entrants' numbers of lineups), the sizes taken in random order (and
+    over again while lineups are left), the last entrant cut short. Lineups of a kind not in
+    `sizes` are each their own entrant."""
+    owner = np.zeros(len(kinds), dtype=np.int64)
+    first = 0
+    for kind in pd.unique(np.asarray(kinds)):
+        rows = rng.permutation(np.flatnonzero(kinds == kind))
+        pool = np.asarray(sizes.get(kind, ()), dtype=int)
+        if pool.sum() > 0:
+            order = np.concatenate([rng.permutation(pool) for _ in range(-(-len(rows) // pool.sum()))])
+            each = np.repeat(np.arange(len(order)), order)[:len(rows)]
+        else:
+            each = np.arange(len(rows))
+        owner[rows] = first + each
+        first += int(each.max()) + 1
+    return owner
+
+
+def entrant_report(week: Week, fields: dict, seed: int = 0) -> pd.DataFrame:
+    """Each entrant's lineups as a set (entrant_sets), by kind: the real field's; the same lineups
+    dealt at random among each kind's entrants, as lineups drawn one by one fall (the builder
+    draws each lineup alone); and each simulated field's (`fields`: label -> (lineups, kind of
+    each lineup)) dealt into entrants of the real sizes."""
+    rng = np.random.default_rng(seed)
+    kinds = week.entries["kind"].to_numpy()
+    owner = pd.factorize(week.entries["user"])[0]
+    sizes = {k: pd.Series(owner[kinds == k]).value_counts().to_numpy() for k in SET_KINDS}
+    sets = {"real": entrant_sets(week.real, owner, kinds, week.players),
+            "dealt at random": entrant_sets(week.real, deal_entrants(kinds, sizes, rng), kinds, week.players)}
+    for name, (lineups, field_kinds) in fields.items():
+        field_kinds = np.asarray(field_kinds)
+        sets[name] = entrant_sets(np.asarray(lineups), deal_entrants(field_kinds, sizes, rng), field_kinds,
+                                  week.players)
+    return pd.concat({k: pd.DataFrame({name: t[k] for name, t in sets.items() if k in t})
+                      for k in SET_KINDS if k in sets["real"]}, axis=1)
+
+
 # How two players can sit in one lineup, by their positions (pass catchers are WRs and TEs) and
 # whether they're on one team, the two sides of a game, or in different games: pair_types.
 _GROUPS = {"QB": 0, "RB": 1, "WR": 2, "TE": 2, "DST": 3}
@@ -874,7 +977,8 @@ def grade_both(week: Week, fields: dict, scores: np.ndarray, contest: Contest, s
     other entries (the graded ones taken out); the weekly run's grading is grade_lineups (the
     shaken fields, prizes calibrated to the rake), and each field in `fields` (lineups on the
     slate's players) is graded against as it stands. Returns each lineup's grades and a
-    summary by set."""
+    summary by set. A real lineup's copies in the real field count those its own entrant entered
+    (own_copies), which no other lineup faces."""
     rng = np.random.default_rng(seed)
     n_slate = int(week.players["on_slate"].sum())
     whole = (week.real < n_slate).all(axis=1)
@@ -896,8 +1000,10 @@ def grade_both(week: Week, fields: dict, scores: np.ndarray, contest: Contest, s
     for name, lineups in fields.items():
         grades[name] = evaluate(candidates, lineups, scores, contest)
     real_copies = copies(week.real)[rows] - 1
+    held = pd.DataFrame({"key": [tuple(r) for r in week.real], "user": week.entries["user"].to_numpy()})
+    own_copies = held.groupby(["key", "user"])["user"].transform("size").to_numpy()[rows] - 1
     table = pd.DataFrame({"set": label, "entry_id": week.entries["entry_id"].to_numpy()[rows],
-                          "real_copies": real_copies})
+                          "real_copies": real_copies, "own_copies": own_copies})
     for name, g in grades.items():
         table[f"roi {name}"] = g["roi_pct"].to_numpy()
         table[f"top1 {name}"] = g["top1_pct"].to_numpy()
@@ -907,7 +1013,8 @@ def grade_both(week: Week, fields: dict, scores: np.ndarray, contest: Contest, s
         part = table[table["set"].str.startswith("real")] if name == "all real" else table[table["set"] == name]
         if part.empty:
             continue
-        row = {"lineups": len(part), "real copies": float(part["real_copies"].mean())}
+        row = {"lineups": len(part), "real copies": float(part["real_copies"].mean()),
+               "real copies, the entrant's own": float(part["own_copies"].mean())}
         for g in grades:
             row[f"ROI {g}"] = float(part[f"roi {g}"].mean())
             row[f"top 1% {g}"] = float(part[f"top1 {g}"].mean())
@@ -956,6 +1063,8 @@ def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, 
                                "real ownership": (actual, group_kinds(act_groups, settings))})
     builds = build_report(week, {"projected": (projected, group_kinds(proj_groups, settings)),
                                  "real ownership": (actual, group_kinds(act_groups, settings))}, settings)
+    entrants = entrant_report(week, {"projected": (projected, group_kinds(proj_groups, settings)),
+                                     "real ownership": (actual, group_kinds(act_groups, settings))}, seed)
     log("Lineups compared. Classifying...")
     kinds = week.entries["kind"].to_numpy()
     users = week.entries["user"].to_numpy()
@@ -974,5 +1083,5 @@ def check_week(week: Week, settings: dict, contest: Contest, sims: int = 10000, 
     graded, grades = grade_both(week, {"projected": projected, "real ownership": actual}, scores, contest, settings,
                                 size, seed, sample, cache_dir, log)
     return {"ownership": ownership, "overall": overall, "by_kind": by_kind, "gaps": gaps, "pairs": pairs,
-            "builds": builds, "classify": classes, "lines": lines, "on_points": on_points, "grades": grades,
-            "graded": graded}
+            "builds": builds, "entrants": entrants, "classify": classes, "lines": lines, "on_points": on_points,
+            "grades": grades, "graded": graded}

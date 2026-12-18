@@ -196,6 +196,73 @@ def test_build_report_measures_a_simulated_field_as_the_real_one(contest_files, 
     assert weakest["Their real points"] == pytest.approx(real_points[off].mean(), abs=0.5)
 
 
+def test_entrant_sets_measure_each_entrants_lineups_together():
+    """Two entrants of a few entries (one entering a lineup twice) and one of 150 whose lineups
+    share players in pairs but no trio; a single entry, measured with neither."""
+    players = pd.DataFrame({"position": ["QB", "QB"] + ["WR"] * 21})
+    x1 = [0, 2, 3, 5, 6, 7, 8, 9, 10]
+    x3 = [1, 2, 4, 5, 6, 8, 9, 10, 11]                  # shares 6 with x1
+    y1, y2 = [0, 2, 3, 4, 5, 6, 7, 9, 10], [0, 3, 4, 5, 7, 8, 9, 10, 11]      # share 7
+    z1, z2, z3 = [0, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 10, 11, 12, 13, 14, 15, 16], [0, 2, 10, 17, 18, 19, 20, 21, 22]
+    rows = [(x1, 7, "2-19"), (z1, 3, "150"), (y1, 4, "2-19"), (x1, 7, "2-19"), (z2, 3, "150"), (x3, 7, "2-19"),
+            (y2, 4, "2-19"), (z3, 3, "150"), (y2, 9, "1 entry")]
+    lineups = np.array([r[0] for r in rows])[:, ::-1]
+    owner, kinds = np.array([r[1] for r in rows]), np.array([r[2] for r in rows], dtype=object)
+    t = F.entrant_sets(lineups, owner, kinds, players)
+    assert list(t.columns) == ["2-19", "150"]
+    few, many = t["2-19"], t["150"]
+    assert few["Entrants"] == 2 and few["Lineups"] == 5
+    assert few["A lineup it had entered already (% of lineups)"] == pytest.approx(20)
+    assert few["Players per lineup"] == pytest.approx((12 / 3 + 11 / 2) / 2)
+    assert few["Quarterbacks"] == pytest.approx(1.5)
+    assert few["Most-used quarterback (% of its lineups)"] == pytest.approx(100 * (2 / 3 + 1) / 2)
+    for core in ("player", "pair of players", "trio of players"):
+        assert few[f"Most-used {core} (% of its lineups)"] == pytest.approx(100)
+    assert few["Players two of its lineups share"] == pytest.approx(((9 + 6 + 6) / 3 + 7) / 2)
+    assert few["Two of its lineups sharing 5 or more (%)"] == pytest.approx(100)
+    assert few["Two of its lineups sharing 7 or more (%)"] == pytest.approx(100 * (1 / 3 + 1) / 2)
+    assert few["Two of its lineups with one quarterback (%)"] == pytest.approx(100 * (1 / 3 + 1) / 2)
+    assert many["Entrants"] == 1 and many["A lineup it had entered already (% of lineups)"] == 0
+    assert many["Players per lineup"] == pytest.approx(23 / 3)
+    assert many["Most-used player (% of its lineups)"] == pytest.approx(100)
+    assert many["Most-used pair of players (% of its lineups)"] == pytest.approx(200 / 3)
+    assert many["Most-used trio of players (% of its lineups)"] == pytest.approx(100 / 3)
+    assert many["Players two of its lineups share"] == pytest.approx(5 / 3)
+    assert many["Two of its lineups sharing 5 or more (%)"] == 0
+    assert many["Two of its lineups with one quarterback (%)"] == pytest.approx(100 / 3)
+
+
+def test_lineups_are_dealt_into_entrants_of_the_given_sizes():
+    kinds = np.array(["2-19"] * 10 + ["150"] * 300 + ["1 entry"] * 5 + ["20-149"] * 7, dtype=object)
+    owner = F.deal_entrants(kinds, {"2-19": [2, 3], "150": [150], "20-149": [5]}, np.random.default_rng(4))
+    held = pd.DataFrame({"owner": owner, "kind": kinds})
+    assert (held.groupby("owner")["kind"].nunique() == 1).all()
+    sizes = held.groupby(["kind", "owner"]).size()
+    assert sorted(sizes["2-19"]) == [2, 2, 3, 3]
+    assert sorted(sizes["150"]) == [150, 150]
+    assert sorted(sizes["20-149"]) == [2, 5]                       # the last entrant cut short
+    assert sorted(sizes["1 entry"]) == [1] * 5
+
+
+def test_an_independent_fields_entrants_are_like_lineups_dealt_at_random(contest_files):
+    """The made-up week's entrants hold chunks of a field the builder drew lineup by lineup: their
+    sets look like the same lineups dealt at random, as do the field's own lineups dealt again."""
+    folder = contest_files["folder"]
+    week = F.load_week(str(folder / "2026-11-08_198000900.csv"), str(folder / "projections" / "2026-11-08_v2.csv"),
+                       F.entries_export(str(folder / "dkentries"), "198000900"))
+    kinds = week.entries["kind"].to_numpy()
+    report = F.entrant_report(week, {"again": (week.real, kinds)}, seed=3)
+    users = pd.Series(contest_files["users"])
+    for kind in F.SET_KINDS:
+        table = report[kind]
+        assert list(table.columns) == ["real", "dealt at random", "again"]
+        assert (table.loc[["Entrants", "Lineups"]].nunique(axis=1) == 1).all()
+        assert table.loc["Entrants", "real"] == users[contest_files["kinds"] == kind].nunique()
+        shared = table.loc["Players two of its lineups share"]
+        assert abs(shared["real"] - shared["dealt at random"]) < 0.2 and abs(shared["again"] - shared["real"]) < 0.2
+        assert table.loc["A lineup it had entered already (% of lineups)"].max() < 1
+
+
 def test_lineup_table_measures_how_a_lineup_is_built():
     players = pd.DataFrame({
         "name": list("abcdefghijk"),
@@ -342,7 +409,13 @@ def test_a_field_the_builder_drew_itself_cannot_be_told_apart(contest_files, sla
     assert grades.loc["your entries", "lineups"] == 2
     for col in ("ROI real field", "ROI weekly grading", "ROI projected", "ROI real ownership"):
         assert np.isfinite(grades[col]).all()
-    assert (out["graded"]["real_copies"] >= 0).all()
+    assert (out["graded"]["real_copies"] >= out["graded"]["own_copies"]).all()
+    assert (out["graded"]["own_copies"] >= 0).all()
+    assert "real copies, the entrant's own" in grades.columns
+    # Each entrant's lineups as a set, the real field's beside the simulated fields dealt into its entrants.
+    entrants = out["entrants"]
+    assert set(entrants.columns.get_level_values(0)) <= set(F.SET_KINDS)
+    assert {"real", "dealt at random", "projected", "real ownership"} == set(entrants.columns.get_level_values(1))
     # Graded on the same slates, the real lineups rank alike against either field.
     assert grades.loc["all real", "rank corr weekly grading"] > 0.7
 
