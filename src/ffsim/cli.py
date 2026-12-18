@@ -879,24 +879,38 @@ def cmd_week(args) -> None:
             print(moved.round(2).to_string(index=False) if len(moved) else f"No projection moved by {args.min_change} points or more.")
             note(f"{len(moved)} players' projections moved by {args.min_change:g}+ points since the previous file.")
 
-        engines = {"both": ["classic", "hybrid"], "all": ["classic", "hybrid", "pbp"]}.get(args.engine, [args.engine])
+        engines = {"both": ["classic", "hybrid"],
+                   "all": ["classic", "hybrid", "pbp", "scrimmage"]}.get(args.engine, [args.engine])
         if "pbp" in engines and not os.path.isdir(args.pbp_data):
             engines.remove("pbp")
             note(f"Skipping the play-by-play simulator: no data in {args.pbp_data} (run scripts/fetch_pbp.py).")
         if "hybrid" in engines and not os.path.exists(args.profile):
             engines.remove("hybrid")
             note(f"Skipping the hybrid simulator: no profile at {args.profile} (run ffsim fit-hybrid).")
+        if "scrimmage" in engines and not (os.path.isdir(args.pbp_data) and os.path.isdir(args.nflverse_data)):
+            engines.remove("scrimmage")
+            note(f"Skipping Scrimmage: it needs play-by-play data in {args.pbp_data} and nflverse data in "
+                 f"{args.nflverse_data} (run scripts/fetch_pbp.py and scripts/fetch_nflverse.py).")
         common = (["--config", args.config] if args.config else []) + (["--seed", str(args.seed)] if args.seed is not None else [])
         # Every grading below meets one opponent field (built once, then reused): each set on its
         # fresh slates, your own lineups and, at the end, the sets against each other.
         grading = (["--config", args.config] if args.config else []) + ["--seed", str(week_grading_seed(args.seed))]
-        names = {"classic": "default simulator", "pbp": "play-by-play simulator", "hybrid": "hybrid simulator"}
+        names = {"classic": "default simulator", "pbp": "play-by-play simulator", "hybrid": "hybrid simulator",
+                 "scrimmage": "Scrimmage simulator"}
         for engine in engines:
             folder = os.path.join(args.out_dir, engine)
             sim = os.path.join(folder, "simulation.npz")
+            data = (["--engine", engine, "--pbp-data", args.pbp_data, "--nflverse-data", args.nflverse_data,
+                     "--profile", args.profile, "--sims", str(args.sims)]
+                    + (["--dk", args.entries] if args.entries else []) + (["--ownership", ownership] if ownership else []))
+            if engine == "scrimmage":
+                # Both runs share one share fit (and the season readied for the first): sharing
+                # them didn't flatter the pick's set on the fresh slates (Scrimmage plan, phase 7
+                # step 2).
+                fit_seed = args.seed if args.seed is not None else int(np.random.default_rng().integers(1 << 31))
+                data += ["--fit-seed", str(fit_seed)]
             step(f"Simulating the slate ({names[engine]})")
-            main(["simulate", projections, "--engine", engine, "--pbp-data", args.pbp_data, "--profile", args.profile, "--sims", str(args.sims), "--out", folder]
-                 + (["--dk", args.entries] if args.entries else []) + (["--ownership", ownership] if ownership else []) + common)
+            main(["simulate", projections, "--out", folder] + data + common)
             step(f"Building the portfolio ({names[engine]})")
             build = ["lineups", sim, "--contest", args.contest, "--show", "0", "--out", os.path.join(folder, "lineups.csv"),
                      "--portfolio-out", os.path.join(folder, "portfolio.csv"), "--upload-out", os.path.join(folder, "dk_upload.csv"),
@@ -920,9 +934,12 @@ def cmd_week(args) -> None:
             step(f"Simulating fresh slates for an honest grade ({names[engine]})")
             fresh_dir = os.path.join(folder, "fresh")
             fresh_seed = [] if args.seed is None else ["--seed", str(args.seed + 1000)]
-            main(["simulate", projections, "--engine", engine, "--pbp-data", args.pbp_data, "--profile", args.profile, "--sims", str(args.sims), "--out", fresh_dir]
-                 + (["--dk", args.entries] if args.entries else []) + (["--ownership", ownership] if ownership else [])
+            main(["simulate", projections, "--out", fresh_dir] + data
                  + (["--config", args.config] if args.config else []) + fresh_seed)
+            if engine == "scrimmage":
+                from .scrimmage_engine import forget_season
+
+                forget_season()     # about a gigabyte, and nothing after this plays a game
             fresh = os.path.join(fresh_dir, "simulation.npz")
             graded = os.path.join(folder, "graded_portfolio_fresh.csv")
             step(f"Grading the portfolio on the fresh slates ({names[engine]})")
@@ -1352,8 +1369,9 @@ def main(argv=None) -> None:
     p.add_argument("projections")
     p.add_argument("--entries", help="DraftKings entries export for the slate (salaries, player IDs, upload file)")
     p.add_argument("--my-lineups", action="append", help="a lineup file of yours to grade; repeatable")
-    p.add_argument("--engine", choices=["both", "classic", "pbp", "hybrid", "all"], default="both",
-                   help="both (the usual run): the default and hybrid simulators; all: those and the play-by-play one")
+    p.add_argument("--engine", choices=["both", "classic", "pbp", "hybrid", "scrimmage", "all"], default="both",
+                   help="both (the usual run): the default and hybrid simulators; all: those, the play-by-play one "
+                        "and Scrimmage")
     p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile for the hybrid simulator")
     p.add_argument("--ownership", default="Large Field", help="ownership column to use when the file has it")
     p.add_argument("--exposure", action="append", metavar="NAME=SHARE", help="exposure limit for one player; repeatable")
@@ -1368,7 +1386,8 @@ def main(argv=None) -> None:
                    help="folder where a dated copy of each projections file is kept ('' to skip)")
     p.add_argument("--previous", help="projections file to compare with (default: the last one kept for this slate)")
     p.add_argument("--min-change", type=float, default=0.5)
-    p.add_argument("--pbp-data", default="data/raw/pbp")
+    p.add_argument("--pbp-data", default="data/raw/pbp", help="play-by-play files, for pbp and Scrimmage")
+    p.add_argument("--nflverse-data", default="data/raw/nflverse", help="nflverse files, for Scrimmage")
     p.add_argument("--out-dir", default="out/week")
     for flag in ("sampled", "candidates", "optimizer-lineups", "finalists", "field"):
         p.add_argument("--" + flag, type=int, help="as for 'ffsim lineups'")

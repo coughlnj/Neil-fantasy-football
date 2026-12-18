@@ -109,9 +109,8 @@ def compare_sets(sets: dict, simulations: dict, contest: Contest, settings: dict
                  cache_dir: str | None = None, log=print) -> Comparison:
     """Grade every set (name -> portfolio file) on every simulator's slates (name ->
     simulation.npz), all the sets together on each, against opponent fields from one seed.
-    On each simulator every set meets the same field on the same slates; simulators with
-    the same players (the default and hybrid ones simulate the same projections) share the
-    same field too."""
+    On each simulator every set meets the same field on the same slates; simulators of the
+    same projections share the same field too (field._field_key)."""
     graded, factors, tables = {}, {}, {}
     for sim, path in simulations.items():
         players, scores = load_simulation(path)

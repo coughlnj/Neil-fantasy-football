@@ -103,6 +103,14 @@ def season_for(season: int, pbp_dir: str, nflverse_dir: str, seed: int, log=prin
     return _SEASON[key]
 
 
+def forget_season() -> None:
+    """Let go of the season kept by season_for, and with it its share fits."""
+    import gc
+
+    _SEASON.clear()
+    gc.collect()
+
+
 def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed: int | None = None,
                        pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse",
                        week: tuple[int, int] | None = None, workers: int | None = None, batch: int | None = None,

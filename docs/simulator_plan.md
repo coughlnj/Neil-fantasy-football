@@ -8384,12 +8384,97 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
      - Two portfolios picked on two runs of 50,000 slates of their own differ by 6 to 19
        points of ROI on the same slates. That noise is the portfolio builder's
        (`ffsim lineups`), not Scrimmage's, and it is there with every simulator.
-3. **In the weekly run.** `ffsim week --engine all` builds a set on Scrimmage's slates as on
-   the others'. It grades every set on every simulator's fresh slates against one field, and
-   ranks the set that does best on average (`compare_week_sets`). `ffsim grade`, `ask` and
-   `live` take its simulation file as they take the others'. It is rehearsed on 13 December's
-   last projections (`2026-12-13_v5.csv`), then run on the next slate whose projections come
-   in. The usual run (`both`) waits for step 4.
+3. **In the weekly run.** Done, but for the run on the next slate, which waits for its
+   projections. `ffsim week --engine all` builds a set on Scrimmage's slates as on the others'.
+   It grades every set on every simulator's fresh slates against one field, and ranks the set
+   that does best on average (`compare_week_sets`). `ffsim grade`, `ask` and `live` take its
+   simulation file as they take the others'. It is rehearsed on 13 December's last projections
+   (`2026-12-13_v5.csv`), then run on the next slate whose projections come in. The usual run
+   (`both`) waits for step 4.
+   - **The weekly run.**
+     - `--engine all` runs the default, hybrid and play-by-play simulators, then Scrimmage
+       (`out/week/scrimmage/`). `--engine scrimmage` runs Scrimmage alone. The usual run is as
+       it was.
+     - Scrimmage's two runs, the pick's and the fresh one, play with step 2's defaults in the
+       weekly run's process. The season is readied once. The fresh run reuses the pick's share
+       fit: its fit seed is the pick's seed (`--seed`), or one drawn for the week without it.
+       Once the fresh run is done the season is let go (`forget_season`), since nothing after
+       it plays a game.
+     - Without play-by-play or nflverse data (`--pbp-data`, and `--nflverse-data`, new), the
+       run skips Scrimmage with a note, as it skips the play-by-play simulator without its data.
+     - The comparison calls it the Scrimmage simulator and its set the Scrimmage set.
+   - **One field.** The opponent fields were keyed by the whole player table
+     (`field._field_key`), and only the default and hybrid simulators' tables carry the
+     quarterbacks' links (`qb_link`). So the play-by-play simulator's and Scrimmage's slates
+     met fields of their own. They held the same lineups, since the field builder doesn't read
+     the links, but were built again: with `--seed`, two more builds in a run of all four, one
+     for the pick and one for the grading. The key now leaves `qb_link` out, so every
+     simulator's slates of a projections file meet the same fields.
+   - **The other commands.**
+     - `ffsim lineups`, `grade` and `ask` take Scrimmage's `simulation.npz` as they take the
+       others'. Checked on a step 2 run of 13 December: its portfolio graded, and a question on
+       Jared Goff with one or two pass catchers answered.
+     - `ffsim live` takes no simulator's file. It plays what is left of each game with the
+       default simulator, from the projections scaled to the time left
+       (`live.simulate_finish`). Scrimmage can't take up a game part-way through, so `live` is
+       as it was.
+   - **The rehearsal.** `ffsim week 2026-12-13_v5.csv --entries DKEntries_2026-12-10.csv
+     --engine all --seed 23`, with the weekly defaults (50,000 slates, 150 lineups, 65%
+     exposure at most, overlap 7, the Flea Flicker's field).
+     - Each set on each simulator's fresh slates against one field, expected ROI (adjusted), as
+       the run reports it:
+
+       | Set | Default | Hybrid | Play-by-play | Scrimmage | Average |
+       |-|-:|-:|-:|-:|-:|
+       | Default | +36% | +27% | +39% | +24% | +31% |
+       | Hybrid | +39% | +88% | +43% | +36% | +52% |
+       | Play-by-play | +39% | +38% | +55% | +44% | +44% |
+       | Scrimmage | +29% | +28% | +37% | +35% | +32% |
+
+     - The hybrid set did best on average, as in the usual run, and its ranking filled the
+       export's 1,499 open entries, leaving the one entry already holding a lineup as it was.
+     - The Scrimmage set came third on average, and third on Scrimmage's own fresh slates too,
+       behind the play-by-play set (+44%) and the hybrid set (+36%). Raw ROI orders them the
+       same way there (50%, 43%, 42%). Graded alone, it showed +47% on the slates it was picked
+       on and +42% on fresh ones.
+     - The hybrid and play-by-play sets top their own simulators' slates, but the default set
+       comes third on the default simulator's (+36%, against +39% for the hybrid and
+       play-by-play sets). Two portfolios picked on two runs of one simulator differ by 6 to 19
+       points (step 2), so one slate can't tell the portfolio builder's noise from what a
+       simulator knows. Step 4 weighs the simulators on real finishes.
+     - The sets share few lineups, 1 to 7 of 150 between any two, but most of their players:
+       their exposures overlap by 7.0 to 7.6 players of 9, and their quarterbacks by 62% to
+       77%. Scrimmage's set is nearest the play-by-play set (7.6 players, 77%).
+     - One field: each set's own fresh grading and the comparison gave every lineup the same
+       raw ROI, top-1% and cash rates, and the run built two fields, the pick's and the
+       grading's. Adjusted ROI moves with the lineups graded together, since the adjustment is
+       fitted on them.
+   - **Speed and tests.**
+     - The rehearsal took 38 minutes on four cores:
+       - 13 for the default simulator's part, both fields built;
+       - 3 for the hybrid's;
+       - 10 for the play-by-play simulator's;
+       - 11 for Scrimmage's, 5.4 and 3.2 of them for its two runs;
+       - 2 for the comparison.
+     - 3.3 GB at the peak, during Scrimmage's runs. The comparison after them took 2.4 at most.
+     - Without `--seed`, as the usual run goes, each simulator's pick meets a field of its own,
+       built afresh. The default simulator's pick took 6.5 minutes with its field built, the
+       others 1.6 to 1.8 with it reused, so without a seed a run of all four would take about
+       5 minutes more for each simulator after the first, some 52 minutes in all.
+     - `tests/test_ffsim.py` has a new test: the weekly run with every simulator, the
+       play-by-play simulator and Scrimmage standing in with the default simulator's draws. It
+       checks:
+       - the four sets in the comparison;
+       - Scrimmage's fresh run on the pick's fit seed, and on one drawn for both runs without
+         `--seed`;
+       - the season let go;
+       - one field for each seed, though only two simulators' slates carry the links;
+       - Scrimmage skipped without its data.
+     - The full suite passes (295 tests).
+   - **What's left.**
+     - The run on the next slate, 20 December, once its projections come in.
+     - `ffsim live` could play the games not yet started with Scrimmage. Those under way would
+       stay with the default simulator.
 4. **The verdict.** Two tests, against the current two simulators:
    - the walk-forward on every week ETR's projections are kept for, once played (weeks 10 to
      14 now, and each week after);

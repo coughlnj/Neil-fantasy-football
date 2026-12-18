@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 # Fields already built in this process, keyed by everything that decides them (see
-# _field_key). A weekly run builds the same fields for both simulators and for grading;
+# _field_key). A weekly run builds the same fields for every simulator and for grading;
 # with a fixed seed each rebuild gives the identical lineups, so they are built once.
 _FIELD_CACHE: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 _FIELD_CACHE_LIMIT = 24
@@ -446,7 +446,10 @@ def entrant_groups(settings: dict) -> list[dict]:
 
 def _field_key(players: pd.DataFrame, settings: dict, n: int, seed: int) -> str:
     """Fingerprint of every input a field depends on: the whole player table (salaries,
-    positions, teams, projections, ownership...), all settings, the size and the seed."""
+    positions, teams, projections, ownership...), all settings, the size and the seed. The
+    quarterbacks' links (qb_link) are left out: only the default and hybrid simulators read
+    them, and every simulator's slates of one projections file meet the same field."""
+    players = players.drop(columns=["qb_link"], errors="ignore")
     digest = hashlib.sha256()
     digest.update(pd.util.hash_pandas_object(players, index=True).to_numpy().tobytes())
     digest.update(",".join(map(str, players.columns)).encode())

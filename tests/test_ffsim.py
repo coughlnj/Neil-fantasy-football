@@ -999,6 +999,90 @@ def test_weekly_run_grades_both_sets_against_one_field(tmp_path):
     assert (out / "classic" / "dk_upload.csv").exists() and (out / "hybrid" / "dk_upload.csv").exists()
 
 
+def test_weekly_run_with_every_simulator(tmp_path, monkeypatch):
+    """`--engine all` builds a set on Scrimmage's slates as on the others' (the play-by-play
+    simulator and Scrimmage stand in here with the default simulator's draws). Scrimmage's fresh
+    run reuses the pick's share fit, and the season is let go after it. Every set meets every
+    simulator's fresh slates against one field, though only the default and hybrid simulators'
+    slates carry the quarterbacks' links."""
+    import ffsim.cli as cli
+    import ffsim.pbp.data
+    import ffsim.pbp.slate
+    import ffsim.qblinks
+    from ffsim import scrimmage_engine as E
+
+    slate = sample_slate(4, seed=3)
+    slate["dk_id"] = [str(50000 + i) for i in range(len(slate))]
+    projections, export, out = tmp_path / "projections.csv", tmp_path / "DKEntries.csv", tmp_path / "week"
+    slate.to_csv(projections, index=False)
+    export.write_text(dk_export(slate, [["101", "Big Contest", "900", "$10"]]))
+    quick = tmp_path / "quick.json"
+    quick.write_text(json.dumps({"field": {**QUICK_FIELD, "ownership_scenarios": 2}}))
+    pbp_dir, nflverse_dir = tmp_path / "pbp", tmp_path / "nflverse"
+    pbp_dir.mkdir()
+    nflverse_dir.mkdir()
+    runs = []
+
+    def drawn(players, settings, n, seed):
+        return simulate_slate(players.reset_index(drop=True), settings, n, seed)[0]
+
+    def pbp(players, data, settings, n, seed, log=print):
+        report = players[["name", "mean"]].assign(from_games=True, simulator_own_mean=players["mean"])
+        return drawn(players, settings, n, seed), report
+
+    def scrimmage(players, settings, n, seed, pbp_folder, nflverse_folder, week=None, workers=None, plays=None,
+                  fit_seed=None, log=print):
+        runs.append({"n": n, "seed": seed, "fit_seed": fit_seed, "plays": plays, "data": (pbp_folder, nflverse_folder)})
+        E._SEASON["readied"] = object()         # as season_for keeps it
+        scores = drawn(players, settings, n, seed)
+        report = players[["name", "mean"]].assign(drawn_by="scrimmage", sim_mean=scores.mean(axis=1))
+        games = pd.DataFrame({"home": ["A01"], "away": ["H01"], "spread_line": [0.0], "total_line": [44.0],
+                              "sim_home_pts": [22.0], "sim_away_pts": [22.0], "sim_home_win": [0.5],
+                              "ml_home_win": [0.5]})
+        return scores, report, games
+
+    monkeypatch.setattr(ffsim.qblinks, "for_slate", lambda players, log=None: players.assign(
+        qb_link=np.where(players["position"] == "QB", 1.2, np.nan)))
+    monkeypatch.setattr(ffsim.pbp.data, "load_pbp", lambda folder: None)
+    monkeypatch.setattr(ffsim.pbp.slate, "simulate_slate_pbp", pbp)
+    monkeypatch.setattr(E, "simulate_scrimmage", scrimmage)
+    monkeypatch.setattr(E, "_SEASON", {})
+    monkeypatch.setattr(cli, "FIELD_CACHE", str(tmp_path / "fields"))
+    cli.main(["week", str(projections), "--entries", str(export), "--contest-id", "900", "--out-dir", str(out),
+              "--archive", "", "--config", str(quick), "--engine", "all", "--pbp-data", str(pbp_dir),
+              "--nflverse-data", str(nflverse_dir), "--sims", "1500", "--sampled", "3000", "--candidates", "200",
+              "--optimizer-lineups", "30", "--finalists", "100", "--portfolio", "8", "--field", "2000",
+              "--contest", "contests/sample_small_gpp.json", "--seed", "1"])
+
+    data = (str(pbp_dir), str(nflverse_dir))
+    assert runs == [{"n": 1500, "seed": 1, "fit_seed": 1, "plays": None, "data": data},
+                    {"n": 1500, "seed": 1001, "fit_seed": 1, "plays": None, "data": data}]
+    assert E._SEASON == {}
+    table = pd.read_csv(out / "same_field" / "comparison.csv", index_col="set")
+    assert table.index.tolist() == ["default set", "hybrid set", "play-by-play set", "Scrimmage set"]
+    assert table.columns.tolist() == ["default simulator", "hybrid simulator", "play-by-play simulator",
+                                      "Scrimmage simulator", "average"]
+    assert np.allclose(table["average"], table.iloc[:, :4].mean(axis=1), atol=0.011)    # of rounded cells
+    summary = (out / "summary.txt").read_text()
+    assert "Scrimmage simulator: " in summary and f"{out}/scrimmage/portfolio.csv" in summary
+    assert "qb_link" in load_simulation(str(out / "classic" / "fresh" / "simulation.npz"))[0]
+    assert "qb_link" not in load_simulation(str(out / "scrimmage" / "fresh" / "simulation.npz"))[0]
+    # One field for each seed, whichever simulator's slates: the sets' picking and the grading.
+    assert len(list((tmp_path / "fields").glob("fields_*.npz"))) == 2
+
+    runs.clear()        # without a seed, the two runs share a fit seed drawn for them
+    cli.main(["week", str(projections), "--out-dir", str(tmp_path / "alone"), "--archive", "", "--config", str(quick),
+              "--engine", "scrimmage", "--pbp-data", str(pbp_dir), "--nflverse-data", str(nflverse_dir),
+              "--sims", "1500", "--sampled", "1000", "--candidates", "100", "--optimizer-lineups", "10",
+              "--finalists", "50", "--portfolio", "3", "--field", "500", "--contest", "contests/sample_small_gpp.json"])
+    assert [run["seed"] for run in runs] == [None, None]
+    assert runs[0]["fit_seed"] == runs[1]["fit_seed"] is not None
+    assert not (tmp_path / "alone" / "same_field").exists()
+    cli.main(["week", str(projections), "--out-dir", str(tmp_path / "none"), "--archive", "", "--engine", "scrimmage",
+              "--nflverse-data", str(tmp_path / "missing"), "--pbp-data", str(pbp_dir)])
+    assert "Skipping Scrimmage" in (tmp_path / "none" / "summary.txt").read_text() and len(runs) == 2
+
+
 QUICK_FIELD = {"calibration_rounds": 1, "calibration_lineups": 1000, "groups": None}
 
 
