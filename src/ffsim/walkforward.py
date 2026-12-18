@@ -128,20 +128,18 @@ def projection_files(folder: str, schedule_path: str) -> dict:
     return {key: path for key, (_, path) in found.items()}
 
 
-def real_slate(path: str, history: History, season: int, week: int, nflverse_dir: str = "data/raw/nflverse",
+def real_slate(path, history: History, season: int, week: int, nflverse_dir: str = "data/raw/nflverse",
                qb_links: bool = False) -> tuple[pd.DataFrame, pd.Series]:
-    """A projections file as the week's slate (load_projections), each player matched to their NFL
-    player ID on the week's roster (pbp.slate.attach_ids), and what each one who played scored
-    (indexed like the slate; NaN for those who did not play). With qb_links, each quarterback's
-    link to his pass catchers from his starts before the week, as History.slate gives it."""
-    from .history import DK_CODES
-    from .pbp.slate import attach_ids
+    """A projections file (or its players, already read) as the week's slate (load_projections),
+    each player matched to their NFL player ID on the week's roster (scrimmage_engine.slate_ids),
+    and what each one who played scored (indexed like the slate; NaN for those who did not play).
+    With qb_links, each quarterback's link to his pass catchers from his starts before the week,
+    as History.slate gives it."""
     from .projections import load_projections
+    from .scrimmage_engine import slate_ids
 
-    slate = attach_ids(load_projections(path), season, nflverse_dir, week=week)
-    nflverse_code = {dk: code for code, dk in DK_CODES.items()}
-    slate["gsis_id"] = slate["gsis_id"].where(slate["position"] != "DST",
-                                              slate["team"].replace(nflverse_code) + "_DST")
+    players = load_projections(path) if isinstance(path, str) else path.reset_index(drop=True)
+    slate = slate_ids(players, season, week, nflverse_dir)
     t = season * 100 + week
     if qb_links:
         slate["qb_link"] = slate["gsis_id"].map(qblinks.factors(history.qb_starts, t)).where(slate["position"] == "QB")

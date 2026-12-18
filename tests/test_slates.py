@@ -284,3 +284,40 @@ def test_shares_fitted_to_projections(season):
     skill = (slate["position"] != "DST").to_numpy() & (season.report["scale"] < 4).to_numpy()
     assert np.allclose(scores[skill].mean(axis=1), slate.loc[skill, "mean"], rtol=1e-3)
     assert {"start", "own", "scale", "move"} <= set(season.report.columns)
+
+
+@needs_data
+def test_batches_played_on_workers_as_here(season):
+    """A week played in batches in worker processes comes out as the same batches played here:
+    the first batch as a run of its size, the second a slate of its own."""
+    frame = season.players(WEEK)
+    keep = frame[frame["role"].isin(["QB", "RB1", "WR1", "TE1"])]
+    slate = pd.concat([keep[["player", "position", "team"]].rename(columns={"player": "gsis_id"}),
+                       pd.DataFrame({"gsis_id": "", "position": "DST", "team": frame["team"].unique()})],
+                      ignore_index=True)
+    here, games_here = season.play(WEEK, slate, 120, seed=4, batch=60)
+    there, games_there = season.play(WEEK, slate, 120, seed=4, batch=60, workers=2)
+    assert here.shape == (len(slate), 120) and np.isfinite(here).all()
+    np.testing.assert_array_equal(here, there)
+    pd.testing.assert_frame_equal(games_here, games_there)
+    first, _ = season.play(WEEK, slate, 60, seed=4)
+    np.testing.assert_array_equal(here[:, :60], first)
+    assert not np.array_equal(here[:, :60], here[:, 60:])
+
+
+@needs_data
+def test_out_players_sit_but_the_slates_injured_play(season):
+    frame = season.players(WEEK)
+    wr1 = frame[frame["role"] == "WR1"].sort_values("targets").iloc[-1]       # the busiest
+    slate = pd.DataFrame({"gsis_id": [wr1["player"]], "position": ["WR"], "team": [wr1["team"]]})
+    listed = season.out
+    season.out = pd.concat([listed, pd.DataFrame({"season": [2025], "week": [WEEK], "gsis_id": [wr1["player"]],
+                                                  "report_status": ["Out"]})], ignore_index=True)
+    try:
+        injured = season.players(WEEK, slate)              # listed Out, but on the slate: the later word
+        benched = season.players(WEEK, slate, out={wr1["player"]})
+    finally:
+        season.out = listed
+    assert wr1["player"] in set(injured["player"])
+    assert wr1["player"] not in set(benched["player"])
+    assert wr1["player"] not in set(season.players(WEEK, out={wr1["player"]})["player"])

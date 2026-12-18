@@ -1,0 +1,129 @@
+"""Scrimmage, the snap-by-snap game simulator (src/scrimmage), as one of `ffsim simulate`'s engines.
+
+A projections file's slate is played as the walk-forward test plays a real one
+(walkforward.real_slate; the Scrimmage plan, phase 7):
+
+- its week is the regular-season week whose games hold the slate's (slate_week);
+- each player is matched to their NFL player ID on the week's roster, each defence by its team
+  (slate_ids); a player the rosters don't have yet plays as one with no games behind them;
+- Scrimmage plays the slate's games from games before the week (scrimmage.slates.Season): each
+  player's shares fitted to their projection, their points centred on it and each team's drawn
+  together, in batches on every core;
+- a player the projections put at 0 is out: left out of the games, scoring 0;
+- a player whose team isn't in the week's games (a game with no line yet) takes the default
+  simulator's draws, and the run names them.
+"""
+from __future__ import annotations
+
+import os
+
+import numpy as np
+import pandas as pd
+
+from .simulate import simulate_slate
+
+
+def parse_week(text: str) -> tuple[int, int]:
+    """A week given as SEASON-WEEK (2026-15)."""
+    season, _, week = str(text).partition("-")
+    if not (season.isdigit() and week.isdigit()):
+        raise ValueError(f"give the week as SEASON-WEEK (e.g. 2026-15), not {text!r}")
+    return int(season), int(week)
+
+
+def kickoff_day(players: pd.DataFrame) -> pd.Timestamp | None:
+    """The day most of the slate's games kick off, from the DraftKings entries export's kickoff
+    times (MM/DD/YYYY HH:MMxx ET), if the players have them."""
+    if "kickoff" not in players or players["kickoff"].isna().all():
+        return None
+    days = pd.to_datetime(players["kickoff"].dropna().astype(str).str.split().str[0], format="%m/%d/%Y",
+                          errors="coerce").dropna()
+    return days.mode().iloc[0] if len(days) else None
+
+
+def slate_week(players: pd.DataFrame, schedule_path: str, when: pd.Timestamp | None = None) -> tuple[int, int]:
+    """The regular-season (season, week) whose games hold most of the slate's games (its teams
+    and opponents) in the nflverse schedule; between weeks holding as many, the one nearest
+    `when` (by default today)."""
+    from scrimmage.slates import canon
+
+    g = pd.read_csv(schedule_path, usecols=["season", "week", "game_type", "gameday", "home_team", "away_team"])
+    g = g[g["game_type"] == "REG"].reset_index(drop=True)
+    pair = [frozenset(p) for p in zip(canon(g["home_team"]), canon(g["away_team"]))]
+    has = players.dropna(subset=["team", "opponent"])
+    wanted = {frozenset(p) for p in zip(canon(has["team"]), canon(has["opponent"]))}
+    hits = g[[p in wanted for p in pair]]
+    if hits.empty:
+        raise ValueError(f"none of the slate's games is a regular-season game in {schedule_path}")
+    count = hits.groupby(["season", "week"])["gameday"].agg(["size", "min"])
+    best = count[count["size"] == count["size"].max()]
+    when = pd.Timestamp.today().normalize() if when is None else pd.Timestamp(when)
+    gap = (pd.to_datetime(best["min"]) - when).abs()
+    season, week = gap.idxmin()
+    return int(season), int(week)
+
+
+def slate_ids(players: pd.DataFrame, season: int, week: int, nflverse_dir: str = "data/raw/nflverse") -> pd.DataFrame:
+    """The players with their NFL player IDs (gsis_id) from the week's roster (pbp.slate.attach_ids;
+    each team's latest, for a week whose roster isn't out yet), and each defence's as nflverse
+    names its team (LAR is LA) with "_DST"."""
+    from .history import DK_CODES
+    from .pbp.slate import attach_ids
+
+    slate = attach_ids(players, season, nflverse_dir, week=week)
+    if "gsis_id" not in slate:
+        slate = slate.assign(gsis_id=np.nan)
+    nflverse_code = {dk: code for code, dk in DK_CODES.items()}
+    slate["gsis_id"] = slate["gsis_id"].where(slate["position"] != "DST",
+                                              slate["team"].replace(nflverse_code) + "_DST")
+    return slate
+
+
+def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed: int | None = None,
+                       pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse",
+                       week: tuple[int, int] | None = None, workers: int | None = None, batch: int | None = None,
+                       season_sim=None, log=print) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
+    """Play the slate's games n_sims times with Scrimmage (see the module's docstring). Returns
+    each player's DraftKings points in each (players by n_sims, in the players' order), a
+    report (simulation_report.csv: each player's projection, simulated mean and range, Scrimmage's
+    own averages before the share fit and before centring, and what drew them) and the games
+    (each game's line, simulated points and chance of a home win beside the moneyline's).
+    `season_sim`, a scrimmage.slates.Season for the week's season, is used instead of readying
+    one."""
+    from scrimmage.slates import BATCH, Season
+
+    seed = int(np.random.default_rng().integers(1 << 31)) if seed is None else int(seed)
+    season, wk = week or slate_week(players, os.path.join(nflverse_dir, "games.csv"), kickoff_day(players))
+    log(f"Scrimmage: the slate is week {wk} of {season} (seed {seed}).")
+    slate = slate_ids(players.reset_index(drop=True), season, wk, nflverse_dir)
+    skill = (slate["position"] != "DST").to_numpy()
+    new = skill & slate["gsis_id"].isna().to_numpy()
+    if new.any():
+        log("Not on a roster yet, so played as players with no games behind them: "
+            + ", ".join(f"{n} ({t})" for n, t in zip(slate.loc[new, "name"], slate.loc[new, "team"])))
+        slate.loc[new, "gsis_id"] = [f"slate:{i}" for i in np.flatnonzero(new)]
+    out = skill & (slate["mean"].fillna(0.0).to_numpy() <= 0)
+    if out.any():
+        log("Projected at 0, so out: " + ", ".join(slate.loc[out, "name"]))
+    sim = season_sim if season_sim is not None else Season(season, pbp_dir, nflverse_dir, seed=seed, log=log)
+    scores, games = sim.play(wk, slate, n_sims, seed=seed, log=log, workers=workers or os.cpu_count() or 1,
+                             batch=batch or BATCH, out=set(slate.loc[out, "gsis_id"]))
+    scores[out] = 0.0
+    unplaced = sim.unplaced & ~out
+    drawn_by = np.where(out, "out (projected 0)", "scrimmage")
+    if unplaced.any():
+        default, _ = simulate_slate(players.reset_index(drop=True), settings, n_sims, seed)
+        scores[unplaced] = default[unplaced]
+        drawn_by = np.where(unplaced, "default simulator (not in the week's games)", drawn_by)
+        log("Not in the week's games, so drawn by the default simulator: "
+            + ", ".join(f"{n} ({t})" for n, t in zip(slate.loc[unplaced, "name"], slate.loc[unplaced, "team"])))
+    lo, hi = 100 * settings["floor_percentile"], 100 * settings["ceiling_percentile"]
+    report = slate[["name", "position", "team", "salary", "mean", "floor", "ceiling", "gsis_id"]].assign(
+        sim_mean=scores.mean(axis=1), sim_floor=np.percentile(scores, lo, axis=1),
+        sim_ceiling=np.percentile(scores, hi, axis=1), sim_p99=np.percentile(scores, 99, axis=1))
+    if sim.report is not None:
+        own = sim.report.set_index(slate.index)
+        report["scrimmage_start"] = own["start"].where(drawn_by == "scrimmage")
+        report["scrimmage_own"] = own["own"].where(drawn_by == "scrimmage")
+    report["drawn_by"] = drawn_by
+    return scores, report.round(2), games

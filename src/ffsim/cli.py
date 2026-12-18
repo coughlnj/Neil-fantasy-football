@@ -43,6 +43,24 @@ def cmd_simulate(args) -> None:
     dk_players = read_dk_entries(args.dk)[1] if args.dk else None
     players = load_projections(args.projections, dk_players, log=print, ownership_column=args.ownership)
     os.makedirs(args.out, exist_ok=True)
+    if args.engine == "scrimmage":
+        from .scrimmage_engine import parse_week, simulate_scrimmage
+
+        scores, report, games = simulate_scrimmage(
+            players, settings, args.sims, args.seed, args.pbp_data, args.nflverse_data,
+            week=parse_week(args.week) if args.week else None, workers=args.workers, log=print)
+        save_simulation(os.path.join(args.out, "simulation.npz"), players, scores)
+        report.to_csv(os.path.join(args.out, "simulation_report.csv"), index=False)
+        games.to_csv(os.path.join(args.out, "simulation_games.csv"), index=False)
+        print(f"Played {args.sims:,} slates snap by snap with Scrimmage: {len(players)} players, {len(games)} games.")
+        print(games[["home", "away", "spread_line", "total_line", "sim_home_pts", "sim_away_pts", "sim_home_win",
+                     "ml_home_win"]].round(3).to_string(index=False))
+        played = report["drawn_by"] == "scrimmage"
+        print(f"Largest gap between simulated and projected mean: "
+              f"{(report.loc[played, 'sim_mean'] - report.loc[played, 'mean']).abs().max():.2f} points")
+        print(f"Saved to {args.out}/simulation.npz, {args.out}/simulation_report.csv and "
+              f"{args.out}/simulation_games.csv")
+        return
     if args.engine != "pbp" and settings.get("qb_links", True):
         from .qblinks import for_slate
 
@@ -1048,6 +1066,39 @@ def cmd_walkforward(args) -> None:
             print(table.round(3).to_string())
 
 
+def cmd_replay(args) -> None:
+    from .replay import ENGINES, run
+    from .scrimmage_engine import parse_week
+
+    settings, contest = load_settings(args.config), load_contest(args.contest)
+    weeks = [parse_week(w) for w in args.weeks] if args.weeks else None
+    engines = [e for e in ENGINES if e in args.engines]
+    result = run(args.projections, args.out, settings, contest, engines, weeks, args.contests or None,
+                 args.entries or None, args.sims, args.sample, args.seed, args.nflverse_data, args.pbp_data,
+                 args.workers, FIELD_CACHE, log=print)
+
+    def shown(frame: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+        out = frame[keys].copy()
+        for col in [c for c in frame.columns if c not in keys and not c.endswith(" se")]:
+            se = frame.get(col + " se")
+            out[col] = [f"{v:.2f}" + ("" if se is None or pd.isna(s) else f" ± {s:.2f}")
+                        for v, s in zip(frame[col], se if se is not None else [np.nan] * len(frame))]
+        return out
+
+    pd.set_option("display.width", 250)
+    pd.set_option("display.max_columns", 40)
+    print("\nHow each simulator ranked the lineups, averaged over the weeks (± standard error over the weeks). "
+          "'top fifth' and 'top 2%' are its best-rated lineups by adjusted ROI; the log-score gains are over "
+          "every lineup, against the best constant chance:\n")
+    print(shown(result["overall"], ["set", "engine", "weeks", "lineups"]).T.to_string(header=False))
+    if len(result["paired"]):
+        print("\nEach simulator against the default, week by week:\n")
+        print(shown(result["paired"], ["set", "engine", "weeks"]).T.to_string(header=False))
+    print("\nWhere two simulators disagree: lineups only one of them rates in its top fifth, over every week:\n")
+    print(result["disagree"].round(2).to_string(index=False))
+    print(f"\nBy week: {args.out}/by_week.csv; each week's lineups and grades: {args.out}/SEASON-WEEK.csv.gz")
+
+
 def cmd_diff(args) -> None:
     moved = diff_projections(load_projections(args.old), load_projections(args.new), args.min_change)
     if moved.empty:
@@ -1083,10 +1134,19 @@ def main(argv=None) -> None:
     p = sub.add_parser("simulate", help="simulate a slate from a projections file")
     p.add_argument("projections")
     p.add_argument("--ownership", help="name of the ownership column to use, if the file has several")
-    p.add_argument("--engine", choices=["classic", "pbp", "hybrid"], default="classic",
+    p.add_argument("--engine", choices=["classic", "pbp", "hybrid", "scrimmage"], default="classic",
                    help="classic: projection-based; pbp: games played snap by snap (needs play-by-play data); "
-                        "hybrid: projection-based with ranges and links fitted to past games (needs a profile)")
-    p.add_argument("--pbp-data", default="data/raw/pbp", help="folder of play-by-play files, for --engine pbp")
+                        "hybrid: projection-based with ranges and links fitted to past games (needs a profile); "
+                        "scrimmage: the slate's games played snap by snap by Scrimmage (needs play-by-play and "
+                        "nflverse data)")
+    p.add_argument("--pbp-data", default="data/raw/pbp",
+                   help="folder of play-by-play files, for --engine pbp and scrimmage")
+    p.add_argument("--nflverse-data", default="data/raw/nflverse",
+                   help="folder of nflverse files (schedule, rosters, injuries), for --engine scrimmage")
+    p.add_argument("--week", help="for --engine scrimmage: the slate's week as SEASON-WEEK (e.g. 2026-15); by "
+                                  "default the week whose games hold the slate's")
+    p.add_argument("--workers", type=int, help="for --engine scrimmage: processes playing the games "
+                                               "(default: one per core)")
     p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile, for --engine hybrid (see fit-hybrid)")
     p.add_argument("--dk", help="DraftKings entries export; supplies salaries, games and player IDs")
     p.add_argument("--sims", type=int, default=50000)
@@ -1249,6 +1309,29 @@ def main(argv=None) -> None:
     p.add_argument("--config")
     p.add_argument("--seed", type=int, default=1)
     p.set_defaults(func=cmd_walkforward)
+
+    p = sub.add_parser("replay", help="replay past contests: which simulator ranks real lineups (and lineups "
+                                      "drawn from the field) best, by how they really finished")
+    p.add_argument("--projections", default="data/raw/projections",
+                   help="folder of projections files as `ffsim week` keeps them (DATE_vN.csv)")
+    p.add_argument("--contests", default="data/raw/contests",
+                   help="folder of final contest standings (DATE_CONTESTID.csv); '' for drawn lineups only")
+    p.add_argument("--entries", default="data/raw/dkentries",
+                   help="folder of DraftKings entries exports, which mark your own entries (left out)")
+    p.add_argument("--weeks", nargs="+", metavar="SEASON-WEEK",
+                   help="weeks to replay (default: every played week with a projections file)")
+    p.add_argument("--engines", nargs="+", default=["default", "hybrid", "scrimmage"],
+                   choices=["default", "hybrid", "scrimmage"])
+    p.add_argument("--sims", type=int, default=20000, help="simulated slates for each simulator and week")
+    p.add_argument("--sample", type=int, default=20000, help="lineups of each set graded each week")
+    p.add_argument("--contest", default="contests/flea_flicker.json")
+    p.add_argument("--nflverse-data", default="data/raw/nflverse")
+    p.add_argument("--pbp-data", default="data/raw/pbp")
+    p.add_argument("--workers", type=int, help="processes playing Scrimmage's games (default: one per core)")
+    p.add_argument("--out", default="out/replay")
+    p.add_argument("--config")
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(func=cmd_replay)
 
     p = sub.add_parser("diff", help="show whose projection changed between two files")
     p.add_argument("old")

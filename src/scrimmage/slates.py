@@ -59,6 +59,7 @@ FIT_CLIP = 5.0           # the most a round moves a player's shares, either way
 SEED_SHARE = 0.25        # of their position's usual, for a slate player the games give no ball
 DST_FLOOR = -4.0         # the fewest DraftKings points a defence can score
 TEAM_SD = 0.10           # each team's shared draw on its players' centred points (phase 4 step 3; team_draw)
+BATCH = 2500             # plays of each game at once when a week is played in batches (play's batch)
 
 
 def canon(teams) -> pd.Series:
@@ -120,6 +121,74 @@ def chance_to_play(weeks: pd.DataFrame, t: int, half_life: float = HALF_LIFE) ->
     return pd.Series(h["played"].to_numpy(float) * w).groupby(who).sum() / pd.Series(w).groupby(who).sum()
 
 
+def play_chunk(model: M.GameModel, qmap: T.QualityMap, season: int, week: int, keys: list, part: pd.DataFrame,
+               style: pd.DataFrame, frame: pd.DataFrame, shifts: dict, n: int, seed: int, start: int):
+    """Up to CHUNK of a week's games (`part`, the `start`-th game on) played n times each with
+    their players (`frame`), from the seeds Season._play gives them. Returns the slate rows found
+    in them (each slate row's (team, player) in `keys`, a defence's player "DST"), those rows'
+    points (rows by n), and each game's simulated points summed over the plays: (home points,
+    away points, home wins with ties counting half, plays)."""
+    index: dict = {}
+    for i, key in enumerate(keys):
+        index.setdefault(key, []).append(i)
+    order = pd.Series(np.arange(len(part)), index=part["game"].to_numpy())
+    home = canon(frame["team"]).to_numpy() == canon(part.set_index("game").loc[frame["game"], "home_team"]).to_numpy()
+    lifts = [c for c in P.lift_columns("targets") + P.lift_columns("carries") if c in frame]
+    rf = pd.DataFrame({"game": frame["game"].map(order).to_numpy(), "side": np.where(home, 0, 1),
+                       "player": frame["player"].to_numpy(), "position": frame["position"].to_numpy(),
+                       "passer": frame["passer"].to_numpy(bool),
+                       **{c: frame[c].to_numpy(float) for c in Ro.USAGE + ["db"] + lifts}})
+    rosters = P.Rosters.from_frame(rf, len(part)).repeat(n)
+    box = P.Box(rosters, np.random.default_rng([seed, season, week, start]))
+    stats, _ = T.replay(model, part, style, reps=n, seed=seed * 1000 + week * 10 + start // CHUNK, qmap=qmap,
+                        log_games=False, on_play=box.on_play, on_try=box.on_try, shifts=shifts)
+    dk = P.draftkings({k: box.stats[k] for k in P.STATS})
+    dst = [P.defence_points(stats, 0), P.defence_points(stats, 1)]
+    found: dict = {}
+    totals = {}
+    for g, row in part.iterrows():
+        at = slice(g * n, (g + 1) * n)
+        for side, team in ((0, row["home_team"]), (1, row["away_team"])):
+            key = canon([team])[0]
+            for slot, pid in enumerate(rosters.player[g * n, side]):
+                for i in index.get((key, pid), []):
+                    found[i] = dk[at, side, slot]
+            for i in index.get((key, "DST"), []):
+                found[i] = dst[side][at]
+        pts = stats["points"][:, at]
+        totals[row["game"]] = np.array([pts[0].sum(), pts[1].sum(),
+                                        (pts[0] > pts[1]).sum() + 0.5 * (pts[0] == pts[1]).sum(), n], dtype=float)
+    rows = np.fromiter(found, dtype=np.int64, count=len(found))
+    values = np.array([found[i] for i in rows], dtype=np.float32).reshape(len(rows), n)
+    return rows, values, totals
+
+
+_WORKER: dict = {}       # in a worker process: the season's game model and quality map (play_pool)
+
+
+def _start_worker(blob: bytes) -> None:
+    import pickle
+
+    _WORKER.update(pickle.loads(blob))
+
+
+def _play_job(job: tuple):
+    return play_chunk(_WORKER["model"], _WORKER["qmap"], *job)
+
+
+def play_pool(model: M.GameModel, qmap: T.QualityMap, workers: int):
+    """Worker processes that play chunks of games (play_chunk), each given the game model and
+    quality map once. They are started fresh, not copied from this process, which works the
+    same on Linux, macOS and Windows."""
+    import multiprocessing
+    import pickle
+    from concurrent.futures import ProcessPoolExecutor
+
+    blob = pickle.dumps({"model": model, "qmap": qmap}, protocol=pickle.HIGHEST_PROTOCOL)
+    return ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=_start_worker,
+                               initargs=(blob,))
+
+
 class Season:
     """What playing the weeks of one season takes (see the module's docstring)."""
 
@@ -128,6 +197,7 @@ class Season:
                  fit_seasons: int = FIT_SEASONS, log=lambda msg: None):
         self.fit_rounds, self.fit_sims = FIT_ROUNDS, FIT_SIMS          # the share fit's (fit)
         self.team_sd = TEAM_SD                                          # the team draw's (team_draw)
+        self.batch, self.pool, self.unplaced = None, None, None          # play's
         started = time.time()
         self.season, self.seed = season, seed
         back = max(fit_seasons, USAGE_SEASONS)
@@ -217,10 +287,12 @@ class Season:
         return T.team_style(self.window(week), self.model, history=before, coaches=coaches, games=self.games,
                             qmap=self.qmap)
 
-    def players(self, week: int, slate: pd.DataFrame | None = None, games: pd.DataFrame | None = None) -> pd.DataFrame:
+    def players(self, week: int, slate: pd.DataFrame | None = None, games: pd.DataFrame | None = None,
+                out=()) -> pd.DataFrame:
         """The players of the week's games (see the module's docstring): one row per game, team and
         player, as roles.situational_lifts takes them (lifts adds theirs), with their chance of
-        playing (`plays`)."""
+        playing (`plays`). Players in `out` (NFL player IDs) are left out, as those listed Out or
+        Doubtful are unless the slate has them."""
         t = self.season * 100 + week
         games = self.week_games(week) if games is None else games
         sides = pd.concat([games[["game", "home_team"]].set_axis(["game", "team"], axis=1),
@@ -228,11 +300,14 @@ class Season:
         sides["key"] = canon(sides["team"]).to_numpy()
         active = latest_rosters(self.roster[(self.roster["season"] == self.season) & (self.roster["week"] <= week)])
         out_ids = set(self.out.loc[(self.out["season"] == self.season) & (self.out["week"] == week), "gsis_id"])
+        out_ids |= set(out)
         active = active[~active["gsis_id"].isin(out_ids)]
         people = active[["gsis_id", "team", "position"]].set_axis(["player", "team", "position"], axis=1)
         starters = set()
         if slate is not None:
-            s = slate[slate["position"] != "DST"]
+            # A slate player listed Out or Doubtful plays all the same (the slate is the later word);
+            # one in `out` doesn't.
+            s = slate[(slate["position"] != "DST") & ~slate["gsis_id"].isin(set(out))]
             extra = s[~s["gsis_id"].isin(people["player"])][["gsis_id", "team", "position"]]
             people = pd.concat([people, extra.set_axis(["player", "team", "position"], axis=1)], ignore_index=True)
             qbs = s[s["position"] == "QB"]
@@ -341,26 +416,36 @@ class Season:
 
     # ------------------------------------------------------------------------------- playing
     def play(self, week: int, slate: pd.DataFrame, n: int, seed: int = 0, log=lambda msg: None,
-             centre: bool | None = None):
+             centre: bool | None = None, workers: int = 1, batch: int | None = None, out=()):
         """Each slate player's DraftKings points in n plays of each of the slate's games
         (len(slate) by n), and one row per game (see the module's docstring). With centre (by
         default, when the slate has projections: a `mean` column), each slate player's shares are
         first fitted to their projection (fit), their points then centred on it (centre_points)
         and each team's drawn together (team_draw, with self.team_sd); self.report then holds each
-        player's projection and simulated averages."""
+        player's projection and simulated averages. With `batch`, the games are played that many
+        times at once (bounding memory), each batch with a seed of its own; with `workers` above 1,
+        in as many worker processes (play_pool). Players in `out` (NFL player IDs) don't play.
+        self.unplaced marks the slate players the week's games don't have (left at 0)."""
         started = time.time()
-        games = self.week_games(week, slate)
-        style = self.style(week, games)
-        frame = self.lifts(week, self.players(week, slate, games))
-        shifts = self.shifts(week, games, frame)
-        log(f"{self.season} week {week}: habits, players and lifts ({time.time() - started:.0f}s)")
-        centre = "mean" in slate if centre is None else centre
-        self.report = None
-        if centre:
-            frame, self.report = self.fit(week, slate, games, style, frame, shifts, rounds=self.fit_rounds,
-                                          n=self.fit_sims, seed=seed)
-            log(f"{self.season} week {week}: shares fitted ({time.time() - started:.0f}s)")
-        scores, rows = self._play(week, slate, games, style, frame, shifts, n, seed, log=log)
+        self.batch = batch
+        self.pool = play_pool(self.model, self.qmap, workers) if workers > 1 else None
+        try:
+            games = self.week_games(week, slate)
+            style = self.style(week, games)
+            frame = self.lifts(week, self.players(week, slate, games, out=out))
+            shifts = self.shifts(week, games, frame)
+            log(f"{self.season} week {week}: habits, players and lifts ({time.time() - started:.0f}s)")
+            centre = "mean" in slate if centre is None else centre
+            self.report = None
+            if centre:
+                frame, self.report = self.fit(week, slate, games, style, frame, shifts, rounds=self.fit_rounds,
+                                              n=self.fit_sims, seed=seed)
+                log(f"{self.season} week {week}: shares fitted ({time.time() - started:.0f}s)")
+            scores, rows = self._play(week, slate, games, style, frame, shifts, n, seed, log=log)
+        finally:
+            if self.pool is not None:
+                self.pool.shutdown()
+            self.pool = None
         if centre:
             scores = self.centre_points(scores, slate)
             scores = team_draw(scores, canon(slate["team"]).to_numpy(), slate["position"].to_numpy(),
@@ -434,52 +519,48 @@ class Season:
     def _play(self, week: int, slate: pd.DataFrame, games: pd.DataFrame, style: pd.DataFrame, frame: pd.DataFrame,
               shifts: dict, n: int, seed: int, log=lambda msg: None):
         """The week's games played n times each with these players: each slate player's points
-        and the games' rows (play)."""
-        index = {}
-        for i, (team, pid, pos) in enumerate(zip(canon(slate["team"]), slate["gsis_id"], slate["position"])):
-            index.setdefault((team, "DST" if pos == "DST" else pid), []).append(i)
+        and the games' rows (play). The games are played CHUNK at a time, n times each, or in
+        batches of self.batch plays (each batch with a seed of its own) where n is larger; with
+        self.pool, the chunks and batches are played in its worker processes."""
+        keys = [(team, "DST" if pos == "DST" else pid)
+                for team, pid, pos in zip(canon(slate["team"]), slate["gsis_id"], slate["position"])]
+        sizes = [n] if not self.batch or n <= self.batch else [self.batch] * (n // self.batch) + (
+            [n % self.batch] if n % self.batch else [])
+        jobs = []
+        for b, size in enumerate(sizes):
+            # The first batch keeps the run's seed, so a run in one batch plays as it always has.
+            batch_seed = seed if b == 0 else int(np.random.SeedSequence([seed, b]).generate_state(1)[0])
+            for start in range(0, len(games), CHUNK):
+                part = games.iloc[start:start + CHUNK].reset_index(drop=True)
+                jobs.append((b, start, (self.season, week, keys, part, style, frame[frame["game"].isin(part["game"])],
+                                        {k: v[:, start:start + len(part)] for k, v in shifts.items()}, size,
+                                        batch_seed, start)))
+        if self.pool is not None:
+            done = list(self.pool.map(_play_job, [job for _, _, job in jobs]))
+        else:
+            done = [play_chunk(self.model, self.qmap, *job) for _, _, job in jobs]
         scores = np.full((len(slate), n), np.nan, dtype=np.float32)
+        offsets = np.concatenate([[0], np.cumsum(sizes)])
+        sums: dict = {}
+        for (b, start, _), (rows, values, totals) in zip(jobs, done):
+            scores[rows, offsets[b]:offsets[b + 1]] = values
+            for game, total in totals.items():
+                sums[game] = sums.get(game, 0.0) + total
         rows = []
-        for start in range(0, len(games), CHUNK):
-            part = games.iloc[start:start + CHUNK].reset_index(drop=True)
-            order = pd.Series(np.arange(len(part)), index=part["game"].to_numpy())
-            f = frame[frame["game"].isin(order.index)]
-            home = canon(f["team"]).to_numpy() == canon(part.set_index("game").loc[f["game"], "home_team"]).to_numpy()
-            lifts = [c for c in P.lift_columns("targets") + P.lift_columns("carries") if c in f]
-            rf = pd.DataFrame({"game": f["game"].map(order).to_numpy(), "side": np.where(home, 0, 1),
-                               "player": f["player"].to_numpy(), "position": f["position"].to_numpy(),
-                               "passer": f["passer"].to_numpy(bool),
-                               **{c: f[c].to_numpy(float) for c in Ro.USAGE + ["db"] + lifts}})
-            rosters = P.Rosters.from_frame(rf, len(part)).repeat(n)
-            box = P.Box(rosters, np.random.default_rng([seed, self.season, week, start]))
-            part_shifts = {k: v[:, start:start + len(part)] for k, v in shifts.items()}
-            stats, _ = T.replay(self.model, part, style, reps=n, seed=seed * 1000 + week * 10 + start // CHUNK,
-                                qmap=self.qmap, log_games=False, on_play=box.on_play, on_try=box.on_try,
-                                shifts=part_shifts)
-            dk = P.draftkings({k: box.stats[k] for k in P.STATS})
-            dst = [P.defence_points(stats, 0), P.defence_points(stats, 1)]
-            for g, row in part.iterrows():
-                at = slice(g * n, (g + 1) * n)
-                for side, team in ((0, row["home_team"]), (1, row["away_team"])):
-                    key = canon([team])[0]
-                    for slot, pid in enumerate(rosters.player[g * n, side]):
-                        for i in index.get((key, pid), []):
-                            scores[i] = dk[at, side, slot]
-                    for i in index.get((key, "DST"), []):
-                        scores[i] = dst[side][at]
-                pts = stats["points"][:, at]
-                info = self.schedule.loc[row["game"]] if row["game"] in self.schedule.index else None
-                rows.append({"game": row["game"], "season": self.season, "week": week, "home": row["home_team"],
-                             "away": row["away_team"], "spread_line": row["spread_line"],
-                             "total_line": row["total_line"], "sim_home_pts": float(pts[0].mean()),
-                             "sim_away_pts": float(pts[1].mean()),
-                             "sim_home_win": float((pts[0] > pts[1]).mean() + 0.5 * (pts[0] == pts[1]).mean()),
-                             "ml_home_win": float(no_vig(info["home_moneyline"], info["away_moneyline"]))
-                             if info is not None else np.nan,
-                             "home_score": info["home_score"] if info is not None else np.nan,
-                             "away_score": info["away_score"] if info is not None else np.nan})
-        missing = int(np.isnan(scores[:, 0]).sum())
+        for _, row in games.iterrows():
+            home_pts, away_pts, home_win, plays = sums[row["game"]]
+            info = self.schedule.loc[row["game"]] if row["game"] in self.schedule.index else None
+            rows.append({"game": row["game"], "season": self.season, "week": week, "home": row["home_team"],
+                         "away": row["away_team"], "spread_line": row["spread_line"],
+                         "total_line": row["total_line"], "sim_home_pts": float(home_pts / plays),
+                         "sim_away_pts": float(away_pts / plays), "sim_home_win": float(home_win / plays),
+                         "ml_home_win": float(no_vig(info["home_moneyline"], info["away_moneyline"]))
+                         if info is not None else np.nan,
+                         "home_score": info["home_score"] if info is not None else np.nan,
+                         "away_score": info["away_score"] if info is not None else np.nan})
+        self.unplaced = np.isnan(scores[:, 0])
+        missing = int(self.unplaced.sum())
         if missing:
             log(f"{self.season} week {week}: {missing} slate players not in the week's games (left at 0)")
-            scores[np.isnan(scores[:, 0])] = 0.0
+            scores[self.unplaced] = 0.0
         return scores, pd.DataFrame(rows)

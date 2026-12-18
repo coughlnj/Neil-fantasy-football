@@ -378,7 +378,7 @@ Known gaps: teammates still move together a little less than in real games, sinc
 
 ## Scrimmage: the game simulator in development
 
-Scrimmage (`src/scrimmage/`) is a new simulator, built as its own package, that plays games snap by snap with the real game clock, play clock, timeouts, two-minute drill, kneel-downs, spikes and overtime rules. The aim is a play-by-play that cannot be told from a real one. It is not used by the weekly run yet. The plan, the realism measures and progress so far are in `docs/simulator_plan.md`.
+Scrimmage (`src/scrimmage/`) is a new simulator, built as its own package, that plays games snap by snap with the real game clock, play clock, timeouts, two-minute drill, kneel-downs, spikes and overtime rules. The aim is a play-by-play that cannot be told from a real one. The weekly run doesn't use it yet; `ffsim simulate --engine scrimmage` plays a slate with it (below). The plan, the realism measures and progress so far are in `docs/simulator_plan.md`.
 
 ```
 pip install -e ".[dev,sim]"
@@ -387,6 +387,20 @@ python -m scrimmage teams        # each team's habits (pass rates, no-huddle use
 ```
 
 Each team plays its own habits: how much it passes over the league in the same situation (on early downs, in the red zone, on third and fourth downs, and at the end of each half), how often it goes without a huddle, and how fast it snaps, huddled or not. How often it goes for it on fourth down and goes for two after a touchdown is its head coach's habit with that team: it lasts from season to season, does not follow the coach to another team, and is not inherited by the next coach. Each game it also draws a game plan that moves its pass rate, as real teams' pass rates move from game to game. It lines up as it does, too: how often it is in the shotgun, uses play-action and puts each personnel grouping on the field. Each snap picks its look first and then a real play of that look, since looks change how plays turn out (a play-action dropback gains about a yard more than another in the same situation). How its dropbacks end is a habit too: how often it is sacked, scrambles, throws at or behind the line and throws 20 yards or more. A dropback picks its ending among the real plays of its look, and then a play that ended that way. Its strength on runs is its own as well: how much better its runs turn out than the engine plays them from its betting line, and how much worse the runs against its defence. Each comes from where the team's real runs rank among the real runs the engine would draw for them, shrunk toward the league by how much teams really differ, and the line still sets how much each team scores. Play-action and personnel come from nflverse's FTN charting and participation data (`python scripts/fetch_nflverse.py 2021 2026 participation ftn`); a season not yet published plays the head coach's habits with the team from earlier seasons. `teams` replays each half of every 2021-26 season with the habits measured on the other half (a coach's fourth-down and two-point habits on all of the coach's other games with the team), and reports how much of each real team's lasting habits the simulated games reproduce.
+
+### Scrimmage on a slate
+
+```
+ffsim simulate projections.csv --dk DKEntries.csv --engine scrimmage                  # the week found from the schedule
+ffsim simulate projections.csv --dk DKEntries.csv --engine scrimmage --week 2026-15
+ffsim replay                                                                           # every simulator against real finishes, week by week
+```
+
+`--engine scrimmage` plays the slate's games snap by snap from earlier games only, as the walk-forward test plays a past week (below). It writes `simulation.npz` and `simulation_report.csv` as the other engines do, and each game's line, simulated points and chance of a home win beside the moneyline's in `simulation_games.csv`. It finds the week whose games hold the slate's in the nflverse schedule (`--week` names it; `python scripts/fetch_nflverse.py 2016 2026` keeps the schedule, rosters and play-by-play current), matches each player to their NFL player ID on the week's roster, fits each player's share of the ball to their projection and centres their points on it. A player projected at 0 is out. A player the week's games can't place takes the default simulator's draws, and the run names them; one no roster has yet plays as a player with no games behind them. The games are played in batches on every core (`--workers`). The report adds each player's 99th percentile, Scrimmage's own average before the share fit and before centring, and what drew them. On 13 December's slate (12 games) 10,000 slates took 3.6 minutes on the 4-core cloud machine (50,000 about 9), with 2.6 GB at the peak. The weekly run doesn't use it yet (`docs/simulator_plan.md`, phase 7).
+
+`ffsim replay` tests every simulator on how lineups really finished. For each played week with ETR's projections kept in `data/raw/projections`, each simulator simulates the slate from what was known before the week (quarterback links and team spreads from earlier games, the hybrid's profile fitted on earlier seasons, Scrimmage from earlier games). Each then grades two sets of lineups as `ffsim grade` does: a sample of the contest's real lineups where its final standings are in `data/raw/contests` (your own entries left out), and lineups drawn from the weekly run's field, each finishing where its real points place it among another drawn field. It reports how each simulator's top fifth and top 2% of lineups finished (top-1% rate and ROI), the log score of its top-1% and cash chances over every lineup against a constant chance, and where two simulators disagree, with standard errors from the differences between weeks. A week takes 10-12 minutes at 20,000 slates and 20,000 lineups of each set; weeks already replayed are kept in `out/replay` and not redone.
+
+On weeks 10 to 14 of 2026 (drawn lineups) and 6 December's real lineups, no simulator's top-1% chances beat giving every lineup the week's real rate. Each simulator's top fifth finished in the top 1% about as often as all the lineups did, or less: on drawn lineups default 0.89%, hybrid 1.06% and Scrimmage 0.89%, against 1.00% for all; on 6 December 0.75%, 1.07% and 0.95%, against 1.13%. On the top-1% log score Scrimmage and the hybrid each beat the default in four weeks of five and on 6 December, by about 0.3 (x1000) a week (±0.2). Where Scrimmage and the default disagreed on 6 December, lineups only Scrimmage rated in its top fifth finished in the top 1% 1.33% of the time, against 0.74% for those only the default did, and held less ownership. One real week and five drawn ones can't separate the simulators. Each week played adds one, and the final 13 December and November standings would add real weeks.
 
 ## Testing the simulators on past weeks
 
@@ -494,9 +508,7 @@ pytest
 
 ## Not built yet
 
-- Checking the field against real contest results (DraftKings lets entrants download a contest's standings, which list every lineup).
 - Fetching projections on a schedule and reporting changes automatically.
-- A DraftKings upload file (needs DraftKings player IDs).
 - Showdown slates and FanDuel.
 
 ## Layout

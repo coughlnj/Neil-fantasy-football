@@ -41,12 +41,16 @@ ffsim field-check data/raw/contests/2026-12-06_198386147.csv
 ffsim field-check --ownership-only data/raw/contests/*.csv
                                              # ETR's ownership misses on every week, and the
                                              # shaking fitted to them (phase 6 step 2)
+ffsim replay --out out/replay                # every simulator's grades against real finishes, on
+                                             # every played week with ETR's projections (phase 7;
+                                             # 10-12 minutes a week)
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
 pytest tests/test_describe.py                # descriptions: read and written back in the official style
 pytest tests/test_playbyplay.py              # play-by-play files: written in nflverse's columns, read back
 pytest tests/test_fieldcheck.py              # the field check: real fields read onto their slates
+pytest tests/test_replay.py                  # Scrimmage on a slate, and the contest replays
 ```
 
 `check` fits the models and replays every 2025–26 regular-season game twice, each
@@ -132,6 +136,14 @@ well (against the slate's best lineup), by kind of entrant, and how each entrant
 go together, and has a classifier tell real lineups from simulated ones. Then it scores both
 fields' payout lines on the week's real points and on simulated slates, and grades the
 user's entries and a sample of real lineups against each (see phase 6).
+
+`ffsim replay` puts every simulator to the test that counts (phase 7, `ffsim/replay.py`). For
+each played week with ETR's projections kept, each simulator simulates the slate from what was
+known before the week and grades lineups as the weekly run does. Each lineup's real finish
+then scores the grades: real lineups where the contest's final standings are kept, and lineups
+drawn from the weekly run's field. It reports each simulator's top fifth and top 2% (how often
+they finished in the top 1%, and their ROI), the log score of its top-1% and cash chances
+against a constant chance, and where two simulators disagree (see phase 7).
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -8090,19 +8102,153 @@ between weeks. A few weeks settle little; each week played adds one.
 
 The phase has four steps, fixed now. What the measure shows beyond them goes to the known gaps.
 
-1. **Scrimmage in `ffsim simulate`, and the measure.** `ffsim simulate --engine scrimmage`
-   plays a projections file's slate and writes `simulation.npz` and `simulation_report.csv`
-   as the other engines do.
-   - It finds the season and week from the slate's games in the schedule (or `--week`).
-   - It matches players as the walk-forward's real slates do (`real_slate`) and plays only the
-     slate's games, from games before the week.
-   - A player ETR projects at 0 is out and gets no ball. A player the games can't place takes
-     the default simulator's draws, and the run names them.
-   - The games are played in batches on every core, so memory stays bounded.
-   - The report adds Scrimmage's own average for each player before centring.
+1. **Scrimmage in `ffsim simulate`, and the measure.** Done. `ffsim simulate --engine scrimmage`
+   plays a projections file's slate and writes `simulation.npz` and `simulation_report.csv` as
+   the other engines do, with each game in `simulation_games.csv`. `ffsim replay` grades
+   lineups with each simulator and scores the grades on how the lineups really finished. On the
+   baseline no simulator's top-1% chances beat a constant chance yet. Scrimmage's and the
+   hybrid's beat the default's by about 0.3 (x1000) a week, 1.2 and 1.6 standard errors.
 
-   `ffsim replay` (above) runs the default, the hybrid and Scrimmage on 6 December's real
-   lineups and on drawn lineups for weeks 10 to 14, for the baseline.
+   - **The engine** (`ffsim/scrimmage_engine.py`).
+     - The week is the regular-season week whose games hold most of the slate's
+       (`slate_week`; between weeks holding as many, the one nearest the slate's kickoff day),
+       or `--week SEASON-WEEK`.
+     - Players are matched to their NFL player IDs on the week's roster as the walk-forward's
+       real slates are (`slate_ids`; `walkforward.real_slate` now uses it too). A player no
+       roster has yet plays as one with no games behind them.
+     - A player projected at 0 is out: left out of the games (`Season.play(out=...)`) and
+       scored 0. A player listed Out or Doubtful whom the slate has still plays, as before.
+     - A player the games can't place takes the default simulator's draws, and the run names
+       them. On 6 December that was AJ Dillon (projected 1.0, 0% owned): DraftKings still
+       listed him with CAR, and the week's roster had him on PHI.
+     - The games are played in batches of 2,500 (`scrimmage.slates.BATCH`), each batch with a
+       seed of its own, in worker processes started once a run (`play_pool`). Each worker
+       holds the season's game model and quality map (24 MB pickled). The share fit's rounds
+       play on the workers too. The first batch keeps the run's seed, so a run of one batch on
+       one core plays as before: on 13 December (200 plays) its draws were the same.
+     - The report adds each player's 99th percentile, Scrimmage's own average before the share
+       fit (`scrimmage_start`) and before centring (`scrimmage_own`), and what drew them
+       (`drawn_by`).
+     - On 13 December (12 games, 336 players) 10,000 slates took 3.6 minutes on four cores:
+       1.8 to ready the season, then 0.6 to fit the shares and 1.2 to play. 50,000 would take
+       about 9 (step 2). The peak was 2.6 GB over six processes. Each player's simulated mean
+       came within 0.09 points of their projection. The home sides' chances of winning came
+       within 0.020 of the moneylines' on average (0.048 at most), and each side's points 0.3
+       above its implied total.
+   - **The measure** (`ffsim/replay.py`).
+     - `ffsim replay` replays every played week with a projections file (its last version)
+       and keeps each week's lineups and grades (`out/replay/SEASON-WEEK.csv.gz`). A week kept
+       isn't replayed again; the summary is taken over all of them.
+     - Each simulator sees only what was known before the week, as in the walk-forward:
+       - the default and the hybrid: each quarterback's links from starts before the week,
+         and team spreads from earlier seasons;
+       - the hybrid: its profile fitted on earlier seasons (the saved profile takes in 2026 to
+         week 12, so it would see the weeks replayed);
+       - Scrimmage: games before the week.
+     - Each simulator grades the week's lineups on 20,000 slates of its own as `ffsim grade`
+       does (`grade_lineups`): against the weekly run's four shaken fields, prizes calibrated
+       to the rake. Every simulator meets the same fields.
+     - Real finishes (`finish`):
+       - a real lineup finishes in its own place among the contest's entries, ties sharing
+         the prizes they cover;
+       - a drawn lineup finishes among 118,849 other drawn ones, as the grader places a lineup
+         among its sampled field. The drawn lineups and their field are one draw of the weekly
+         run's field: fitting a field to its ownership takes about 135 seconds however many
+         lineups it then has.
+     - The real set leaves out the user's entries and the 0.8% of lineups holding a player the
+       projections don't have.
+     - The summary (`summary`): each measure by week, set and simulator; their mean over the
+       weeks with a standard error from the weeks; each simulator against the default, week by
+       week; and where two disagree (`disagreements`).
+   - **Results.** Weeks 10 to 14 of 2026 with drawn lineups, and 6 December's real ones; 20,000
+     slates and 20,000 lineups of each set a week; the Flea Flicker's prizes.
+     - Each simulator (mean ± se over the five drawn weeks):
+
+       | | Drawn: default | Hybrid | Scrimmage | Real, 6 Dec: default | Hybrid | Scrimmage |
+       |-|------:|------:|------:|------:|------:|------:|
+       | Every lineup: top 1% (%) | 1.00 ± 0.03 | | | 1.13 | | |
+       | Top fifth: top 1% (%) | 0.89 ± 0.22 | 1.06 ± 0.21 | 0.89 ± 0.23 | 0.75 | 1.07 | 0.95 |
+       | Top 2%: top 1% (%) | 0.70 ± 0.25 | 1.05 ± 0.40 | 0.80 ± 0.34 | 0.50 | 0.50 | 0.75 |
+       | Every lineup: ROI (%) | −34.1 ± 8.6 | | | −22.3 | | |
+       | Top fifth: ROI (%) | −37.7 ± 12.5 | −33.1 ± 11.9 | −36.8 ± 12.5 | −49.4 | −44.1 | −42.8 |
+       | Log score gain, top 1% (x1000) | −0.80 ± 0.55 | −0.48 ± 0.60 | −0.53 ± 0.57 | −2.13 | −1.58 | −1.26 |
+       | Predicted top 1% (%) | 1.13 | 1.12 | 1.12 | 1.09 | 1.11 | 1.10 |
+       | Log score gain, cash (x1000) | 8.2 ± 13.9 | 7.7 ± 14.2 | 9.0 ± 12.5 | −21.4 | −20.3 | −17.4 |
+
+     - Against the default, week by week:
+
+       | | Hybrid, drawn | Scrimmage, drawn | Hybrid, real | Scrimmage, real |
+       |-|------:|------:|------:|------:|
+       | Top fifth: top 1% (points of %) | +0.17 ± 0.05 | −0.00 ± 0.09 | +0.32 | +0.20 |
+       | Top fifth: ROI (points) | +4.7 ± 2.5 | +1.0 ± 3.4 | +5.3 | +6.7 |
+       | Log score gain, top 1% (x1000) | +0.32 ± 0.20 | +0.27 ± 0.23 | +0.55 | +0.87 |
+       | Log score gain, cash (x1000) | −0.50 ± 0.83 | +0.86 ± 1.43 | +1.11 | +4.02 |
+
+     - The top-1% log score gain (x1000) by week:
+
+       | | Week 10 | 11 | 12 | 13 | 14 | 13, real |
+       |-|------:|------:|------:|------:|------:|------:|
+       | Default | +0.76 | −0.50 | −1.07 | −2.63 | −0.58 | −2.13 |
+       | Hybrid | +1.31 | −0.03 | −1.55 | −2.04 | −0.12 | −1.58 |
+       | Scrimmage | +1.46 | −1.00 | −1.06 | −1.90 | −0.18 | −1.26 |
+
+     - No simulator's chances of a top-1% finish beat giving every lineup the week's real
+       rate, which the constant knows beforehand. The chances also run high on drawn lineups
+       (1.12% against 1.00%). The shaken fields are easier to beat than the field the lineups
+       came from: the prizes' calibration takes that lift out (README, "Reading the ROI
+       numbers"), but the finish rates keep it, and it costs every simulator's score about
+       alike. On real lineups the chances sit near the real rate (1.09–1.11% against 1.13%).
+     - Every simulator's top fifth finished top 1% less often than the real lineups it chose
+       from on 6 December (0.75–1.07% against 1.13%), and on drawn lineups about as often
+       (0.89–1.06% against 1.00%). The grades follow real points weakly (rank correlation 0.10
+       to 0.15), and projection and ownership strongly (0.57 to 0.73 and 0.44 to 0.58).
+     - Scrimmage and the hybrid each beat the default's log score in four drawn weeks of five,
+       and on 6 December. The hybrid's top fifth finished top 1% more often than the default's
+       in four drawn weeks and level in the fifth (+0.17 ± 0.05 points); Scrimmage's didn't
+       (−0.00 ± 0.09).
+     - The simulators agree on most lineups. The rank correlation of their grades is 0.81 for
+       the default and hybrid, 0.73 for the default and Scrimmage, and 0.67 for the hybrid and
+       Scrimmage on drawn lineups (0.80, 0.85 and 0.72 on real ones). Where they disagree on 6
+       December, lineups only Scrimmage rated in its top fifth finished top 1% 1.33% of the
+       time, against 0.74% for those only the default did (1,355 lineups each). They held less
+       ownership (124.7% against 136.7%) and a lower projection (134.0 against 136.5). The
+       hybrid's split alike (1.42% against 0.58%). On drawn lineups Scrimmage's split with the
+       default came out even (0.91% each), and the hybrid's own picks did best (1.30% against
+       0.81%).
+     - One week of real standings and five drawn ones settle little: the simulators differ by a
+       standard error or two. Step 4 takes the verdict on every week on hand by then.
+   - **Speed and tests.**
+     - The baseline took 61 minutes on four cores: 10 to 12 minutes a week, the first 17 with
+       the test suite running beside it. Most of a week goes to fields: the weekly run's five
+       (four shaken and the projected one) and the drawn one. Scrimmage's 20,000 slates took 2.4
+       to 3 minutes a week (4.2 beside the suite), and readying 2026 for it 1.7 once. Peak
+       memory was 5.7 GB.
+     - `tests/test_slates.py` has 2 new tests: batches played in worker processes come out as
+       the same batches played here (the first as a run of its size, the second not a copy);
+       and a player in `out` sits while a listed-injured player on the slate plays.
+     - `tests/test_replay.py` (new, 8 tests):
+       - a week as SEASON-WEEK; a slate's week from a made-up schedule (the most games, then
+         the nearest day, a playoff game not counted); the kickoff day;
+       - the engine's bookkeeping around a stand-in season: a new player's ID, a player
+         projected at 0 out (even one the games can't place), and the default's draws
+         for a team not in the games;
+       - finishes in a whole contest (the prizes add up to the pool, three tied for first
+         sharing theirs) and among a drawn field (as `Contest.expected_payout`);
+       - the log score;
+       - the summary on two made-up weeks, an oracle against a simulator with no idea: top
+         fifth and top 2%, a log-score gain of 0 for the constant, the paired difference and
+         its se, the disagreements;
+       - standings files by week;
+       - `ffsim replay`'s summary from weeks already kept.
+     - The full suite passes (289 tests).
+   - **What's left.**
+     - Real standings for one week. The final 13 December standings and November's will add
+       real weeks when they come; each week played adds a drawn one.
+     - The finish rates aren't calibrated for the shaken fields' lift. It costs each simulator
+       about alike, and step 4 compares simulators with each other.
+     - A slate player whose slate team isn't their roster team takes the default's draws (AJ
+       Dillon on 6 December).
+     - Scrimmage's speed is step 2's.
 2. **As many slates as the weekly run needs.** At 50,000 slates twice, Scrimmage would add
    over an hour on one core. The options measured:
    - fewer plays of each game, combined into slates: a slate's games are played independently,
