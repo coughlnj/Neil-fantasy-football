@@ -26,7 +26,8 @@ and for each week uses nothing from that week or after it:
 slate team in them, with their lines: from the play-by-play once played, else from the
 schedule) and returns each slate player's DraftKings points in each game (an array of len(slate)
 by n: the players of one game share its draws) and one row per game with each side's simulated
-points and the home side's chance of winning, beside the moneyline's.
+points and the home side's chance of winning, beside the moneyline's. Since the games are played
+independently, fewer plays of each can be dealt out into the n slates (`plays`; deal).
 """
 from __future__ import annotations
 
@@ -60,6 +61,7 @@ SEED_SHARE = 0.25        # of their position's usual, for a slate player the gam
 DST_FLOOR = -4.0         # the fewest DraftKings points a defence can score
 TEAM_SD = 0.10           # each team's shared draw on its players' centred points (phase 4 step 3; team_draw)
 BATCH = 2500             # plays of each game at once when a week is played in batches (play's batch)
+DEAL_PARTS = 10          # runs of slates dealt from plays of their own (deal)
 
 
 def canon(teams) -> pd.Series:
@@ -166,6 +168,48 @@ def play_chunk(model: M.GameModel, qmap: T.QualityMap, season: int, week: int, k
 _WORKER: dict = {}       # in a worker process: the season's game model and quality map (play_pool)
 
 
+def game_rows(slate: pd.DataFrame, games: pd.DataFrame) -> np.ndarray:
+    """Each slate row's game: its team's row in `games`, or -1 for a team without one."""
+    at = {}
+    for i, (home, away) in enumerate(zip(canon(games["home_team"]), canon(games["away_team"]))):
+        at[home] = at[away] = i
+    return np.array([at.get(team, -1) for team in canon(slate["team"])], dtype=np.int64)
+
+
+def deal(scores: np.ndarray, game: np.ndarray, n: int, rng: np.random.Generator, parts: int = DEAL_PARTS) -> np.ndarray:
+    """n slates from k plays of each game (`scores`: the slate's rows by k; `game`, each row's
+    game as game_rows gives it). Each game's plays are dealt out in an order of its own, each
+    play to about n / k slates, so a slate's games come from different plays while each game's
+    players still share every play. A slate's games are played independently, so the slates
+    hold the games as playing them n times would; only slates sharing a play of a game aren't
+    independent. The slates are dealt in `parts` runs, each from its own share of the plays,
+    so slates far apart share none (ffsim lineups searches for lineups on the last fifth of
+    the slates and grades them on the rest). Rows without a game are left at 0."""
+    k = scores.shape[1]
+    parts = max(1, min(parts, k, n))
+    cut_slates, cut_plays = n * np.arange(parts + 1) // parts, k * np.arange(parts + 1) // parts
+    out = np.zeros((len(scores), n), dtype=scores.dtype)
+    for g in np.unique(game[game >= 0]):
+        rows = np.flatnonzero(game == g)
+        order = np.empty(n, dtype=np.int64)
+        for p in range(parts):
+            size, first, m = cut_slates[p + 1] - cut_slates[p], cut_plays[p], cut_plays[p + 1] - cut_plays[p]
+            order[cut_slates[p]:cut_slates[p + 1]] = first + np.concatenate(
+                [rng.permutation(m) for _ in range(-(-size // m))])[:size]
+        out[rows] = scores[rows][:, order]
+    return out
+
+
+def slate_key(slate: pd.DataFrame, out=()) -> str:
+    """What a slate's share fit depends on, as a key: its players, teams, positions and
+    projections, and the players held out."""
+    import hashlib
+
+    cols = [c for c in ("gsis_id", "team", "position", "mean") if c in slate]
+    text = slate[cols].to_csv(index=False) + "|" + ",".join(sorted(map(str, out)))
+    return hashlib.sha1(text.encode()).hexdigest()
+
+
 def _start_worker(blob: bytes) -> None:
     import pickle
 
@@ -198,6 +242,7 @@ class Season:
         self.fit_rounds, self.fit_sims = FIT_ROUNDS, FIT_SIMS          # the share fit's (fit)
         self.team_sd = TEAM_SD                                          # the team draw's (team_draw)
         self.batch, self.pool, self.unplaced = None, None, None          # play's
+        self.fits: dict = {}            # share fits kept for later runs of the same slate (play)
         started = time.time()
         self.season, self.seed = season, seed
         back = max(fit_seasons, USAGE_SEASONS)
@@ -416,7 +461,8 @@ class Season:
 
     # ------------------------------------------------------------------------------- playing
     def play(self, week: int, slate: pd.DataFrame, n: int, seed: int = 0, log=lambda msg: None,
-             centre: bool | None = None, workers: int = 1, batch: int | None = None, out=()):
+             centre: bool | None = None, workers: int = 1, batch: int | None = None, out=(),
+             plays: int | None = None, fit_seed: int | None = None):
         """Each slate player's DraftKings points in n plays of each of the slate's games
         (len(slate) by n), and one row per game (see the module's docstring). With centre (by
         default, when the slate has projections: a `mean` column), each slate player's shares are
@@ -425,9 +471,15 @@ class Season:
         player's projection and simulated averages. With `batch`, the games are played that many
         times at once (bounding memory), each batch with a seed of its own; with `workers` above 1,
         in as many worker processes (play_pool). Players in `out` (NFL player IDs) don't play.
-        self.unplaced marks the slate players the week's games don't have (left at 0)."""
+        self.unplaced marks the slate players the week's games don't have (left at 0).
+
+        With `plays` below n, each game is played only that many times and its plays are dealt
+        out to the n slates (deal), before the centring and the team draw, which every slate
+        draws afresh. The share fit is seeded by fit_seed (by default the run's seed) and kept
+        (self.fits): a later run of the same slate with the same fit seed uses it again."""
         started = time.time()
         self.batch = batch
+        k = n if not plays or plays >= n else int(plays)
         self.pool = play_pool(self.model, self.qmap, workers) if workers > 1 else None
         try:
             games = self.week_games(week, slate)
@@ -438,19 +490,29 @@ class Season:
             centre = "mean" in slate if centre is None else centre
             self.report = None
             if centre:
-                frame, self.report = self.fit(week, slate, games, style, frame, shifts, rounds=self.fit_rounds,
-                                              n=self.fit_sims, seed=seed)
-                log(f"{self.season} week {week}: shares fitted ({time.time() - started:.0f}s)")
-            scores, rows = self._play(week, slate, games, style, frame, shifts, n, seed, log=log)
+                fit_seed = seed if fit_seed is None else int(fit_seed)
+                key = (week, slate_key(slate, out), self.fit_rounds, self.fit_sims, fit_seed)
+                if key in self.fits:
+                    log(f"{self.season} week {week}: shares as fitted for an earlier run (fit seed {fit_seed})")
+                else:
+                    self.fits[key] = self.fit(week, slate, games, style, frame, shifts, rounds=self.fit_rounds,
+                                              n=self.fit_sims, seed=fit_seed)
+                    log(f"{self.season} week {week}: shares fitted ({time.time() - started:.0f}s)")
+                frame, report = self.fits[key]
+                self.report = report.copy()
+            scores, rows = self._play(week, slate, games, style, frame, shifts, k, seed, log=log)
         finally:
             if self.pool is not None:
                 self.pool.shutdown()
             self.pool = None
+        if k < n:
+            scores = deal(scores, game_rows(slate, games), n, np.random.default_rng([seed, self.season, week, 4]))
         if centre:
             scores = self.centre_points(scores, slate)
             scores = team_draw(scores, canon(slate["team"]).to_numpy(), slate["position"].to_numpy(),
                                np.random.default_rng([seed, self.season, week, 3]), self.team_sd)
-        log(f"{self.season} week {week}: {len(games)} games played {n} times ({time.time() - started:.0f}s)")
+        dealt = f", dealt into {n} slates" if k < n else ""
+        log(f"{self.season} week {week}: {len(games)} games played {k} times{dealt} ({time.time() - started:.0f}s)")
         return scores, rows
 
     def fit(self, week: int, slate: pd.DataFrame, games: pd.DataFrame, style: pd.DataFrame, frame: pd.DataFrame,

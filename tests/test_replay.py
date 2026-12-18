@@ -52,8 +52,9 @@ class StubSeason:
     def __init__(self, also: int):
         self.also = also
 
-    def play(self, week, slate, n, seed=0, log=None, workers=1, batch=None, out=()):
-        self.seen = {"week": week, "ids": list(slate["gsis_id"]), "out": set(out), "n": n, "seed": seed}
+    def play(self, week, slate, n, seed=0, log=None, workers=1, batch=None, out=(), plays=None, fit_seed=None):
+        self.seen = {"week": week, "ids": list(slate["gsis_id"]), "out": set(out), "n": n, "seed": seed,
+                     "plays": plays, "fit_seed": fit_seed}
         self.unplaced = (slate["team"] == "H02").to_numpy() | (np.arange(len(slate)) == self.also)
         scores = np.full((len(slate), n), 7.0, dtype=np.float32)
         scores[self.unplaced] = 0.0
@@ -74,8 +75,9 @@ def test_scrimmage_engine_keeps_the_books(tmp_path, monkeypatch):
         gsis_id=[None if i == new else f"id{i}" for i in range(len(p))]))
     stub, logs = StubSeason(also=out), []
     scores, report, _ = E.simulate_scrimmage(players, settings, 40, seed=3, week=(2026, 14), season_sim=stub,
-                                             log=logs.append)
+                                             plays=20, fit_seed=5, log=logs.append)
     assert stub.seen["week"] == 14 and stub.seen["n"] == 40 and stub.seen["seed"] == 3
+    assert stub.seen["plays"] == 20 and stub.seen["fit_seed"] == 5
     assert stub.seen["ids"][new] == f"slate:{new}"
     assert stub.seen["out"] == {f"id{out}"}
     assert (scores[out] == 0).all() and report.loc[out, "drawn_by"] == "out (projected 0)"
@@ -87,6 +89,50 @@ def test_scrimmage_engine_keeps_the_books(tmp_path, monkeypatch):
     assert (scores[rest] == 7.0).all() and (report.loc[rest, "drawn_by"] == "scrimmage").all()
     assert report.loc[rest, "sim_mean"].eq(7.0).all()
     assert any("week 14 of 2026" in m for m in logs)
+    E.simulate_scrimmage(players, settings, 40, seed=3, week=(2026, 14), season_sim=stub, log=logs.append)
+    assert stub.seen["plays"] == E.PLAYS and stub.seen["fit_seed"] is None
+
+
+def test_a_season_readied_once_a_process(monkeypatch):
+    """The season Scrimmage readies is kept for the process's later runs, one season at a time."""
+    import scrimmage.slates
+
+    made = []
+
+    class Readied:
+        def __init__(self, season, pbp_dir, nflverse_dir, seed=0, log=None):
+            made.append((season, seed))
+
+    monkeypatch.setattr(scrimmage.slates, "Season", Readied)
+    monkeypatch.setattr(E, "_SEASON", {})
+    first = E.season_for(2026, "pbp", "nflverse", 1, log=print)
+    assert E.season_for(2026, "pbp", "nflverse", 2, log=print) is first
+    E.season_for(2025, "pbp", "nflverse", 3, log=print)
+    assert made == [(2026, 1), (2025, 3)] and len(E._SEASON) == 1
+
+
+def test_simulate_takes_scrimmages_options(tmp_path, monkeypatch):
+    """`ffsim simulate --engine scrimmage` hands its plays and fit seed to Scrimmage."""
+    from ffsim.cli import main
+
+    path = tmp_path / "projections.csv"
+    sample_slate(games=2, seed=1).to_csv(path, index=False)
+    seen = {}
+
+    def played(players, settings, n, seed, pbp_dir, nflverse_dir, week=None, workers=None, plays=None,
+               fit_seed=None, log=print):
+        seen.update(n=n, seed=seed, week=week, plays=plays, fit_seed=fit_seed)
+        report = players[["name", "mean"]].assign(drawn_by="scrimmage", sim_mean=players["mean"])
+        games = pd.DataFrame({"home": ["A01"], "away": ["H01"], "spread_line": [0.0], "total_line": [44.0],
+                              "sim_home_pts": [22.0], "sim_away_pts": [22.0], "sim_home_win": [0.5],
+                              "ml_home_win": [0.5]})
+        return np.zeros((len(players), n), dtype=np.float32), report, games
+
+    monkeypatch.setattr(E, "simulate_scrimmage", played)
+    main(["simulate", str(path), "--engine", "scrimmage", "--sims", "30", "--plays", "10", "--fit-seed", "9",
+          "--seed", "4", "--week", "2026-14", "--out", str(tmp_path / "out")])
+    assert seen == {"n": 30, "seed": 4, "week": (2026, 14), "plays": 10, "fit_seed": 9}
+    assert (tmp_path / "out" / "simulation.npz").exists()
 
 
 def test_finish_in_the_contest_and_among_a_drawn_field():

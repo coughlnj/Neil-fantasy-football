@@ -8,7 +8,11 @@ A projections file's slate is played as the walk-forward test plays a real one
   (slate_ids); a player the rosters don't have yet plays as one with no games behind them;
 - Scrimmage plays the slate's games from games before the week (scrimmage.slates.Season): each
   player's shares fitted to their projection, their points centred on it and each team's drawn
-  together, in batches on every core;
+  together, in batches on every core. Each game is played PLAYS times at most and its plays dealt
+  out into the slates (scrimmage.slates.deal): on 13 December's slate, 50,000 slates dealt from
+  25,000 plays graded lineups as 50,000 slates of their own did, in three fifths of the time;
+- a season readied once is kept for the process's later runs (season_for), and with it each
+  slate's share fit (by its fit seed): the weekly run's second run reuses both;
 - a player the projections put at 0 is out: left out of the games, scoring 0;
 - a player whose team isn't in the week's games (a game with no line yet) takes the default
   simulator's draws, and the run names them.
@@ -21,6 +25,8 @@ import numpy as np
 import pandas as pd
 
 from .simulate import simulate_slate
+
+PLAYS = 25000           # plays of each game a run deals out into its slates, at most (Scrimmage plan, phase 7 step 2)
 
 
 def parse_week(text: str) -> tuple[int, int]:
@@ -79,18 +85,39 @@ def slate_ids(players: pd.DataFrame, season: int, week: int, nflverse_dir: str =
     return slate
 
 
+_SEASON: dict = {}      # the scrimmage.slates.Season readied in this process (season_for)
+
+
+def season_for(season: int, pbp_dir: str, nflverse_dir: str, seed: int, log=print):
+    """The season's scrimmage.slates.Season, readied with `seed` (its quality map's) the first
+    time a run in this process asks for it, and kept for the later ones. One season at a time:
+    a Season holds about a gigabyte."""
+    from scrimmage.slates import Season
+
+    key = (season, os.path.abspath(pbp_dir), os.path.abspath(nflverse_dir))
+    if key in _SEASON:
+        log(f"Scrimmage: {season} as readied earlier in this run.")
+    else:
+        _SEASON.clear()
+        _SEASON[key] = Season(season, pbp_dir, nflverse_dir, seed=seed, log=log)
+    return _SEASON[key]
+
+
 def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed: int | None = None,
                        pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse",
                        week: tuple[int, int] | None = None, workers: int | None = None, batch: int | None = None,
-                       season_sim=None, log=print) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
+                       season_sim=None, plays: int | None = None, fit_seed: int | None = None,
+                       log=print) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
     """Play the slate's games n_sims times with Scrimmage (see the module's docstring). Returns
     each player's DraftKings points in each (players by n_sims, in the players' order), a
     report (simulation_report.csv: each player's projection, simulated mean and range, Scrimmage's
     own averages before the share fit and before centring, and what drew them) and the games
     (each game's line, simulated points and chance of a home win beside the moneyline's).
-    `season_sim`, a scrimmage.slates.Season for the week's season, is used instead of readying
-    one."""
-    from scrimmage.slates import BATCH, Season
+    `season_sim`, a scrimmage.slates.Season for the week's season, is used instead of the
+    process's (season_for). Each game is played `plays` times (by default PLAYS), or n_sims if
+    fewer, and its plays dealt out into the n_sims slates. The share fit is seeded by fit_seed
+    (by default the run's seed); a run of the same slate with the same fit seed reuses it."""
+    from scrimmage.slates import BATCH
 
     seed = int(np.random.default_rng().integers(1 << 31)) if seed is None else int(seed)
     season, wk = week or slate_week(players, os.path.join(nflverse_dir, "games.csv"), kickoff_day(players))
@@ -105,9 +132,10 @@ def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed:
     out = skill & (slate["mean"].fillna(0.0).to_numpy() <= 0)
     if out.any():
         log("Projected at 0, so out: " + ", ".join(slate.loc[out, "name"]))
-    sim = season_sim if season_sim is not None else Season(season, pbp_dir, nflverse_dir, seed=seed, log=log)
+    sim = season_sim if season_sim is not None else season_for(season, pbp_dir, nflverse_dir, seed, log)
     scores, games = sim.play(wk, slate, n_sims, seed=seed, log=log, workers=workers or os.cpu_count() or 1,
-                             batch=batch or BATCH, out=set(slate.loc[out, "gsis_id"]))
+                             batch=batch or BATCH, out=set(slate.loc[out, "gsis_id"]),
+                             plays=PLAYS if plays is None else plays, fit_seed=fit_seed)
     scores[out] = 0.0
     unplaced = sim.unplaced & ~out
     drawn_by = np.where(out, "out (projected 0)", "scrimmage")

@@ -8249,16 +8249,141 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
      - A slate player whose slate team isn't their roster team takes the default's draws (AJ
        Dillon on 6 December).
      - Scrimmage's speed is step 2's.
-2. **As many slates as the weekly run needs.** At 50,000 slates twice, Scrimmage would add
-   over an hour on one core. The options measured:
-   - fewer plays of each game, combined into slates: a slate's games are played independently,
-     so 10,000 plays of each make many more than 10,000 slates;
-   - one share fit for both runs;
-   - every core.
+2. **As many slates as the weekly run needs.** Done. Each game is played 25,000 times and its
+   plays are dealt out into the 50,000 slates. The weekly run's second run reuses the first's
+   season and share fit. On 13 December's slate the two runs took 9.2 minutes on four cores.
+   On one core, with slates all their own and a season and fit for each, they would take
+   about 55 (from the time a game takes). Measured against a second run of 50,000 slates of
+   their own, the dealt slates moved the grades of the same lineups, and the portfolio
+   picked, no further. The shared fit didn't flatter the fresh grade.
 
-   Each option is judged by how far it moves the grades of the same lineups, and the
-   portfolio picked, from those on 50,000 slates of their own. The aim is Scrimmage's two runs
-   in about a quarter of an hour on four cores.
+   - **The options** (`scrimmage/slates.py`, `ffsim/scrimmage_engine.py`).
+     - Fewer plays, dealt out (`Season.play(plays=...)`, `deal`). Each game is played that
+       many times, and each slate takes one play of each game. Every game's plays are dealt
+       in an order of their own, each play to about n / plays slates. A game's players keep
+       sharing every play, and a slate's games come from different plays. Scrimmage plays a
+       slate's games independently, so the slates hold the games as playing them n times
+       would; only slates sharing a play of a game aren't independent. The centring and the
+       team draw come after the dealing, each slate drawing its own.
+     - The slates are dealt in tenths, each from its own tenth of the plays (`DEAL_PARTS`).
+       `ffsim lineups` searches for lineups on the last fifth of the slates and grades them
+       on the rest, so those two parts share no plays.
+     - `ffsim simulate --plays N`: 25,000 by default (`scrimmage_engine.PLAYS`), or as many as
+       `--sims` for slates all their own. A run of 25,000 slates or fewer, like the replay's
+       20,000, plays as before.
+     - One share fit. The fit is seeded by `--fit-seed` (by default the run's `--seed`) and
+       kept for later runs of the same slate in the process (`Season.fits`).
+     - One season. Once readied, a season is kept for the process's later runs
+       (`season_for`; one season at a time, about a gigabyte). The weekly run's second run
+       saves the 1.8 minutes of readying and the 0.5 of fitting. Step 3 gives the fresh run
+       the pick's seed as its fit seed.
+     - Every core, as step 1 built it (`--workers`): a game takes about 0.65 ms on four cores
+       against 2.4 on one.
+   - **The measure.** 13 December's last projections (`2026-12-13_v5.csv`, Large Field
+     ownership; 12 games, 336 players), 50,000 slates in each run:
+     - A and B: slates all their own, seeds 1 and 2 (the seed-to-seed yardstick);
+     - C25, C10 and C5: dealt from 25,000, 10,000 and 5,000 plays of each game;
+     - F: fresh slates on a season and share fit of their own (seed 6);
+     - Fs: the same plays as F, on A's season and fit.
+
+     The same lineups were graded on each run as `ffsim grade` grades them, against one field.
+     They were 20,000 lineups drawn from the weekly run's field, and the five portfolios
+     `ffsim lineups` picked on A, B and the three C runs. The portfolios used the weekly run's
+     options: 150 lineups, 65% exposure, overlap 7, one seed.
+   - **Results.**
+     - The 20,000 drawn lineups' grades, against A's (B is a second run of slates their own):
+
+       | | B | C25 | C10 | C5 | Fs | F |
+       |-|------:|------:|------:|------:|------:|------:|
+       | Rank correlation of adjusted ROI | 0.824 | 0.830 | 0.815 | 0.816 | 0.823 | 0.821 |
+       | Spread of the difference (points) | 17.3 | 17.1 | 17.9 | 17.6 | 17.4 | 17.3 |
+       | Top fifth kept (%) | 70.7 | 71.2 | 70.4 | 70.5 | 70.7 | 69.7 |
+       | Top 2% kept (%) | 55.8 | 54.8 | 53.5 | 54.5 | 56.0 | 55.5 |
+       | Rank correlation of top-1% rate | 0.991 | 0.991 | 0.991 | 0.990 | 0.992 | 0.991 |
+       | Noise: adjusted ROI, top 1%, cash | 1 | 0.96, 1.15, 1.10 | 1.14, 1.10, 1.26 | 1.08, 1.32, 1.46 | 1.02, 0.86, 0.97 | 1.00, 1.08, 1.16 |
+
+     - The noise row is each run's own variance in the grades, over that of a run of slates
+       their own. A run's variance comes from the spread of its difference from A; a run of
+       slates their own has half the variance of B's difference from A. Fs and F are slates
+       of their own too, so they show the measure's precision: within about 0.15 of 1.
+       - C25's slates grade as slates their own do (like 44,000 to 52,000 of them).
+       - C10's are like 40,000 to 46,000.
+       - C5's are like 34,000 to 49,000.
+     - The portfolios, against the one picked on A:
+
+       | | P_B | P_C25 | P_C10 | P_C5 |
+       |-|------:|------:|------:|------:|
+       | Lineups also in P_A | 5 | 9 | 2 | 7 |
+       | Player slots shared with P_A (%) | 85.4 | 85.2 | 86.8 | 82.6 |
+       | Quarterbacks shared with P_A (%) | 80.0 | 82.0 | 84.7 | 68.0 |
+       | Largest exposure gap with P_A (points) | 11.3 | 14.0 | 12.0 | 14.7 |
+
+     - The portfolios picked on A, B, C25 and C10 shared 85 to 87% of their player slots with
+       each other. C5's moved further: 68 to 82% of its quarterbacks shared, and exposure gaps
+       of up to 21 points.
+     - Each portfolio graded on fresh slates (F):
+
+       | | P_A | P_B | P_C25 | P_C10 | P_C5 |
+       |-|------:|------:|------:|------:|------:|
+       | Expected ROI (%) | +63.2 | +53.6 | +70.5 | +62.7 | +50.1 |
+       | Top 1% (%) | 1.82 | 1.85 | 1.92 | 1.85 | 1.79 |
+       | Cash (%) | 25.2 | 26.3 | 26.3 | 25.6 | 26.0 |
+       | ROI on Fs less ROI on F (points) | −0.9 | −4.1 | −2.1 | −2.5 | +3.4 |
+
+     - The portfolios picked on dealt slates graded within the range of those picked on slates
+       their own. C25's graded best, C10's level with A's, and C5's last, near B's.
+     - The pick moves with its slates. P_A and P_B were picked on two runs of slates their
+       own, and on each run's slates their ROI differs by 6 to 19 points.
+     - Sharing the fit and the season didn't flatter the fresh grade. P_A graded no better on
+       Fs, which shares A's fit and season, than on F, which has its own: −0.9 points of ROI
+       and +0.011 points of top 1%. The other portfolios moved by −4.1 to +3.4 and +0.002 to
+       +0.013. The drawn lineups' grades moved as far from A's on Fs as on F or B.
+     - The dealt slates keep each player's range and the links between players:
+       - each player's spread and 90th and 99th percentiles, averaged over players, came within
+         0.3% of A's in every run;
+       - a quarterback's link with their top receiver was 0.41 in every run, with the
+         opponent's top receiver 0.08, and across games 0.00.
+     - A player's 99th percentile moved 0.22 points on average between runs where only the
+       plays were new (Fs). It moved 0.31 with a new fit too (B), and 0.44 with the season's
+       quality map new as well (F). So the fit and the quality map vary more from run to run
+       than 50,000 plays do, though it doesn't show in the grades.
+   - **Speed and tests.**
+     - On 13 December, four cores:
+
+       | | Slates their own | 25,000 plays | 10,000 | 5,000 |
+       |-|------:|------:|------:|------:|
+       | A run, share fit included (s) | 426 | 249 | 120 | 87 |
+       | The weekly run's two, one season and one fit (min) | 15.5 | 9.7 | 5.4 | 4.3 |
+
+     - Readying the season takes 1.8 minutes, once a process. The share fit takes 0.5, and
+       every 1,000 plays of the 12 games about 7.5 seconds.
+     - The defaults' two runs were timed as one process: `ffsim simulate` twice, the second
+       with the first's fit seed. They took 9.2 minutes (5.7, then 3.5), with 2.7 GB at the
+       peak.
+     - Each player's mean came within 0.08 points of their projection.
+     - `tests/test_slates.py` has 3 new tests:
+       - plays dealt into slates: a game's players share each play; every play goes to as
+         many slates, give or take one; each tenth has its own plays; two games are dealt
+         independently;
+       - a week played 60 times and dealt into 150 slates: each slate of a game is one of the
+         60 plays, and the games' rows are the 60-play run's;
+       - a share fit kept for a later run with the same fit seed: played afresh on it, as a
+         run fitting with that seed would be; another seed fits again.
+     - `tests/test_replay.py` has 2 new tests and checks the default plays:
+       - a season readied once a process, one season at a time;
+       - `ffsim simulate` handing Scrimmage its plays and fit seed.
+     - The full suite passes (294 tests).
+   - **What's left.**
+     - The weekly run doesn't run Scrimmage yet. Step 3 runs it with these defaults, the
+       fresh run on the pick's fit seed.
+     - Only one slate was measured. A slate of more games plays longer, by about its games
+       over 12.
+     - The fit and the season's quality map are drawn afresh with each run's seed. Seeding
+       them by the slate instead would make every run of a slate share them, but the grades
+       don't call for it.
+     - Two portfolios picked on two runs of 50,000 slates of their own differ by 6 to 19
+       points of ROI on the same slates. That noise is the portfolio builder's
+       (`ffsim lineups`), not Scrimmage's, and it is there with every simulator.
 3. **In the weekly run.** `ffsim week --engine all` builds a set on Scrimmage's slates as on
    the others'. It grades every set on every simulator's fresh slates against one field, and
    ranks the set that does best on average (`compare_week_sets`). `ffsim grade`, `ask` and

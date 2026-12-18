@@ -44,15 +44,19 @@ def cmd_simulate(args) -> None:
     players = load_projections(args.projections, dk_players, log=print, ownership_column=args.ownership)
     os.makedirs(args.out, exist_ok=True)
     if args.engine == "scrimmage":
-        from .scrimmage_engine import parse_week, simulate_scrimmage
+        from .scrimmage_engine import PLAYS, parse_week, simulate_scrimmage
 
         scores, report, games = simulate_scrimmage(
             players, settings, args.sims, args.seed, args.pbp_data, args.nflverse_data,
-            week=parse_week(args.week) if args.week else None, workers=args.workers, log=print)
+            week=parse_week(args.week) if args.week else None, workers=args.workers, plays=args.plays,
+            fit_seed=args.fit_seed, log=print)
         save_simulation(os.path.join(args.out, "simulation.npz"), players, scores)
         report.to_csv(os.path.join(args.out, "simulation_report.csv"), index=False)
         games.to_csv(os.path.join(args.out, "simulation_games.csv"), index=False)
-        print(f"Played {args.sims:,} slates snap by snap with Scrimmage: {len(players)} players, {len(games)} games.")
+        plays = PLAYS if args.plays is None else args.plays
+        dealt = f" (each game played {plays:,} times, dealt into them)" if 0 < plays < args.sims else ""
+        print(f"Played {args.sims:,} slates snap by snap with Scrimmage{dealt}: {len(players)} players, "
+              f"{len(games)} games.")
         print(games[["home", "away", "spread_line", "total_line", "sim_home_pts", "sim_away_pts", "sim_home_win",
                      "ml_home_win"]].round(3).to_string(index=False))
         played = report["drawn_by"] == "scrimmage"
@@ -1147,6 +1151,10 @@ def main(argv=None) -> None:
                                   "default the week whose games hold the slate's")
     p.add_argument("--workers", type=int, help="for --engine scrimmage: processes playing the games "
                                                "(default: one per core)")
+    p.add_argument("--plays", type=int, help="for --engine scrimmage: plays of each game, dealt out into the --sims "
+                                             "slates (default 25,000; as many as --sims for slates all their own)")
+    p.add_argument("--fit-seed", type=int, help="for --engine scrimmage: seed of the share fit (default: --seed); "
+                                                "a later run of the slate in the same process reuses its fit")
     p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile, for --engine hybrid (see fit-hybrid)")
     p.add_argument("--dk", help="DraftKings entries export; supplies salaries, games and player IDs")
     p.add_argument("--sims", type=int, default=50000)

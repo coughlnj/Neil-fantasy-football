@@ -305,6 +305,78 @@ def test_batches_played_on_workers_as_here(season):
     assert not np.array_equal(here[:, :60], here[:, 60:])
 
 
+def test_plays_dealt_into_slates():
+    """Fewer plays of each game dealt out into more slates (deal): a game's players keep sharing
+    each play, every play goes to as many slates (give or take one), each tenth of the slates
+    has plays of its own, and two games' plays are dealt independently."""
+    games = pd.DataFrame({"home_team": ["LA", "C"], "away_team": ["B", "D"]})
+    slate = pd.DataFrame({"team": ["LAR", "B", "C", "D", "E"]})
+    game = S.game_rows(slate, games)
+    assert game.tolist() == [0, 0, 1, 1, -1]
+    k = 1000
+    scores = (np.arange(k)[None, :] + 10000 * np.arange(5)[:, None]).astype(np.float32)
+    for n in (5000, 4999):
+        dealt = S.deal(scores, game, n, np.random.default_rng(0))
+        play = (dealt - 10000 * np.arange(5)[:, None]).astype(int)
+        assert dealt.shape == (5, n)
+        assert (play[1] == play[0]).all() and (play[3] == play[2]).all()
+        assert (dealt[4] == 0).all()
+        for row in (0, 2):
+            assert np.isin(np.bincount(play[row], minlength=k), [n // k, n // k + 1]).all()
+            edges = n * np.arange(11) // 10
+            for part in range(10):
+                assert (play[row, edges[part]:edges[part + 1]] // (k // 10) == part).all()
+        assert (play[0] == play[2]).mean() < 0.05
+
+
+def small_slate(season, roles=("QB", "RB1", "WR1", "TE1")):
+    frame = season.players(WEEK)
+    keep = frame[frame["role"].isin(list(roles))]
+    return pd.concat([keep[["player", "position", "team"]].rename(columns={"player": "gsis_id"}),
+                      pd.DataFrame({"gsis_id": "", "position": "DST", "team": frame["team"].unique()})],
+                     ignore_index=True)
+
+
+@needs_data
+def test_fewer_plays_dealt_into_the_slates(season):
+    """A week played 60 times and dealt into 150 slates: every slate of a game is one of the 60
+    plays a run of 60 has, for all the game's players at once; the games' rows are that run's."""
+    slate = small_slate(season)
+    dealt, rows = season.play(WEEK, slate, 150, seed=4, plays=60)
+    plays, rows_60 = season.play(WEEK, slate, 60, seed=4)
+    assert dealt.shape == (len(slate), 150)
+    pd.testing.assert_frame_equal(rows, rows_60)
+    game = S.game_rows(slate, season.week_games(WEEK, slate))
+    for g in np.unique(game[game >= 0]):
+        at = np.flatnonzero(game == g)
+        had = {tuple(col) for col in plays[at].T}
+        assert all(tuple(col) in had for col in dealt[at].T)
+    assert len({tuple(col) for col in dealt.T}) > 60
+
+
+@needs_data
+def test_share_fit_kept_for_a_later_run(season, monkeypatch):
+    """A slate's share fit is kept: a later run with the same fit seed plays afresh on it, as a
+    run fitting with that seed itself would; another fit seed fits again."""
+    slate = small_slate(season, ("QB", "RB1", "WR1", "WR2", "TE1"))
+    rng = np.random.default_rng(1)
+    slate["mean"] = np.where(slate["position"] == "DST", 6.0, rng.uniform(4, 20, len(slate)))
+    seeds, fit = [], season.fit
+    monkeypatch.setattr(season, "fit", lambda *a, **k: seeds.append(k["seed"]) or fit(*a, **k))
+    monkeypatch.setattr(season, "fit_rounds", 1)
+    monkeypatch.setattr(season, "fit_sims", 40)
+    first, _ = season.play(WEEK, slate, 40, seed=7)
+    again, _ = season.play(WEEK, slate, 40, seed=8, fit_seed=7)
+    season.play(WEEK, slate, 40, seed=8, fit_seed=9)
+    assert seeds == [7, 9]
+    assert not np.array_equal(first, again)
+    season.fits.clear()
+    fresh, _ = season.play(WEEK, slate, 40, seed=8, fit_seed=7)
+    assert seeds == [7, 9, 7]
+    np.testing.assert_array_equal(fresh, again)
+    assert {"start", "own", "scale", "move"} <= set(season.report.columns)
+
+
 @needs_data
 def test_out_players_sit_but_the_slates_injured_play(season):
     frame = season.players(WEEK)
