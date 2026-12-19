@@ -4,6 +4,7 @@ the simulated games look.
     python -m scrimmage check --test-seasons 2025 2026
     python -m scrimmage teams                    # team habits and how the two teams in a game move together
     python -m scrimmage players                  # players by role: DraftKings points and how they move together
+    python -m scrimmage players --seed 0 1 2 3   # the same over four seeds, with phase 8's tables (together.py)
     python -m scrimmage describe                 # the official play-by-play's text, real against simulated
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ from . import playbyplay as PB
 from . import roles as Ro
 from . import teams as T
 from . import tendencies as H
+from . import together as TG
 from .realdata import load_events, read_pbp
 
 
@@ -83,10 +85,13 @@ def run_teams(pbp_dir: str = "data/raw/pbp", seasons=None, reps: int = 2, seed: 
 
 
 def run_players(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse", seasons=None, reps: int = 2,
-                seed: int = 0, log=print) -> dict:
+                seed=0, log=print, boot: int = 200) -> dict:
     """Replay every game of `seasons` with its players (roles.py), each half-season with the
-    teams' habits measured on the other half, and compare players by role."""
+    teams' habits measured on the other half, and compare players by role, with phase 8's
+    tables (together.py). With several seeds (a list), the games are replayed with each: the
+    roles, lines, pairs and situations pool them, and phase 8's tables average them."""
     seasons = list(seasons or range(2021, 2027))
+    seeds = [int(seed)] if np.isscalar(seed) else [int(s) for s in seed]
     t = time.time()
     events, games = load_events(pbp_dir, seasons)
     events = events[events["season_type"] == "REG"].reset_index(drop=True)
@@ -98,13 +103,24 @@ def run_players(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nfl
     exp = Ro.situational_lifts(pp, exp)
     log(f"players' shares and lifts ({time.time() - t:.0f}s)")
     exp = exp[exp["game"].isin(games["game"])]
-    real = Ro.real_roles(exp, Ro.real_lines(pp), Ro.real_defences(events[events["game"].isin(games["game"])]),
-                         Ro.situation_counts(pp, exp))
-    sim = Ro.replay_players(model, H.name_teams(events, games), games, exp, seasons, reps=reps, seed=seed,
-                            log=lambda msg: log(f"{msg} ({time.time() - t:.0f}s)"), passers=Ro.dropback_records(pp))
-    return {"model": model, "real": real, "sim": sim, "roles": Ro.role_table(real, sim),
-            "lines": Ro.line_table(real, sim), "pairs": Ro.pair_table(real, sim, seed=seed),
-            "situations": Ro.situation_table(real, sim)}
+    real_log = events[events["game"].isin(games["game"])]
+    real = Ro.real_roles(exp, Ro.real_lines(pp), Ro.real_defences(real_log), Ro.situation_counts(pp, exp))
+    named, passers = H.name_teams(events, games), Ro.dropback_records(pp)
+    sims, team_sims = [], []
+    for s in seeds:
+        logs: list = []
+        sims.append(Ro.replay_players(model, named, games, exp, seasons, reps=reps, seed=s,
+                                      log=lambda msg: log(f"seed {s}: {msg} ({time.time() - t:.0f}s)"),
+                                      passers=passers, logs=logs))
+        team_sims.append(TG.team_games(pd.concat(logs, ignore_index=True), games))
+        del logs
+    sim = TG.pool_seeds(sims)
+    out = {"model": model, "real": real, "sim": sim, "sims": sims, "real_team_games": TG.team_games(real_log, games),
+           "sim_team_games": team_sims, "roles": Ro.role_table(real, sim), "lines": Ro.line_table(real, sim),
+           "pairs": Ro.pair_table(real, sim, seed=seeds[0]), "situations": Ro.situation_table(real, sim)}
+    out["together"] = TG.tables(out["real_team_games"], real, team_sims, sims, boot=boot, seed=seeds[0])
+    log(f"phase 8's tables ({time.time() - t:.0f}s)")
+    return out
 
 
 def run_describe(pbp_dir: str = "data/raw/pbp", nflverse_dir: str = "data/raw/nflverse", seasons=None,
@@ -212,7 +228,8 @@ def main(argv=None):
     players.add_argument("--nflverse-dir", default="data/raw/nflverse")
     players.add_argument("--seasons", type=int, nargs="*", default=list(range(2021, 2027)))
     players.add_argument("--reps", type=int, default=2)
-    players.add_argument("--seed", type=int, default=0)
+    players.add_argument("--seed", type=int, nargs="+", default=[0],
+                         help="one seed, or several: the games replayed with each, phase 8's tables averaged over them")
     describe = sub.add_parser("describe", help="the official play-by-play's text, real against simulated")
     describe.add_argument("--pbp-dir", default="data/raw/pbp")
     describe.add_argument("--nflverse-dir", default="data/raw/nflverse")
@@ -274,6 +291,15 @@ def main(argv=None):
         print(out["pairs"].round(3).to_string())
         print("\n== each role's share of the team's targets and designed carries in each situation")
         print(out["situations"].round(3).to_string())
+        print(f"\n== phase 8: real against simulated, over {len(args.seed)} seed(s); real se from games resampled "
+              "(team-seasons for passing), sim se from the seeds")
+        for key, title in (("passing", "a team's passing, game by game, within its season and beyond chance"),
+                           ("quarterback", "the quarterback's DraftKings points"),
+                           ("plays", "plays in a game"),
+                           ("links", "each role's points with its team's game and the other side's (correlation)"),
+                           ("by_line", "points by the line, and the defences facing each band")):
+            print(f"\n-- {title}")
+            print(out["together"][key].round(3).to_string())
         return
     if args.command == "teams":
         out = run_teams(args.pbp_dir, args.seasons, reps=args.reps, seed=args.seed)

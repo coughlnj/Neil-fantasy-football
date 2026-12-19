@@ -8797,10 +8797,154 @@ before: `check`'s classifiers within noise of the step 1 baseline. A change that
 reaches the weekly run's Scrimmage set with it. The phase has five steps, fixed now. What the
 measure shows beyond them goes to the known gaps.
 
-1. **The measure.** The tables above, in a module of their own (`scrimmage/together.py`) that
-   `players` prints, `players` taking several seeds at once, and the walk-forward on every past
-   week from 2023 on with the engine as it is. Their first run, and `check` on two seeds, is
-   the baseline for the later steps.
+1. **The measure.** The tables above are in a module of their own
+   (`scrimmage/together.py`), and `python -m scrimmage players --seed 0 1 2 3` prints them
+   after its roles, lines and pairs. Their first run and `check` on seeds 0 and 1 are below.
+   The walk-forward on every past week from 2023 on, with the engine as it is, is running.
+   All three are the baseline for steps 2 to 4.
+   - **The tables** (`scrimmage/together.py`).
+     - Each starts from one row per team and game, built from any event log, real or
+       simulated. A row holds the team's rush and pass plays (in regulation, and with
+       overtime), dropbacks, attempts, targets, completions, passing yards, sacks,
+       interceptions and points, and the other side's dropbacks and points. Passing yards are
+       completions' own yards, as the official play-by-play counts them. A game counts if it
+       has a line.
+     - A real figure's standard error comes from 200 resamples of the games. The passing
+       table resamples team-seasons instead, since its figures are within each team's season.
+       A simulated figure is the average of its seeds', with that average's standard error.
+     - A rate's swing beyond chance is its spread from game to game about the team's season
+       average, less what chance alone gives. For a share that is p(1 − p) over the game's
+       attempts (or dropbacks). For yards a pass it is the spread of one pass's yards over
+       the game's attempts.
+   - **`players` on several seeds.** `--seed` takes a list. Each seed replays every game
+     twice, and the roles, lines and pairs tables pool the seeds. Four seeds on 2021–26 took
+     12½ minutes, with four walk-forwards running beside it.
+   - **The baseline: a team's passing.** Real games against four seeds, 2021–26 (1,567 games
+     with a line, 3,134 team-games):
+
+     | A team-game | Real (± se) | Simulated (± se) |
+     |-|-:|-:|
+     | Dropbacks | 37.27 ± 0.23 | 37.03 ± 0.03 |
+     | – sd within a team's season | 8.02 ± 0.11 | 7.58 ± 0.02 |
+     | Targets: sd within a team's season | 7.32 ± 0.10 | 6.79 ± 0.02 |
+     | Completions | 21.39 ± 0.18 | 20.99 ± 0.01 |
+     | – sd within a team's season | 5.41 ± 0.08 | 4.87 ± 0.01 |
+     | Passing yards | 234.6 ± 2.0 | 226.2 ± 0.1 |
+     | – sd within a team's season | 68.2 ± 1.0 | 64.4 ± 0.2 |
+     | Yards a pass | 7.10 ± 0.05 | 6.88 ± 0.01 |
+     | – swing beyond chance (sd) | 0.44 ± 0.12 | 0.58 ± 0.03 |
+     | Completion rate: swing beyond chance | 0.032 ± 0.004 | 0.023 ± 0.002 |
+     | Sack rate: swing beyond chance | 0.016 ± 0.002 | 0.020 ± 0.0003 |
+     | Interception rate: swing beyond chance | 0.003 ± 0.002 | 0.001 ± 0.001 |
+
+     - Real teams' passing swings more from game to game in how much they throw and how much
+       they complete. Dropbacks, targets and completions all spread more within a team's
+       season, and completion rates swing more beyond chance.
+     - Yards a pass doesn't swing more. Within a team's season the engine's swing beyond
+       chance is no smaller than real (0.58 against 0.44 ± 0.12).
+     - Phase 3 step 1's figures (0.96 against 0.84 in 2025, from a model fitted on 2024–25)
+       are nearer what the swing reads about the league's average for the season, which takes
+       in how teams differ as well: 0.85 ± 0.16 against 0.70 in 2025, and 0.76 ± 0.08 against
+       0.71 over 2021–26.
+     - What real teams have more of is how they differ from one another: 0.62 ± 0.06 yards a
+       pass between team-seasons beyond chance (sd), against 0.41. In these replays each
+       half-season is played with the other half's habits, so a team's level is known only
+       as well as half a season shows it.
+     - The engine passes for 8.4 yards a game less (226.2 against 234.6). Most of it is
+       yards a pass (0.22 less, about 7 yards a game). That splits about evenly between a
+       lower completion rate (0.639 against 0.648) and fewer yards a completion (10.78
+       against 10.97).
+   - **The quarterback's points:**
+
+     | A quarterback's game | Real (± se) | Simulated (± se) |
+     |-|-:|-:|
+     | Mean | 17.32 ± 0.17 | 16.76 ± 0.04 |
+     | sd | 8.52 ± 0.11 | 8.05 ± 0.03 |
+     | 10th percentile | 6.98 ± 0.21 | 6.93 ± 0.05 |
+     | 90th percentile | 28.66 ± 0.31 | 27.76 ± 0.06 |
+     | 99th percentile | 39.60 ± 0.73 | 38.35 ± 0.18 |
+     | Under 5 points | 6.0% ± 0.4 | 5.0% ± 0.1 |
+     | 30 or more | 7.6% ± 0.5 | 6.7% ± 0.1 |
+
+     Real quarterbacks spread wider at both ends. The 10th percentiles match, but real ones
+     have more games under 5 points (6.0% against 5.0%). At the top the gap grows past the
+     0.56 points between the averages: 0.9 at the 90th percentile and 1.25 at the 99th.
+   - **Plays in a game:**
+
+     | Plays | 2021–24 real | Simulated | 2025–26 real | Simulated |
+     |-|-:|-:|-:|-:|
+     | Rush and pass plays a game, regulation | 123.2 ± 0.2 | 122.7 | 120.5 ± 0.3 | 122.2 |
+     | The game's total, overtime in: sd | 8.48 ± 0.22 | 8.07 | 8.53 ± 0.33 | 7.91 |
+     | One team's less the other's: sd | 14.25 ± 0.28 | 14.41 | 14.35 ± 0.49 | 14.54 |
+     | The two teams' plays (correlation) | −0.477 ± 0.023 | −0.522 | −0.479 ± 0.038 | −0.543 |
+     | – their first downs | −0.174 ± 0.032 | −0.208 | −0.111 ± 0.051 | −0.198 |
+     | Overtime | 6.4% ± 0.8 | 5.4% | 5.8% ± 1.0 | 5.4% |
+
+     - On 2025–26 the engine runs 1.7 plays a game too many (gap 1). On 2021–24 it runs 0.5
+       too few, and over 2021–26 as many as real (122.5 against 122.3). `check` reads 121.9
+       and 122.0 on 2025–26 (seeds 0 and 1), against 120.5.
+     - In both eras the game's total spreads too little, and the two teams' plays go apart
+       too much (gap 3). The simulated figures' standard errors are at most 0.17 plays, 0.016
+       for a correlation and 0.3% for overtime.
+   - **How each role goes with the passing on both sides.** The correlation of a role's
+     points with its team's dropbacks, yards a pass and points, and with the other side's
+     dropbacks and points. These 10 of the 30 are more than two standard errors from real:
+
+     | Role | With | Real (± se) | Simulated |
+     |-|-|-:|-:|
+     | Quarterback | own yards a pass | +0.552 ± 0.014 | +0.588 |
+     | Quarterback | own points | +0.644 ± 0.011 | +0.668 |
+     | Quarterback | the other side's dropbacks | +0.160 ± 0.020 | +0.117 |
+     | Running back 1 | the other side's dropbacks | +0.123 ± 0.019 | +0.075 |
+     | Wide receiver 1 | the other side's dropbacks | +0.089 ± 0.017 | +0.029 |
+     | Wide receiver 2 | the other side's dropbacks | +0.085 ± 0.018 | +0.030 |
+     | Wide receiver 2 | the other side's points | +0.100 ± 0.017 | +0.061 |
+     | Tight end 1 | own dropbacks | +0.249 ± 0.017 | +0.198 |
+     | Defence | own dropbacks | −0.304 ± 0.014 | −0.256 |
+     | Defence | own yards a pass | +0.075 ± 0.019 | +0.028 |
+
+     - In real games a team's players score more when the other side drops back more. The
+       quarterback, the first running back and the first two wide receivers all go with the
+       other side's dropbacks more than the engine's do. The two sides of a game go together,
+       which the pairs miss too (below).
+     - The engine's quarterbacks follow their team's yards a pass and points more closely
+       than real ones.
+     - The simulated figures' standard errors are 0.007 or less.
+   - **Points by the line.** One band of implied points parts from real:
+
+     | Teams implied at 16 or fewer (172 team-games) | Real (± se) | Simulated (± se) |
+     |-|-:|-:|
+     | Points over the line | −0.16 ± 0.63 | +1.73 ± 0.33 |
+     | 10 points or fewer | 41.3% ± 3.9 | 28.0% ± 1.7 |
+     | The defence facing them: points | 9.56 ± 0.42 | 8.60 ± 0.12 |
+
+     The other six bands are within two standard errors of the difference. The nearest miss
+     is 25 to 28 points (+1.12 ± 0.41 over the line, against +0.25 ± 0.18).
+   - **Roles and pairs over four seeds.**
+     - Real quarterbacks' sd is 8.52 against 8.05; every other role's is within 0.31.
+     - 21 of the 26 pairs are within two standard errors of real. Three miss clearly:
+       - the first and second wide receivers (+0.010 against +0.078 ± 0.019);
+       - the quarterback with the other team's first running back (−0.012 against +0.050 ±
+         0.017);
+       - the first wide receiver with the other defence (−0.163 against −0.204 ± 0.016).
+
+       Two miss by 2.0 standard errors: the quarterback with his second wide receiver
+       (+0.323 against +0.360 ± 0.019) and the two quarterbacks (+0.125 against +0.181 ±
+       0.028).
+   - **`check` (AUC, seed 0 / seed 1):** games 0.574 / 0.579 (± 0.021 / 0.040 over folds),
+     drives 0.574 / 0.579 (± 0.008 / 0.010), plays 0.599 / 0.604 (± 0.013 / 0.010). Phase 5
+     step 5 read 0.591 / 0.639, 0.571 / 0.573 and 0.595 / 0.604.
+   - **Tests** (`tests/test_together.py`, 9 tests).
+     - A team-game's counts from made-up logs, simulated and real: completions' own yards,
+       targets, and plays in regulation and with overtime. Games without a line are left
+       out.
+     - A swing of 1.0 yards a pass beyond chance is found again, and none where there is
+       none.
+     - Standard errors come from resamples and from seeds.
+     - The two teams' plays, the bands of the line with the defences facing them, the links,
+       and both tails of the quarterback's points.
+     - Each seed's games are kept apart.
+     - The full suite passes (308 tests).
 2. **A team's passing day.** In real games a team's passing has a good or a bad day as a
    whole, which lifts or sinks all its receivers together. In 2025 a team's yards a pass swung
    from game to game, beyond what chance gives, by 0.96 yards (sd) in real games and 0.84 in
@@ -8810,7 +8954,10 @@ measure shows beyond them goes to the known gaps.
    against 224.3, with fewer long gains after the catch (gap 6). The options measured: a draw
    for each offence's passing on the day, in how its passes end (completions, yards after the
    catch, interceptions) and in how often it drops back, sized on the real swing beyond chance;
-   and where the shortfall in yards comes from.
+   and where the shortfall in yards comes from. Step 1's baseline measures the swing within
+   each team's season. There the engine's yards a pass swing beyond chance at least as much as
+   real ones'. What real passing has more of is dropbacks and completions from game to game,
+   and how teams differ.
 3. **Plays in a game.** 2025–26 offences run fewer plays than the engine's: 120.4 rush and
    pass plays a game in regulation, against 122.0, though over 2021–26 the engine runs as many
    as real offences (122.5 against 122.3) from plays drawn from all of 2021–26 (gap 1). And
