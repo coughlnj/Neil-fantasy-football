@@ -27,6 +27,8 @@ pip install -e ".[dev,sim]"
 python -m scrimmage check                    # fit, replay 2025-26, report (several minutes)
 python -m scrimmage teams                    # team habits, real against simulated (about 3 minutes)
 python -m scrimmage players                  # players by role (about 4 minutes)
+python -m scrimmage players --seed 0 1 2 3   # the same over four seeds, with how players' points
+                                             # move together (phase 8; about 12 minutes)
 python -m scrimmage describe --out out/describe
                                              # the play-by-play's text and files, real against simulated
                                              # (about 10 minutes; the files in out/describe/pbp)
@@ -8797,11 +8799,11 @@ before: `check`'s classifiers within noise of the step 1 baseline. A change that
 reaches the weekly run's Scrimmage set with it. The phase has five steps, fixed now. What the
 measure shows beyond them goes to the known gaps.
 
-1. **The measure.** The tables above are in a module of their own
+1. **The measure.** Done. The tables above are in a module of their own
    (`scrimmage/together.py`), and `python -m scrimmage players --seed 0 1 2 3` prints them
-   after its roles, lines and pairs. Their first run and `check` on seeds 0 and 1 are below.
-   The walk-forward on every past week from 2023 on, with the engine as it is, is running.
-   All three are the baseline for steps 2 to 4.
+   after its roles, lines and pairs. Their first run, `check` on seeds 0 and 1, and the
+   walk-forward on every past week from 2023 on, with the engine as it is, are the baseline
+   for steps 2 to 4.
    - **The tables** (`scrimmage/together.py`).
      - Each starts from one row per team and game, built from any event log, real or
        simulated. A row holds the team's rush and pass plays (in regulation, and with
@@ -8868,7 +8870,7 @@ measure shows beyond them goes to the known gaps.
 
      Real quarterbacks spread wider at both ends. The 10th percentiles match, but real ones
      have more games under 5 points (6.0% against 5.0%). At the top the gap grows past the
-     0.56 points between the averages: 0.9 at the 90th percentile and 1.25 at the 99th.
+     0.56 points between the averages: 0.9 at the 90th percentile and 1.3 at the 99th.
    - **Plays in a game:**
 
      | Plays | 2021–24 real | Simulated | 2025–26 real | Simulated |
@@ -8918,8 +8920,9 @@ measure shows beyond them goes to the known gaps.
      | 10 points or fewer | 41.3% ± 3.9 | 28.0% ± 1.7 |
      | The defence facing them: points | 9.56 ± 0.42 | 8.60 ± 0.12 |
 
-     The other six bands are within two standard errors of the difference. The nearest miss
-     is 25 to 28 points (+1.12 ± 0.41 over the line, against +0.25 ± 0.18).
+     The other six bands are within two standard errors of the difference. The widest gap
+     among them is at 25 to 28 points: +1.12 ± 0.41 over the line, against +0.25 ± 0.18 (1.9
+     standard errors).
    - **Roles and pairs over four seeds.**
      - Real quarterbacks' sd is 8.52 against 8.05; every other role's is within 0.31.
      - 21 of the 26 pairs are within two standard errors of real. Three miss clearly:
@@ -8931,6 +8934,43 @@ measure shows beyond them goes to the known gaps.
        Two miss by 2.0 standard errors: the quarterback with his second wide receiver
        (+0.323 against +0.360 ± 0.019) and the two quarterbacks (+0.125 against +0.181 ±
        0.028).
+   - **The walk-forward**: `ffsim walkforward --seasons Y --engines scrimmage`, one run for
+     each season of 2023–26, at 3,000 simulations a week. That is weeks 1 to 18, and 2026's
+     to week 14: 68 weeks, 1,005 games and 21,241 player-games. It took about 90 minutes for
+     each full season, four at once.
+
+     | The walk-forward, 2023–26 | Now | Phase 4 step 3 |
+     |-|-:|-:|
+     | Players: CRPS | 3.328 | 3.328 |
+     | Pairs: from real, on average | 0.022 | 0.022 |
+     | – more than 2 se off | 3 | 3 |
+     | Stacks: CRPS | 10.185 | 10.206 |
+     | – below the 10th percentile | 9.0% | 9.0% |
+     | – above the 90th | 12.3% | 12.5% |
+     | – above the 99th | 1.72% | 1.81% |
+     | – with a bring-back: above the 90th | 11.5% | 11.6% |
+
+     - Phase 4 step 3's run had the weeks played then (23,834 stack-games, against 24,216
+       now).
+     - Players land 8.7% of the time below their 10th percentile, 10.9% above their 90th and
+       1.34% above their 99th (ideally 10%, 10% and 1%). The 99th percentiles' quantile
+       score is 0.258. Quarterbacks land 11.5% below their 10th and 12.3% above their 90th:
+       their ranges are too narrow at both ends, as in the replays.
+     - The pairs that miss (real ± 2 se) are the same three as at phase 4 step 3 (+0.273,
+       −0.048 and −0.114 then):
+       - the quarterback with his second wide receiver, +0.274 against +0.326 ± 0.041;
+       - the quarterback with his own defence, −0.047 against −0.101 ± 0.045;
+       - the first wide receiver with the other defence, −0.116 against −0.169 ± 0.044.
+
+       The first and second wide receivers come just inside (−0.011 against +0.031 ±
+       0.045). The two quarterbacks are 1.5 standard errors off (+0.137 against +0.169 ±
+       0.044).
+     - Stacks' tops are too thin. Real stacks (24,216 stack-games) land above their 90th
+       percentile 12.3% of the time, and above their 99th 1.72% (ideally 10% and 1%).
+     - The moneyline check, on 1,005 games: Scrimmage gives the home team 0.546 on average,
+       the moneyline 0.548, and home teams won 0.541. Both score a Brier of 0.211, and in
+       each band of the moneyline the two are at most 0.032 apart. Scrimmage's teams score
+       0.12 to 0.13 points under their implied totals.
    - **`check` (AUC, seed 0 / seed 1):** games 0.574 / 0.579 (± 0.021 / 0.040 over folds),
      drives 0.574 / 0.579 (± 0.008 / 0.010), plays 0.599 / 0.604 (± 0.013 / 0.010). Phase 5
      step 5 read 0.591 / 0.639, 0.571 / 0.573 and 0.595 / 0.604.
