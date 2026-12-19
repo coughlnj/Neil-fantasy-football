@@ -693,7 +693,8 @@ play-by-play files of the 2025–26 replays (`describe`).
    21.4 drives and 7.6 punts, and 61.4 plays a team in the box scores; over all 2021–26 games
    122.5 (step 15 122.4, real 122.3). After phase 3 step 6 (five seeds): 122.0 plays, 21.5
    drives and 7.75 punts (step 16 7.6), and 61.5 plays a team in the box scores; over all
-   2021–26 games 122.5 plays and 7.8 punts, as at step 16 (real 122.3 and 7.7).
+   2021–26 games 122.5 plays and 7.8 punts, as at step 16 (real 122.3 and 7.7). Phase 8 step 3
+   takes it up.
 2. **The end of each half.** Steps 4 and 4b fixed how offences choose between
    huddling, hurrying, spiking and a timeout, how often they pass, what they do on
    fourth down, how late plays turn out, and when they let a half run out. What is
@@ -858,6 +859,7 @@ play-by-play files of the 2025–26 replays (`describe`).
    by the score through the fourth quarter as real ones do, −0.355 to −0.366: in each part of
    the game the two teams' shares correlate about as in real games, but over the whole game
    more (step 14 below); after step 15 −0.34 to −0.37, after step 16 −0.33 to −0.36.
+   Phase 8 step 3 takes up the plays.
 4. **Penalties:** 13.2 a game against 12.2 in 2025–26. Real flags have become more
    frequent: 11.5 a game in 2021–23, 12.9 in 2024, 12.7 in 2025 and 13.9 so far in
    2026. The engine draws them at the rate of 2021–26 as a whole (12.2 a game, as those
@@ -903,7 +905,8 @@ play-by-play files of the 2025–26 replays (`describe`).
    slates (phase 4 step 1), where the moneyline gives the favourite more than 75%, the engine
    gives the underdog 3 to 4 points of chance more (0.240 against 0.200 at home, 0.211 against
    0.183 away), its underdogs scoring 0.2 to 0.4 points over their implied totals; real
-   underdogs in those 207 games won as often as the engine's.
+   underdogs in those 207 games won as often as the engine's. Phase 8 step 4 takes up the
+   bottom of the reach.
 6. **A team's passing.** Replaying every 2021–26 game with its players, real teams' targets
    spread more from game to game than the engine's: sd 7.9 a game against 7.0, at about the
    same mean. Real teams' yards a pass also swing more from game to game beyond what chance
@@ -923,7 +926,7 @@ play-by-play files of the 2025–26 replays (`describe`).
    wide receiver's go with their own defence's sacks (+0.054 against +0.005) and against the
    other defence's takeaways (−0.047 against −0.008), a real offence's dropbacks spread more
    (sd 8.5 against 7.7), and real interceptions go with fewer points (−0.25 against −0.20).
-   Phase 3 leaves it, and it is the case for a step of its own. On past weeks played as slates
+   Phase 3 left it for a step of its own, phase 8 step 2. On past weeks played as slates
    and centred on projections (phase 4 step 3), a quarterback's real points spread more than
    his simulated ones at both ends (sd 0.961 of the real miss; 11.7% of them below his 10th
    percentile and 12.6% above his 90th), go more with his second wide receiver's (+0.327
@@ -8741,6 +8744,89 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
        the nflverse data. Then run the walk-forward with the new week (`--weeks 10 N`; weeks
        done are kept) and `ffsim replay` (weeks replayed are kept), then `ffsim verdict`.
      - If the rule changes the usual run, `WEEK_ENGINES["usual"]` changes with it.
+
+### Phase 8: how players' points move together
+
+Phases 3 and 4 made each player's points spread around their projection, and phase 7 put
+Scrimmage in the weekly run. What a lineup still needs from it is how players' points move
+together, and how far a team's can go: a quarterback with his receivers, the two sides of a
+game, a team against its line. That is where Scrimmage still differs most from real games
+(known gaps 1, 3, 5 and 6), and stacks are built on it.
+
+What's there already:
+- `python -m scrimmage players` (phase 3) replays every 2021–26 game with its players. Around
+  their means players' points spread nearly as real ones' do (sd within 0.35 of real for every
+  role but the quarterback, 8.01 against 8.51), and 19 of its 26 correlations are within 2 sd
+  of real. Most of those that miss are a team's passing or the two sides of a game: the first
+  and second wide receivers (+0.019 against +0.079), the quarterback with his second (+0.318
+  against +0.358), and the two teams' quarterbacks (+0.111 against +0.179) and first wide
+  receivers (+0.029 against +0.090).
+- The walk-forward (phase 4) plays past weeks as slates, each player's points centred on their
+  projection, and scores players' ranges, 17 pairs and 13 stacks. At phase 4 step 3, 3 of the
+  17 pairs were more than two standard errors from real: the quarterback with his second wide
+  receiver (+0.273 against +0.327) and with his own defence (−0.048 against −0.100), and the
+  first wide receiver with the other defence (−0.114 against −0.166).
+- `python -m scrimmage teams` (phase 2) measures how the two teams in a game move together,
+  and `check` counts the plays a game on 2025–26.
+- Phase 7's verdict: on the contest replays Scrimmage ranks lineups as well as the hybrid
+  simulator (0.00 ± 0.25) and has the best calibrated tops of the three, but no simulator's
+  top-1% chances beat a constant chance yet.
+
+Measured with `python -m scrimmage players` (step 1) on every 2021–26 game replayed with its
+players, over four seeds, with new tables beside its roles and pairs. Each real figure comes
+with its standard error (games or team-seasons resampled), each simulated one with the spread
+of its seeds:
+- a team's passing, game by game: dropbacks, attempts, completions, yards a pass and passing
+  yards, how they spread from game to game within a team's season, and how much of the spread
+  in yards a pass, completions, interceptions and sacks is beyond what chance gives;
+- the quarterback's points: their spread and both tails (under 5 points and 30 or more);
+- plays in a game, 2021–24 and 2025–26 apart: each team's plays in regulation, the spread of
+  the game's total and of the difference between the two teams, their correlation, and how
+  often a game goes to overtime;
+- how each role's points go with its team's passing and with the other offence's: its own
+  team's dropbacks, yards a pass and points, and the other side's dropbacks and points;
+- points by the line: in each band of implied total, the team-games, their points over the
+  line, and the points of the defences facing them.
+
+And on slates: the walk-forward (`ffsim walkforward --engines scrimmage`) on every past week
+from 2023 on, with players' ranges, the 17 pairs, the stacks and the moneyline check, as phase
+4 step 3 measured them.
+
+A change goes in if it closes its misses without opening others, and games look as real as
+before: `check`'s classifiers within noise of the step 1 baseline. A change that goes in
+reaches the weekly run's Scrimmage set with it. The phase has five steps, fixed now. What the
+measure shows beyond them goes to the known gaps.
+
+1. **The measure.** The tables above, in a module of their own (`scrimmage/together.py`) that
+   `players` prints, `players` taking several seeds at once, and the walk-forward on every past
+   week from 2023 on with the engine as it is. Their first run, and `check` on two seeds, is
+   the baseline for the later steps.
+2. **A team's passing day.** In real games a team's passing has a good or a bad day as a
+   whole, which lifts or sinks all its receivers together. In 2025 a team's yards a pass swung
+   from game to game, beyond what chance gives, by 0.96 yards (sd) in real games and 0.84 in
+   the engine's (phase 3 step 1). A real team's targets spread more (sd 7.9 against 7.0), and
+   so do its dropbacks (8.5 against 7.7), which go with the other side's points more (+0.30
+   against +0.26). And the engine passes for less: 219.0 yards a game for the quarterback
+   against 224.3, with fewer long gains after the catch (gap 6). The options measured: a draw
+   for each offence's passing on the day, in how its passes end (completions, yards after the
+   catch, interceptions) and in how often it drops back, sized on the real swing beyond chance;
+   and where the shortfall in yards comes from.
+3. **Plays in a game.** 2025–26 offences run fewer plays than the engine's: 120.4 rush and
+   pass plays a game in regulation, against 122.0, though over 2021–26 the engine runs as many
+   as real offences (122.5 against 122.3) from plays drawn from all of 2021–26 (gap 1). And
+   the game's total spreads too little (sd 7.8 against 8.5), the two teams' plays going apart
+   more than real ones' (−0.53 against −0.47), so games where both sides run a lot come too
+   rarely; what's left of it is in the late windows and overtime (gap 3). The options: pace and
+   play pools weighted toward recent seasons, and the late windows' part.
+4. **The weakest offences.** An edge is clipped at ±0.95, so the engine can't hold a team much
+   below 16 points: teams whose lines imply 16 or fewer score 1.5 points over them in replays
+   (real ones 0.2 under, ± 0.7), and the defences facing them score less than real ones for it
+   (gap 5). The options, from gap 5: a strength that shows in more of how plays turn out, so
+   that a unit of edge is worth more; or a third play drawn for edges beyond the clip.
+5. **The verdict again.** With steps 2 to 4 in, the walk-forward on ETR's weeks (10 to the last
+   played) and the contest replays are played again with the new engine, and phase 7's rule
+   (`ffsim verdict`) says whether the usual run changes. If it does, `WEEK_ENGINES["usual"]`
+   changes with it.
 
 ## Data
 
