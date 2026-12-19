@@ -9126,8 +9126,10 @@ measure shows beyond them goes to the known gaps.
      did: plays, timeouts in the last two minutes and penalties.
    - **The walk-forward**, as at step 1 (`ffsim walkforward --seasons Y --engines scrimmage`,
      each season of 2023–26, 3,000 simulations a week), on the 68 weeks step 1 played. Its run
-     also played 2026's week 15, whose play-by-play has come in since (its defences only; the
-     players' stats haven't), and that week is left out here.
+     also took in 2026's week 15, this weekend's, whose games have lines in the schedule now
+     but no scores. The players had no stats, but the defences were scored, as if each had
+     allowed 35 points or more (−4), so that week is left out here. Since then a game without a
+     final score has no defence points (`history.defence_games`).
 
      | The walk-forward, 2023–26 | Step 2 | Step 1 |
      |-|-:|-:|

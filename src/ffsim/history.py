@@ -85,7 +85,9 @@ def load_schedule(path: str, seasons: list[int]) -> pd.DataFrame:
 
 def defence_games(plays: pd.DataFrame, schedule: pd.DataFrame) -> pd.DataFrame:
     """DraftKings points for each team's defence and special teams in each game, counted the
-    way the play-by-play simulator counts them (pbp.players.defence_points)."""
+    way the play-by-play simulator counts them (pbp.players.defence_points). A game not yet
+    played (the schedule has its line but no score) has none."""
+    schedule = schedule[schedule["points"].notna() & schedule["opp_points"].notna()]
     p = plays[plays["season_type"] == "REG"]
     scrimmage = p["kind"].isin(["dropback", "rush"]) & p["down"].between(1, 4)
     td = p["touchdown"] == 1

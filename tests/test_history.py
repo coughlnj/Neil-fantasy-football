@@ -48,6 +48,16 @@ def test_defence_points_counted_like_the_simulator():
     assert out["H"] == pytest.approx(2 + 2 + 12 + 4)
     # The away defence allowed 24, of which 7 were the pick-six against its own offence: 17 allowed.
     assert out["A"] == pytest.approx(1)
+    # A game not yet played has a line but no score, and its defences have no points (not the
+    # -4 of allowing 35 or more).
+    later = pd.DataFrame([
+        dict(season=2025, week=4, t=202504, game_id="U", team="H", opponent="A", points=np.nan, opp_points=np.nan,
+             implied=24, opp_implied=20),
+        dict(season=2025, week=4, t=202504, game_id="U", team="A", opponent="H", points=np.nan, opp_points=np.nan,
+             implied=20, opp_implied=24),
+    ])
+    both = defence_games(plays, pd.concat([schedule, later], ignore_index=True))
+    assert list(both["game_id"]) == ["G", "G"] and both.set_index("team")["dk_points"].equals(out)
 
 
 def test_crps_and_pit_on_a_known_distribution():
