@@ -907,8 +907,9 @@ play-by-play files of the 2025–26 replays (`describe`).
    slates (phase 4 step 1), where the moneyline gives the favourite more than 75%, the engine
    gives the underdog 3 to 4 points of chance more (0.240 against 0.200 at home, 0.211 against
    0.183 away), its underdogs scoring 0.2 to 0.4 points over their implied totals; real
-   underdogs in those 207 games won as often as the engine's. Phase 8 step 4 takes up the
-   bottom of the reach.
+   underdogs in those 207 games won as often as the engine's. In phase 8 step 1's tables (four
+   seeds) those at 16 points or fewer scored 1.7 over (± 0.3), and since step 2 1.1 over (±
+   0.3). Phase 8 step 4 takes up the bottom of the reach.
 6. **A team's passing.** Replaying every 2021–26 game with its players, real teams' targets
    spread more from game to game than the engine's: sd 7.9 a game against 7.0, at about the
    same mean. Real teams' yards a pass also swing more from game to game beyond what chance
@@ -933,7 +934,25 @@ play-by-play files of the 2025–26 replays (`describe`).
    his simulated ones at both ends (sd 0.961 of the real miss; 11.7% of them below his 10th
    percentile and 12.6% above his 90th), go more with his second wide receiver's (+0.327
    against +0.273) and more against his own defence's (−0.100 against −0.048), and a first
-   wide receiver's go more against the other defence's (−0.166 against −0.114).
+   wide receiver's go more against the other defence's (−0.166 against −0.114). Phase 8 step
+   2 draws each offence's passing day: how its dropbacks end, and its quality on dropbacks and
+   on runs with its game plan. Over four seeds of replays the quarterback's points spread more
+   (sd 8.19 against 8.05; real 8.52 ± 0.11). What's left:
+   - Real teams' passing spreads more within a season: dropbacks sd 8.02 against 7.61,
+     completions 5.41 against 4.97, passing yards 68.2 against 65.3.
+   - A real team that throws more than its situation says completes more that day (+0.142
+     against +0.034) and runs worse (−0.122 against −0.021). Larger draws for it raise the
+     points a team scores over a season, which the QualityMap takes back off its quality, and
+     interceptions rise beyond real ones'.
+   - A third of the quarterback's missing spread is his own running. Of the 7.7 points² by
+     which his variance falls short at step 1, passing yards and the 300-yard bonus are 4.2,
+     rushing 2.4 and touchdown passes 1.1. His rushing yards spread 17.1 a game against 20.7,
+     and his attempts 8.07 against 9.41.
+   - Where the yards go: the engine's possessions start 1.5 yards nearer the goal line (69.4
+     against 70.9; 2.2 to 2.6 in replays of 2021–23, whose kickoffs come from 2025–26's plays),
+     so replays of older seasons reach their lines' points on fewer yards. And yards a pass are
+     0.19 to 0.30 short in every season from 2022 on, with less of a swing in yards after the
+     catch (0.50 beyond chance against 0.61).
 7. **Kicks the engine doesn't play** (phase 5 step 2). A punt the kicking side
    recovers after a muff: 0.77% of 2025–26's punts, about once in 18 games. The punt pool
    keeps only punts after which the other side had the ball or scored, so the engine always
@@ -8985,19 +9004,171 @@ measure shows beyond them goes to the known gaps.
        and both tails of the quarterback's points.
      - Each seed's games are kept apart.
      - The full suite passes (308 tests).
-2. **A team's passing day.** In real games a team's passing has a good or a bad day as a
-   whole, which lifts or sinks all its receivers together. In 2025 a team's yards a pass swung
-   from game to game, beyond what chance gives, by 0.96 yards (sd) in real games and 0.84 in
-   the engine's (phase 3 step 1). A real team's targets spread more (sd 7.9 against 7.0), and
-   so do its dropbacks (8.5 against 7.7), which go with the other side's points more (+0.30
-   against +0.26). And the engine passes for less: 219.0 yards a game for the quarterback
-   against 224.3, with fewer long gains after the catch (gap 6). The options measured: a draw
-   for each offence's passing on the day, in how its passes end (completions, yards after the
-   catch, interceptions) and in how often it drops back, sized on the real swing beyond chance;
-   and where the shortfall in yards comes from. Step 1's baseline measures the swing within
-   each team's season. There the engine's yards a pass swing beyond chance at least as much as
-   real ones'. What real passing has more of is dropbacks and completions from game to game,
-   and how teams differ.
+2. **A team's passing day.** Done. Each game now moves how each offence's dropbacks end by
+   draws of their own (`models.ENDING_DAY_SD`): its passes thrown at or behind the line, those
+   thrown 20 or more yards, its sacks and its scrambles. The first two go against each other
+   and the last two together, as they do within real teams' seasons. Its quality on dropbacks
+   and on runs moves by small draws that go with its game plan, so a team that throws more
+   than its habit that day passes a little better and runs a little worse (`PASS_DAY_SD`,
+   `RUN_DAY_SD`). Over four seeds the
+   quarterback's points spread more (sd 8.19 against 8.05; real 8.52), with more big games
+   (30 or more in 7.3% of games against 6.7%; real 7.6%). Of the 45 figures more than two
+   standard errors from real at step 1, 11 come inside, and 2 go outside by less than their
+   own noise. Larger passing and running days would close more of the link with the plan, but
+   the QualityMap prices them by taking quality off every offence, and interceptions rise
+   beyond real ones'.
+
+   - **Where real passing days differ.** `players` replays of every 2021–26 game on seed 0,
+     against real games. Each part's swing from game to game within a team's season beyond
+     chance, given the situation (down, distance, field, score and time). Chance comes from
+     shuffling each team-season's plays among its games:
+
+     | A team-game's swing beyond chance (sd) | Real (± se) | Step 1 | Now |
+     |-|-:|-:|-:|
+     | Dropback share | 0.044 ± 0.002 | 0.039 | 0.039 |
+     | – on early downs | 0.034 ± 0.004 | 0.049 | 0.048 |
+     | – in the late windows | 0.088 ± 0.004 | 0.056 | 0.052 |
+     | Share of passes thrown at or behind the line | 0.033 ± 0.003 | 0.016 | 0.030 |
+     | Share thrown 20 or more yards | 0.022 ± 0.003 | 0.009 | 0.022 |
+     | Air yards an attempt | 0.88 ± 0.08 | 0.34 | 0.75 |
+     | Scrambles a dropback | 0.017 ± 0.002 | 0.008 | 0.016 |
+     | Sacks a dropback | 0.016 ± 0.002 | 0.021 | 0.021 |
+     | Completion, given the depth | 0.023 ± 0.005 | 0.022 | 0.024 |
+     | Yards after the catch, given the depth | 0.61 ± 0.07 | 0.35 | 0.50 |
+     | Yards a pass, given the depth | 0.50 ± 0.09 | 0.69 | 0.65 |
+     | Run success | 0.030 ± 0.005 | none | 0.022 |
+
+     - How real teams' dropbacks end swings about twice as much as the engine's did. Between
+       the ways they end, a real day with more passes behind the line has fewer deep ones
+       (−0.56 ± 0.12 beyond chance), and sacks go with scrambles (+0.54 ± 0.20). The ending
+       draws are sized and correlated so that the replays swing as real games do. Their sack
+       entry is phase 3 step 6's draw (0.30), which already swung more than real sacks.
+     - Completions given the depth already swung as much as real ones, and yards a pass given
+       the depth more (0.69 against 0.50), though yards after the catch less (0.35 against
+       0.61). So no draw on how passes end was wanted for its own sake.
+     - Within a team-game, a real team that throws more than its situation says completes more
+       of its passes (correlation of residuals +0.142) and runs worse (run success −0.122),
+       while its points over the line don't move (+0.014). At step 1 the engine's read +0.026,
+       +0.001 and +0.018; now +0.034, −0.021 and +0.011.
+     - The two offences in a game barely share a day: their dropback shares' residuals go
+       together +0.03 in real games (−0.03 in the engine), their completions +0.08 (+0.01).
+       Nothing is drawn for both.
+     - A real team's dropback share swings more in the late windows (0.088 against 0.056), and
+       its lean there goes with its lean on early downs (+0.142 against +0.034).
+   - **The options** (`scrimmage/engine.py`, `models.py`).
+     - Ending draws (`GameModel.ending_day_sd`, `ending_day_corr`): log-odds shifts to each
+       offence's ending habits, one per game, correlated, each centred at the league's share
+       (`ENDING_RATES`), so a team's shares over games stay its habits'. They replace
+       `sack_game_sd`: the sack draw is now their sack entry.
+     - A passing day (`pass_day_sd`, `pass_day_plan`): a draw on the offence's quality on its
+       dropbacks, correlated with its game plan's draw. A running day (`run_day_sd`,
+       `run_day_plan`): one on its quality on runs, the plan going against it.
+     - The game plan carried into the late windows as well. On two seeds it moved the pairs
+       both ways (from 5 off to 2 with the endings alone, from 3 to 6 with the passing day),
+       and it was left out.
+   - **Choosing them.** Each option replayed every 2021–26 game on four seeds, against step
+     1's tables on the same seeds. These are the figures more than two standard errors from
+     real, of 26 pairs, 37 of a team's passing, 7 of the quarterback's, 21 of plays in a game,
+     30 links and 28 by the line:
+
+     | Four seeds | Pairs | Passing | Quarterback | Plays | Links | By the line | All |
+     |-|-:|-:|-:|-:|-:|-:|-:|
+     | Step 1 | 5 | 16 | 4 | 6 | 10 | 4 | 45 |
+     | Endings, passing day 0.10, running day 0.08 | 3 | 18 | 4 | 3 | 7 | 4 | 39 |
+     | Endings, passing day 0.10 | 5 | 16 | 3 | 5 | 8 | 3 | 40 |
+     | Endings, passing day 0.07, running day 0.055 | 4 | 15 | 2 | 7 | 6 | 2 | 36 |
+
+     - The first opens interceptions: 0.790 a game against 0.772 at step 1 (real 0.755 ±
+       0.017; 2.07 standard errors, and 2.27 on the rate). A team that throws more on the days
+       it passes better scores more over a season, and the QualityMap takes that back off
+       every offence's quality. It shows at each depth: 0.0226 interceptions a pass thrown 1 to
+       19 yards against 0.0215, and 0.0662 thrown 20 or more against 0.0606. It opens the
+       quarterback's 30-point games too (2.00 standard errors), and the points of the
+       defences facing teams implied at 22 to 25 (2.34).
+     - The last goes in. The two it puts outside moved by less than their own noise: the first
+       wide receivers on the two sides (+0.036 against +0.043; real +0.090 ± 0.026, 2.07
+       standard errors), and the two teams' first downs (−0.210 against −0.205; real −0.152 ±
+       0.027, 2.15 standard errors; the simulated figures' standard error is 0.010).
+   - **What it closes** (four seeds; real ± se, step 1, now):
+     - The quarterback: sd 8.52 ± 0.11, 8.05, 8.19. 90th percentile 28.66 ± 0.31, 27.76,
+       28.18. 30 points or more 7.6% ± 0.5, 6.7%, 7.3%. Under 5 points 6.0% ± 0.4, 5.0%,
+       5.2%.
+     - Pairs: the quarterback with his second wide receiver +0.360 ± 0.019, +0.323, +0.333.
+       The two quarterbacks +0.181 ± 0.028, +0.125, +0.133.
+     - A team's passing: its completion rate's swing beyond chance 0.032 ± 0.004, 0.023,
+       0.025. Its spreads within a season move toward real ones without reaching them:
+       dropbacks 8.02, 7.58, 7.61; completions 5.41, 4.87, 4.97; passing yards 68.2, 64.4,
+       65.3. Interceptions 0.755 ± 0.017 a game, 0.772, 0.774.
+     - Links: the quarterback with the other side's dropbacks +0.160 ± 0.020, +0.117, +0.130.
+       The first running back with them +0.123 ± 0.019, +0.075, +0.086. The second wide
+       receiver with the other side's points +0.100 ± 0.017, +0.061, +0.067. The defence with
+       its own offence's yards a pass +0.075 ± 0.019, +0.028, +0.049.
+     - By the line: teams implied at 16 or fewer score 1.08 ± 0.32 over their lines (step 1
+       1.73 ± 0.33; real −0.16 ± 0.63). The defences facing them score 8.95 ± 0.13 points
+       (8.60 ± 0.12; real 9.56 ± 0.42).
+     - Still off: the first and second wide receivers (+0.019 against +0.078 ± 0.019), the
+       quarterback with the other first running back (+0.001 against +0.050 ± 0.017), the
+       first wide receiver with the other defence (−0.162 against −0.204 ± 0.016), a team's
+       spreads within its season, its yards a pass (6.88 against 7.10), and plays (step 3).
+   - **Where the shortfall in yards comes from.** In part, where possessions start. The
+     engine's start 69.4 yards from the goal line on average, real ones 70.9. In replays of
+     2021–23 they start 2.2 to 2.6 yards nearer, in 2024 0.8, in 2025–26 0.2 to 0.4: kickoffs
+     are drawn from 2025–26's plays (`recent_seasons`), under the new kickoff rules, for every
+     season. So replays of older seasons reach their lines' points on fewer yards. (The
+     walk-forward and the weekly run fit each season on the four before it, with the last two's
+     kickoffs.) The engine's
+     games also have more possessions (20.79 against 20.55) with fewer rush and pass yards
+     each (31.4 against 32.7). The rest is yards a pass: 0.19 to 0.30 short in every season
+     from 2022 on (in 2021 as many as real), with fewer yards after the catch (gap 6).
+   - **`check`** (AUC, seed 0 / seed 1): games 0.608 / 0.576 (± 0.013 / 0.030 over folds),
+     drives 0.575 / 0.568 (± 0.007 / 0.008), plays 0.603 / 0.600 (± 0.006 / 0.008). Step 1
+     read 0.574 / 0.579, 0.574 / 0.579 and 0.599 / 0.604. What gives the games away is what
+     did: plays, timeouts in the last two minutes and penalties.
+   - **The walk-forward**, as at step 1 (`ffsim walkforward --seasons Y --engines scrimmage`,
+     each season of 2023–26, 3,000 simulations a week), on the 68 weeks step 1 played. Its run
+     also played 2026's week 15, whose play-by-play has come in since (its defences only; the
+     players' stats haven't), and that week is left out here.
+
+     | The walk-forward, 2023–26 | Step 2 | Step 1 |
+     |-|-:|-:|
+     | Players: CRPS | 3.328 | 3.328 |
+     | – below the 10th percentile | 8.7% | 8.7% |
+     | – above the 90th | 11.0% | 10.9% |
+     | – above the 99th | 1.31% | 1.34% |
+     | Quarterbacks: below the 10th | 11.4% | 11.5% |
+     | – above the 90th | 12.4% | 12.3% |
+     | Pairs: from real, on average | 0.021 | 0.022 |
+     | – more than 2 se off | 3 | 3 |
+     | Stacks: CRPS | 10.186 | 10.185 |
+     | – below the 10th percentile | 9.0% | 9.0% |
+     | – above the 90th | 12.3% | 12.3% |
+     | – above the 99th | 1.76% | 1.72% |
+     | – with a bring-back: above the 90th | 11.4% | 11.5% |
+     | Moneyline: Brier score | 0.211 | 0.211 |
+
+     - Nothing moves beyond noise. On a slate each player's points are centred on the
+       projection and spread to its range (phase 4 steps 2 and 3). The same three pairs miss,
+       the quarterback with his second wide receiver by a little less (+0.277 against +0.274;
+       real +0.326 ± 0.041).
+     - Simulated teams score nearer their lines: 0.03 under at home and 0.04 over away, against
+       0.13 and 0.12 under at step 1.
+   - **Tests** (`tests/test_scrimmage.py`, `tests/test_describe.py`).
+     - A larger sack entry in the ending draws spreads an offence's sacks more from game to
+       game at the same share of dropbacks.
+     - With the passing and running days, an offence that throws more that day completes more
+       and gains less a carry.
+     - The ending draws spread the shares thrown behind the line and deep, against each other,
+       at the same shares over games.
+     - The fit plays the constants.
+     - The test of how quality changes the way plays end holds quality still, now without the
+       passing and running days too.
+     - The round trip of play-by-play files (phase 5 step 5) drew a flag on a sack in the end
+       zone, "SAFETY NULLIFIED by Penalty", which the parser didn't read. Its simulated text
+       had the flag alone, so it read as before the snap, as the 9 flags phase 5 step 5 found
+       did. The parser reads it now. The writer moves it to the simulated spot and keeps the
+       wiped-out safety only where the sack still reaches the end zone. The forms those 9
+       came from are still unread.
+     - The full suite passes (311 tests).
 3. **Plays in a game.** 2025–26 offences run fewer plays than the engine's: 120.4 rush and
    pass plays a game in regulation, against 122.0, though over 2021–26 the engine runs as many
    as real offences (122.5 against 122.3) from plays drawn from all of 2021–26 (gap 1). And

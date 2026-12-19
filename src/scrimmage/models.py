@@ -1088,7 +1088,8 @@ PLAN_SD = 0.19
 HURRY_GAME_SD, BEHIND_GAME_SLOPE, BEHIND_GAME_SD = 0.81, 0.88, 0.55
 PACE_GAME_SD, PACE_SHARED_SD, TEMPO_GAME_CORR = 0.78, 0.40, -0.33
 # Each offence's sacks on the day: its sack habit moves from game to game by a draw of its own
-# (log-odds), centred at the league's rate (SACK_RATE, sacks a dropback in 2021-26) so that its
+# (log-odds; since phase 8 step 2, the sack entry of ENDING_DAY_SD's draws), centred at the
+# league's rate (SACK_RATE, sacks a dropback in 2021-26) so that its
 # share over games stays its habit's. It is drawn after the line has set the offence's quality,
 # so a game with more sacks scores less, as a real one does. Sized in phase 3 step 6: replaying
 # every 2021-26 game with each half-season's habits from the other half, an offence's sacks in
@@ -1098,6 +1099,27 @@ PACE_GAME_SD, PACE_SHARED_SD, TEMPO_GAME_CORR = 0.78, 0.40, -0.33
 # where it was: the QualityMap, which prices each game's habits, made up for it.
 SACK_GAME_SD = 0.30
 SACK_RATE = 0.065
+# Each offence's passing day (phase 8 step 2). Within a real team's season, how its dropbacks
+# end swings from game to game beyond chance: one day more of its passes are thrown at or behind
+# the line, another more of them 20 or more yards (the two going against each other, -0.56 ±
+# 0.12), and its sacks and scrambles go together (+0.54 ± 0.20). And a team that throws more
+# than its habit that day completes more of its passes and runs worse. ENDING_DAY_SD: each
+# game's draw on each of an offence's ending habits (ENDING_HABITS: behind, deep, sack,
+# scramble; log-odds over a short pass), correlated ENDING_DAY_CORR and centred at the league's
+# shares of dropbacks ending each way in 2021-26 (ENDING_RATES), so that its shares over games
+# stay its habits'. Its sack entry is SACK_GAME_SD; the others are sized so that replays of
+# 2021-26 swing beyond chance as much as real games. PASS_DAY_SD: a draw on the offence's
+# quality on dropbacks, going with its game plan's draw (PLAN_SD) by PASS_DAY_PLAN; RUN_DAY_SD:
+# one on its quality on runs, the plan's draw going against it by RUN_DAY_PLAN. These two are
+# smaller than real days would want: a team that throws more on the days it passes better
+# scores more over a season, the QualityMap takes that back off its quality, and at 0.10 and
+# 0.08 interceptions rose beyond real ones' (0.790 a game, against 0.755 ± 0.017).
+ENDING_RATES = np.array([0.194, 0.103, SACK_RATE, 0.049])
+ENDING_DAY_SD = np.array([0.16, 0.18, SACK_GAME_SD, 0.29])
+ENDING_DAY_CORR = np.array([[1.0, -0.56, 0.0, 0.0], [-0.56, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.54],
+                            [0.0, 0.0, 0.54, 1.0]])
+PASS_DAY_SD, PASS_DAY_PLAN = 0.07, 1.0
+RUN_DAY_SD, RUN_DAY_PLAN = 0.055, 0.7
 
 
 @functools.lru_cache(maxsize=16)
@@ -1219,8 +1241,18 @@ class GameModel:
     pace_game_sd: float = 0.0
     pace_shared_sd: float = 0.0
     tempo_game_corr: float = 0.0
-    # Spread of each offence's sack habit from game to game. See SACK_GAME_SD.
-    sack_game_sd: float = 0.0
+    # Each offence's passing day (0 or None: none). ending_day_sd: the spread of each game's
+    # draws on its ending habits, one per ENDING_HABITS (log-odds, centred at ENDING_RATES; the
+    # sack entry is its sack habit's), correlated ending_day_corr. pass_day_sd: a draw on its
+    # quality on dropbacks, correlated pass_day_plan with its game plan's draw (plan_sd);
+    # run_day_sd: one on its quality on runs, the plan's draw going against it by run_day_plan.
+    # See ENDING_DAY_SD.
+    ending_day_sd: np.ndarray | None = None
+    ending_day_corr: np.ndarray | None = None
+    pass_day_sd: float = 0.0
+    pass_day_plan: float = 0.0
+    run_day_sd: float = 0.0
+    run_day_plan: float = 0.0
     # The league's shifts to the mix of looks in a draw's window, by kind of play (0
     # dropbacks, 1 runs) and LOOK_SITUATIONS, one per feature of LOOK_FEATURES; and whether
     # the plays had play-action and personnel tags at all (a tag none had is left out of the
@@ -1989,7 +2021,9 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      late_quality=LATE_QUALITY.copy(), hurry_shift=hurry_shift, start_timeout=start_timeout,
                      hurry_game_sd=HURRY_GAME_SD, behind_game_slope=BEHIND_GAME_SLOPE, behind_game_sd=BEHIND_GAME_SD,
                      pace_game_sd=PACE_GAME_SD, pace_shared_sd=PACE_SHARED_SD, tempo_game_corr=TEMPO_GAME_CORR,
-                     sack_game_sd=SACK_GAME_SD,
+                     ending_day_sd=ENDING_DAY_SD.copy(), ending_day_corr=ENDING_DAY_CORR.copy(),
+                     pass_day_sd=PASS_DAY_SD, pass_day_plan=PASS_DAY_PLAN, run_day_sd=RUN_DAY_SD,
+                     run_day_plan=RUN_DAY_PLAN,
                      swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,
                      punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known,
                      ending_beta=ending_beta, urgent_ending=urgent_ending, urgent_clock=urgent_clock,

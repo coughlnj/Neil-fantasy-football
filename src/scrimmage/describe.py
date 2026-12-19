@@ -72,7 +72,8 @@ PLAYS = {
                        rf"(?P<at>{SPOT}|end zone)\.$"),
     "scramble": re.compile(rf"^(?P<carrier>{NAME}) scrambles(?: (?P<dir>{DIR}))?" + END),
     "sack": re.compile(rf"^(?P<passer>{NAME}) sacked(?P<sob> ob)? (?:at (?P<spot>{SPOT})|in End Zone) for "
-                       rf"(?P<yards>{YARDS})(?P<sf>, SAFETY)?(?: \((?P<tk>[^()]*)\))?\.$"),
+                       rf"(?P<yards>{YARDS})(?P<sf>, SAFETY(?P<null> NULLIFIED by Penalty)?)?"
+                       rf"(?: \((?P<tk>[^()]*)\))?\.$"),
     "kneel": re.compile(rf"^(?P<passer>{NAME}) kneels to (?P<spot>{SPOT}) for (?P<yards>{YARDS})\.$"),
     "spike": re.compile(rf"^(?P<passer>{NAME}) spiked the ball to stop the clock\.$"),
     "punt": re.compile(rf"^(?P<punter>{NAME}) punts (?P<dist>-?\d+) yards? (?:from (?P<kfrom>{SPOT}) )?to "
@@ -322,7 +323,7 @@ def _play(s: str, off: str, de: str) -> dict | None:
             return {"kind": kind, **_carry_fields(g, off, de)}
         if kind == "sack":
             return {"kind": kind, "passer": g["passer"], "tk": g.get("tk"), "ob": "sob" in g,
-                    "yards": yards_of(g["yards"]), "safety": "sf" in g,
+                    "yards": yards_of(g["yards"]), "safety": "sf" in g, "null": "null" in g,
                     "end": 100.0 if "spot" not in g else yl_of(g["spot"], off, de)}
         if kind == "kneel":
             return {"kind": kind, "passer": g["passer"], "yards": yards_of(g["yards"]),
@@ -565,7 +566,8 @@ def _snap(r: dict, p: dict, off: str, de: str, kind: str, event: str, moved: boo
         tk = f" ({p['tk']})" if p.get("tk") else ""
         ob = " ob" if p.get("ob") else ""
         if safety:
-            return f"{passer} sacked{ob} in End Zone for {yards_text(yards, '0 yards')}, SAFETY{tk}."
+            null = " NULLIFIED by Penalty" if event == "penalty" and p.get("null") else ""
+            return f"{passer} sacked{ob} in End Zone for {yards_text(yards, '0 yards')}, SAFETY{null}{tk}."
         return f"{passer} sacked{ob} at {spot(end, off, de)} for {yards_text(yards, '0 yards')}{tk}."
     return f"{passer} kneels to {spot(end, off, de)} for {yards_text(yards)}."
 
@@ -1628,6 +1630,11 @@ def _flag_from(r: dict, head: dict, yl: float, delta: float, pen: float) -> dict
         elif p.get("td"):
             # A touchdown from closer in, wiped out: from here it stops short.
             d["play"] = {**p, "td": False, "null": False, "tk": p.get("tk") or UNKNOWN}
+        elif p.get("safety"):
+            # A safety wiped out (a sack in the end zone): from here it reaches the end zone, or
+            # stops short of it.
+            d["play"] = {**p, "yards": yl - 100, "end": 100.0} if yl - yards >= 100 else \
+                {**p, "safety": False, "null": False, "end": yl - yards}
         elif yl - yards >= 100:
             d["play"] = {**p, "yards": yl - 99}
     elif p is not None and p["kind"] == "pick" and np.isfinite(p.get("at", np.nan)):
@@ -2092,7 +2099,7 @@ def _end_of(d: dict, start: float) -> float:
     kind = p.get("kind")
     ball = np.nan
     if kind in ("catch", "run", "scramble", "sack", "kneel"):
-        if not ((p.get("td") and not p.get("null")) or p.get("safety")):
+        if not ((p.get("td") or p.get("safety")) and not p.get("null")):
             ball = p.get("end", np.nan)
             if p.get("null"):
                 ball = start

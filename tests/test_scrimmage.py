@@ -562,7 +562,8 @@ def test_quality_changes_how_a_play_ends_only_part_of_the_time(fitted):
     import dataclasses
     _, model = fitted
     assert (model.swap_complete, model.swap_turnover) == (M.SWAP_COMPLETE, M.SWAP_TURNOVER)
-    calm = dataclasses.replace(model, team_sd=0.0, game_sd=0.0)
+    # No draws on quality: neither the team's and the game's nor the passing and running days.
+    calm = dataclasses.replace(model, team_sd=0.0, game_sd=0.0, pass_day_sd=0.0, run_day_sd=0.0)
 
     def offence(share, q, seed):
         # 2,400 games: with shares of 0 catches go about 0.9 yards farther (± 0.06 a run).
@@ -714,20 +715,79 @@ def test_each_game_has_its_own_tempo(fitted):
 
 @needs_data
 def test_each_game_has_its_own_sacks(fitted):
-    """Each game moves each offence's sack habit by a draw of its own: an offence's sacks spread
-    more from game to game while the share of its dropbacks that end in a sack stays put."""
+    """Each game moves each offence's sack habit by a draw of its own (the sack entry of its
+    ending draws): an offence's sacks spread more from game to game while the share of its
+    dropbacks that end in a sack stays put."""
     import dataclasses
     _, model = fitted
-    assert model.sack_game_sd == M.SACK_GAME_SD > 0
+    sack = M.ENDING_HABITS["sack"]
+    assert model.ending_day_sd[sack] == M.SACK_GAME_SD > 0
 
     def team_games(sd):
-        stats, _ = simulate(dataclasses.replace(model, sack_game_sd=sd), 1500, np.random.default_rng(7),
+        ending = np.zeros(len(M.ENDING_HABITS))
+        ending[sack] = sd
+        stats, _ = simulate(dataclasses.replace(model, ending_day_sd=ending), 1500, np.random.default_rng(7),
                             quality=(0.0, 0.0))
         return stats["sacks"].ravel(), stats["dropbacks"].ravel()
 
     (sacks0, dropbacks0), (sacks1, dropbacks1) = team_games(0.0), team_games(0.6)
     assert abs(sacks1.sum() / dropbacks1.sum() - sacks0.sum() / dropbacks0.sum()) < 0.004
     assert sacks1.var() > 1.3 * sacks0.var()
+
+
+def _team_game_days(model, n, seed, **settings):
+    """Each simulated offence-game's dropback share outside the late windows, completion rate,
+    yards a carry on runs, and shares of its passes thrown at or behind the line and 20 or more
+    yards, with the engine's settings changed."""
+    import dataclasses
+    _, log = simulate(dataclasses.replace(model, **settings), n, np.random.default_rng(seed), quality=(0.0, 0.0),
+                      log_games=n)
+    plays = log[log["event"].isin(["pass", "run", "sack", "scramble"]) & (log["qtr"] <= 4)].copy()
+    plays["drop"] = (plays["event"] != "run").astype(float)
+    key = ["game", "home_off"]
+    out = pd.DataFrame({"share": plays[plays["late"] == 0].groupby(key)["drop"].mean()})
+    passes = plays[plays["event"] == "pass"]
+    out["completion"] = passes.groupby(key)["complete"].mean()
+    out["behind"] = (passes["air_yards"] <= 0).groupby([passes[k] for k in key]).mean()
+    out["deep"] = (passes["air_yards"] >= 20).groupby([passes[k] for k in key]).mean()
+    runs = plays[plays["event"] == "run"]
+    out["carry"] = runs.groupby(key)["yards"].mean()
+    return out.dropna()
+
+
+@needs_data
+def test_a_passing_day_goes_with_the_plan(fitted):
+    """Each offence's passing day: with pass_day_sd and pass_day_plan, an offence that throws
+    more that day also completes more of its passes; with run_day_sd and run_day_plan, its runs
+    go worse. The fit plays models.PASS_DAY_SD and RUN_DAY_SD."""
+    _, model = fitted
+    assert (model.pass_day_sd, model.pass_day_plan) == (M.PASS_DAY_SD, M.PASS_DAY_PLAN)
+    assert (model.run_day_sd, model.run_day_plan) == (M.RUN_DAY_SD, M.RUN_DAY_PLAN)
+    assert model.pass_day_sd > 0 and model.run_day_sd > 0
+    base = _team_game_days(model, 1500, 22, plan_sd=0.6, pass_day_sd=0.0, run_day_sd=0.0)
+    day = _team_game_days(model, 1500, 22, plan_sd=0.6, pass_day_sd=0.5, pass_day_plan=1.0, run_day_sd=0.5,
+                          run_day_plan=1.0)
+    assert day["share"].corr(day["completion"]) > base["share"].corr(base["completion"]) + 0.1
+    assert day["share"].corr(day["carry"]) < base["share"].corr(base["carry"]) - 0.05
+
+
+@needs_data
+def test_each_game_has_its_own_endings(fitted):
+    """With ending_day_sd, each game moves each offence's ending habits by draws of their own:
+    its shares of throws behind the line and deep spread more from game to game, against each
+    other as ending_day_corr says, while their shares over games stay put. The fit plays
+    models.ENDING_DAY_SD and ENDING_DAY_CORR."""
+    _, model = fitted
+    assert np.array_equal(model.ending_day_sd, M.ENDING_DAY_SD)
+    assert np.array_equal(model.ending_day_corr, M.ENDING_DAY_CORR)
+    corr = np.eye(4)
+    corr[0, 1] = corr[1, 0] = -0.8
+    base = _team_game_days(model, 1500, 23, ending_day_sd=np.zeros(4))
+    day = _team_game_days(model, 1500, 23, ending_day_sd=np.array([0.6, 0.6, 0.0, 0.0]), ending_day_corr=corr)
+    for col in ("behind", "deep"):
+        assert abs(day[col].mean() - base[col].mean()) < 0.01
+        assert day[col].std() > 1.1 * base[col].std()
+    assert day["behind"].corr(day["deep"]) < base["behind"].corr(base["deep"]) - 0.05
 
 
 @needs_data

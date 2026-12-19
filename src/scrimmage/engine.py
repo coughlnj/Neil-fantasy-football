@@ -149,8 +149,8 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       shifts in log-odds, each over a pass thrown 1 to 19 yards, to how the real plays of a
       dropback's look in its window ended; and by the names of models.LONG_ENDING_HABITS,
       what it adds to them on third and fourth down with 7 or more to go. A habit left out
-      is the league's. Each game moves each offence's sack habit by its own draw
-      (model.sack_game_sd; models.SACK_GAME_SD), centred to keep its sacks over games.
+      is the league's. Each game moves each offence's ending habits by draws of their own
+      (model.ending_day_sd; models.ENDING_DAY_SD), centred to keep its shares over games.
     log_games: keep the event log of this many games (see log.py).
     on_play: optional callback(games, offence, play) for the dropbacks and runs of each step,
       to attach players (players.Box). play holds arrays: event (codes of CODE), complete,
@@ -185,6 +185,17 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
     return _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, on_try, max_steps)
 
 
+def _day_draw(sd: float, corr: float, plan, rng: np.random.Generator, n: int):
+    """A draw for each offence on the day with spread sd (None if 0), correlated corr with the
+    game plan's standard draw (plan, shape (2, n); None: no plan drawn)."""
+    if sd <= 0:
+        return None
+    z = rng.standard_normal((2, n))
+    if plan is not None and corr:
+        z = corr * plan + np.sqrt(1.0 - corr * corr) * z
+    return sd * z
+
+
 def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games, on_play, on_try, max_steps):
     quality = _per_game(quality, n)
     if model.team_sd > 0 or model.game_sd > 0:
@@ -195,8 +206,10 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     # Each offence's pass habit in each of the situations of models.PASS_SITUATIONS, with its
     # game plan on the day outside the late windows (early downs, red zone, third down).
     leans = np.stack([_per_game(style[k], n) for k in M.PASS_SITUATIONS])
+    plan = None
     if model.plan_sd > 0:
-        leans[:3] = leans[:3] + model.plan_sd * rng.standard_normal((2, n))
+        plan = rng.standard_normal((2, n))
+        leans[:3] = leans[:3] + model.plan_sd * plan
     # Named apart from `hurry`, each step's choice to go to the line without a huddle.
     habit_close, habit_behind = _per_game(style["hurry"], n), _per_game(style["hurry_behind"], n)
     hurry_habit = bool(np.any(habit_close != 0) or np.any(habit_behind != 0))
@@ -220,9 +233,18 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     # Fourth-down and two-point habits (log-odds shifts), each offence's.
     go_normal, go_late, two_habit = (_per_game(style[k], n) for k in ("go", "go_late", "two_point"))
     go_habit, two_on = bool(np.any(go_normal != 0) or np.any(go_late != 0)), bool(np.any(two_habit != 0))
+    # Each offence's passing day (models.ENDING_DAY_SD): its quality on dropbacks moves by a
+    # draw that goes with its game plan's, and its quality on runs by one the plan goes against
+    # (a team that passes more that day passes better and runs worse).
+    pass_day = _day_draw(getattr(model, "pass_day_sd", 0.0), getattr(model, "pass_day_plan", 0.0), plan, rng, n)
+    run_day = _day_draw(getattr(model, "run_day_sd", 0.0), -getattr(model, "run_day_plan", 0.0), plan, rng, n)
     # Each offence's strength on runs: its quality there, its own edge and the defence's.
     run_q = quality * run_quality + _per_game(style["run_edge"], n) - _per_game(style["run_stop"], n)[::-1]
+    if run_day is not None:
+        run_q = run_q + run_day
     run_q = np.clip(run_q, -0.95, 0.95)
+    if pass_day is not None:
+        quality = np.clip(quality + pass_day, -0.95, 0.95)
     # Look habits: shape (2 teams, n games, 2 kinds of play (dropback, run), look features).
     look_habit = np.zeros((2, n, 2, M.LOOK_FEATURES.shape[1]))
     for name, value in style["looks"].items():
@@ -237,12 +259,21 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             ending_habit[:, :, 1, M.LONG_ENDING_HABITS[name]] += _per_game(value, n)
         else:
             ending_habit[:, :, :, M.ENDING_HABITS[name]] += _per_game(value, n)[:, :, None]
-    # Each offence's sacks on the day (models.SACK_GAME_SD): its sack habit moves by a draw of
-    # its own, centred so that its sacks over games stay its habit's.
-    sack_sd = getattr(model, "sack_game_sd", 0.0)
-    if sack_sd > 0:
-        centre = M.logit_centre(np.log(M.SACK_RATE / (1.0 - M.SACK_RATE)), sack_sd)
-        ending_habit[:, :, :, M.ENDING_HABITS["sack"]] += (sack_sd * rng.standard_normal((2, n)) - centre)[:, :, None]
+    # How each offence's dropbacks end on the day (models.ENDING_DAY_SD): each ending habit,
+    # sacks among them, moves by a draw of its own, the draws correlated, each centred so that
+    # the offence's shares over games stay its habits'.
+    ending_sd = getattr(model, "ending_day_sd", None)
+    if ending_sd is not None and np.any(np.asarray(ending_sd) > 0):
+        sd = np.asarray(ending_sd, float)
+        draws = rng.standard_normal((len(sd), 2, n))
+        corr = getattr(model, "ending_day_corr", None)
+        if corr is not None:
+            draws = np.tensordot(np.linalg.cholesky(np.asarray(corr, float)), draws, axes=1)
+        for j in M.ENDING_HABITS.values():
+            if sd[j] > 0:
+                rate = M.ENDING_RATES[j]
+                centre = M.logit_centre(np.log(rate / (1.0 - rate)), sd[j])
+                ending_habit[:, :, :, j] += (sd[j] * draws[j] - centre)[:, :, None]
     ended = model.plays.ending_key is not None
     post = season_type == "POST"
     col = model.plays.columns

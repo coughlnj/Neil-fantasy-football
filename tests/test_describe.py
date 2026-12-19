@@ -652,3 +652,29 @@ def test_simulated_injuries_take_players_out_and_bring_some_back():
         assert all(t.endswith("(50-L.One).") for t in text[until + 1:])
         came_back.add(bool(back))
     assert came_back == {True, False}
+
+
+# A sack in the end zone that a flag wiped out (2025's only one).
+WIPED_SAFETY = ("(5:41) (Shotgun) 6-J.Browning sacked in End Zone for -7 yards, SAFETY NULLIFIED by Penalty "
+                "(sack split by 97-A.Hutchinson and 51-R.Lopez). PENALTY on DET-6-T.Arnold, Defensive Holding, 5 "
+                "yards, enforced at CIN 7 - No Play.",
+                dict(event="penalty", clock=341, yl=93, penalty=1, pen_yards=5), "CIN", "DET")
+
+
+def test_a_safety_a_flag_wiped_out_moves_with_the_play():
+    """A flag's text keeps the play it wiped out, so that it reads as after the snap. A sack
+    in the end zone whose safety the flag wiped out is read and written back word for word;
+    drawn farther out it is a sack in the field, and drawn nearer its own goal line it is
+    still in the end zone."""
+    desc, row, off, de = WIPED_SAFETY
+    d = D.parse(desc, off, de)
+    assert not d["other"] and d["play"]["kind"] == "sack" and d["play"]["safety"] and d["play"]["null"]
+    assert D.write(log_of([row]), [d], [off], [de])[0] == desc
+    log = log_of([{"home_off": 1, "own_yards": np.nan, "no_huddle": 0, **row, "yl": yl, "clock": clock}
+                  for yl, clock in ((41, 341), (96, 300))]).assign(game="2025_01_KC_DEN#0", source=[0, 0])
+    sim_off, sim_de = D.sim_teams(log)
+    text = D.write(log, D.sim_details(log, sources_of([WIPED_SAFETY], [2025]), seed=0), sim_off, sim_de)
+    assert text == ["(5:41) (Shotgun) #P sacked at KC 48 for -7 yards (sack split by #P and #P). PENALTY on KC-#P, "
+                    "Defensive Holding, 5 yards, enforced at KC 41 - No Play.",
+                    "(5:00) (Shotgun) #P sacked in End Zone for -4 yards, SAFETY NULLIFIED by Penalty (sack split "
+                    "by #P and #P). PENALTY on KC-#P, Defensive Holding, 5 yards, enforced at DEN 4 - No Play."]
