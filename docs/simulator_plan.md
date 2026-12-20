@@ -342,7 +342,9 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
 ## What the engine does now
 
 - **Clock.** Each play's duration from snap to whistle depends on the play type and
-  yards, fitted from plays that ended with the clock stopped. Time between plays is
+  yards, fitted from 2021–26's plays that ended with the clock stopped (5.5 seconds on
+  average), and spreads about that average as theirs do, with a long tail (phase 8 step 3).
+  Time between plays is
   drawn from real snaps in the same situation: whether the clock was running,
   stopped or restarting after the ball went out of bounds; six windows of the game;
   five score groups; and whether the offence hurried to the line (no-huddle) or
@@ -695,8 +697,22 @@ play-by-play files of the 2025–26 replays (`describe`).
    21.4 drives and 7.6 punts, and 61.4 plays a team in the box scores; over all 2021–26 games
    122.5 (step 15 122.4, real 122.3). After phase 3 step 6 (five seeds): 122.0 plays, 21.5
    drives and 7.75 punts (step 16 7.6), and 61.5 plays a team in the box scores; over all
-   2021–26 games 122.5 plays and 7.8 punts, as at step 16 (real 122.3 and 7.7). Phase 8 step 3
-   takes it up.
+   2021–26 games 122.5 plays and 7.8 punts, as at step 16 (real 122.3 and 7.7). After phase 8
+   step 3 (eight seeds of every 2021–26 game with its players), with plays as long as real
+   ones where the clock stops after them and spread as theirs, 2025–26's games run 121.7 rush
+   and pass plays in regulation (step 2 122.3, real 120.5), and replays of 2021–24 fitted on
+   those seasons alone 123.8 (six seeds; step 2 124.3, real 123.2). What's left, from phase 8
+   step 3's split of 2025–26's clock (seed 0): more of the engine's plays stop the clock (more
+   incompletions, and more plays out of bounds late in halves), less is left on the clock at
+   the quarters' last snaps (66 seconds a game against 76) and penalties take less time (96
+   against 103), while its kneel-downs take more (29 against 21). And the engine draws two
+   seasons' pace together, so the slower of the two runs more plays than real (2025 2.1 a game
+   over, 2026 0.1 under; replayed with 2021–24's fit, 2024 2.0 over, 2023 0.3 under). The
+   waits after plays that leave the clock running come from one pool for runs and completions,
+   where real ones differ: within the pool's quarters, score groups and tempos, the seconds
+   from an in-bounds run to the next snap spread with sd 5.4 and from a completion with 6.3,
+   the engine's with 6.2 both, and real offences go to the line without a huddle after 18% of
+   those completions and 8% of those runs, the engine's after 15% and 10% (2025–26, seed 0).
 2. **The end of each half.** Steps 4 and 4b fixed how offences choose between
    huddling, hurrying, spiking and a timeout, how often they pass, what they do on
    fourth down, how late plays turn out, and when they let a half run out. What is
@@ -807,6 +823,22 @@ play-by-play files of the 2025–26 replays (`describe`).
      stop the clock for the last kick later than real ones. Some of it may be rounding: the
      log cuts the engine's clock down to the whole second, and the official play-by-play
      almost never shows 0:00 before a snap or a timeout.
+   - **Late in close games and in two-score games** (phase 8 step 3, over all 2021–26 games,
+     seed 0 at step 2). Real games bound for overtime run 17.1 plays from 5:00 of the fourth
+     quarter (the engine 14.9) on 3.61 possessions (3.19), with 1.66 scores after 5:00 (1.41),
+     0.92 of them touchdowns (0.64). In games within 1 to 8 points at 5:00 the side behind
+     scores 3.54 points from then on (3.32), 10.2% go to overtime (7.7%), and in the last two
+     minutes the side ahead at 5:00 runs 2.77 plays (2.37), 62% of them dropbacks (55%).
+     Defences call 1.12 to 1.18 timeouts a game between 5:00 and 2:01 (real 0.93 to 0.95) and
+     0.61 in the last two minutes (real 0.68 in 2021–24, 0.84 in 2025–26). Down 9 or more in
+     the last two minutes, a real defence calls one on 20 to 21% of its chances and the
+     engine's on 4 to 5%, since its kneel rule has a defence two scores down concede. Taking
+     that rule to 16 points played the last two minutes of games 9 to 16 apart at 5:00 as real
+     ones go (the leader's plays 1.14 against 1.17 real and 0.89 before, its kneel-downs 1.43
+     against 1.37 and 1.59, the timeouts 1.03 against 1.07 and 0.76) but added plays (0.26 a
+     game over 2021–26, four seeds), so it waits on gap 1. Real 2025–26 defences tied or up 1
+     to 8 call more timeouts in the last two minutes than 2021–24's (62.5% and 29.9% of their
+     chances against 48.6% and 21.8%).
 3. **How the two teams in a game share the ball.** Step 7 closed what was gap 3, the
    spread of scores. Replaying every 2021–26 game with its line shows what is left, as
    correlations between the two teams in a game, real against the engine after phase 2
@@ -861,7 +893,12 @@ play-by-play files of the 2025–26 replays (`describe`).
    by the score through the fourth quarter as real ones do, −0.355 to −0.366: in each part of
    the game the two teams' shares correlate about as in real games, but over the whole game
    more (step 14 below); after step 15 −0.34 to −0.37, after step 16 −0.33 to −0.36.
-   Phase 8 step 3 takes up the plays.
+   Phase 8 step 3 split S's variance beyond the lines by when the plays come (seed 0): normal
+   times spread about as in real games (29.8 against 31.0), and most of what's missing is the
+   late windows with overtime (twice their covariance 2.6 against 6.5) and the late windows
+   themselves (20.2 against 22.6), close games' back-and-forth (gap 2). After it (eight seeds)
+   the plays read −0.52 (real −0.47 ± 0.02) and first downs −0.21 (real −0.15 ± 0.03), with S
+   at sd 8.09 (real 8.59 ± 0.19).
 4. **Penalties:** 13.2 a game against 12.2 in 2025–26. Real flags have become more
    frequent: 11.5 a game in 2021–23, 12.9 in 2024, 12.7 in 2025 and 13.9 so far in
    2026. The engine draws them at the rate of 2021–26 as a whole (12.2 a game, as those
@@ -9171,13 +9208,244 @@ measure shows beyond them goes to the known gaps.
        wiped-out safety only where the sack still reaches the end zone. The forms those 9
        came from are still unread.
      - The full suite passes (311 tests).
-3. **Plays in a game.** 2025–26 offences run fewer plays than the engine's: 120.4 rush and
-   pass plays a game in regulation, against 122.0, though over 2021–26 the engine runs as many
-   as real offences (122.5 against 122.3) from plays drawn from all of 2021–26 (gap 1). And
-   the game's total spreads too little (sd 7.8 against 8.5), the two teams' plays going apart
-   more than real ones' (−0.53 against −0.47), so games where both sides run a lot come too
-   rarely; what's left of it is in the late windows and overtime (gap 3). The options: pace and
-   play pools weighted toward recent seasons, and the late windows' part.
+3. **Plays in a game.** Done. A play now takes as long as real plays do where the clock stops
+   after it (`models.DURATION_BASE`, `DURATION_RETURN`, fitted to 2021–26's plays): 5.5 seconds
+   on average, where the engine's took 5.2. Each play's seconds spread about that average as
+   real ones do, wide and with a long tail (`DURATION_LOG_SD`), where the engine's kept within
+   about a second of it. Over eight seeds 2025–26's games run 121.7 rush and pass plays in
+   regulation, against 122.3 at step 2 (real 120.5 ± 0.3). 2021–24's, replayed with a model
+   fitted on those seasons alone, run 123.8 against 124.3 (six seeds; real 123.2 ± 0.2). The
+   rest of the measure moves within its noise, and `check`'s plays classifier tells real plays
+   from simulated ones less well than before (0.579 and 0.593 on two seeds, where no step
+   before read below 0.592). Play pools weighted toward recent seasons would have moved plays
+   by about 0.1 a game, and were not built. The late windows' part, a defence far down
+   stopping the clock against a kneel-down, played the last two minutes of those games as
+   real ones go but added plays, and was left out. What is left goes to gaps 1 to 3.
+
+   - **Where real 2025–26's plays went.** Every regulation snap of 2021–26, split by what the
+     clock did after it (`check`'s 2025–26 games on seed 0 for the engine at step 2):
+
+     | Regulation, a game | Real 2021–24 | Real 2025–26 | Engine, 2025–26 |
+     |-|-:|-:|-:|
+     | Rush and pass plays | 123.2 | 120.5 | 122.1 |
+     | Seconds from one to the next | 26.79 | 27.13 | 26.82 |
+     | – after a play that leaves the clock running | 35.60 | 36.02 | 35.94 |
+     | – after one that stops it | 12.72 | 12.70 | 12.23 |
+     | Plays that stop the clock | 36.2% | 35.8% | 36.1% |
+     | Plays out of bounds | 13.4 | 12.3 | 12.9 |
+     | Kickoffs' seconds | 18.3 | 47.1 | 46.5 |
+     | Penalties' seconds | 99.6 | 103.0 | 97.9 |
+     | Kneel-downs' seconds | 17.9 | 21.5 | 28.2 |
+     | On the clock at the quarters' last snaps | 82.5 | 76.1 | 66.9 |
+
+     - Real 2025–26 offences ran 2.7 plays fewer than 2021–24's. About 1.1 of them went to
+       kickoffs (29 seconds a game more under 2025's kickoff rules, with more kicks returned)
+       and about 1.5 to slower play, mostly after plays that leave the clock running.
+     - How plays turn out barely changed between the two: completions 64.9% of passes against
+       64.4%, plays out of bounds 10.8% against 10.2%, scrambles 4.8% of dropbacks against
+       5.2%. Pools weighted toward 2025–26 would have moved plays by about 0.1 a game.
+     - The engine's pace after running plays and its kickoffs are 2025–26's already
+       (`recent_seasons`). Of its 1.6 extra plays, 0.6 came from plays that stop the clock
+       taking 5.2 seconds where real ones take 5.5, 0.6 from more of its plays stopping the
+       clock (more incompletions, more plays out of bounds late in halves), 0.2 from slightly
+       shorter waits after running plays, and 0.2 from the time between them (penalties,
+       quarter ends; its kneel-downs go the other way).
+   - **How long a play takes.** Least squares of `play_duration`'s form on the plays after
+     which the clock stopped at once, with no two-minute warning between (seconds):
+
+     | Snap to whistle | Real 2021–24 | Real 2025–26 | Real 2021–26 | Step 2 |
+     |-|-:|-:|-:|-:|
+     | A run | 4.79 | 4.57 | 4.72 | 4.6 |
+     | A completion | 5.39 | 5.31 | 5.37 | 5.0 |
+     | An incompletion | 5.02 | 5.03 | 5.02 | 4.7 |
+     | A sack | 4.84 | 5.02 | 4.90 | 5.8 |
+     | A scramble | 7.73 | 7.59 | 7.69 | 6.3 |
+     | Each yard beyond the first ten | 0.10 | 0.10 | 0.10 | 0.10 |
+     | The ball changing hands | 3.51 | 3.46 | 3.49 | 3.2 |
+
+     - The two eras agree, so the constants are 2021–26's. With them the engine's own plays
+       that stop the clock take 5.50 seconds in replays of 2021–24 and in 2025–26's (real 5.50
+       and 5.48), and 5.54 and 5.60 in the last two minutes of each half (real 5.39 and 5.51).
+     - Around those averages real plays' seconds spread wide, with a long tail, where the
+       engine drew each play's as its average and a normal draw of 0.9 seconds. Incompletions
+       by the whole-second clock (2025–26; the engine's on seed 0):
+
+       | Incompletions' seconds, 2025–26 | 3 | 4 | 5 | 6 | 7 | 8 or more | sd |
+       |-|-:|-:|-:|-:|-:|-:|-:|
+       | Real | 13.0% | 27.5% | 26.5% | 16.5% | 8.4% | 7.0% | 1.59 |
+       | Step 2 | 8.9% | 31.4% | 38.2% | 17.4% | 3.0% | 0.2% | 1.00 |
+       | The new averages | 4.8% | 23.2% | 40.0% | 25.3% | 5.8% | 0.5% | 1.00 |
+       | Their spread too | 11.5% | 26.8% | 27.6% | 17.7% | 9.2% | 5.9% | 1.47 |
+
+       The spread is the average times a log-normal factor of mean 1 whose log has sd 0.28
+       (`DURATION_LOG_SD`). Real plays' seconds spread about 0.32 on that scale around the
+       fitted averages, part of it the clock's whole seconds; 0.28, put through the same
+       clock, gives real's shares. With it the engine's completions spread with sd 2.06
+       seconds and its runs with 1.80 (real 1.96 and 2.17; with the normal draw 1.60 and 1.49).
+     - Where the clock runs on after a play, the wait drawn after it is measured beyond the
+       play's average seconds (`models.fit`), so the two together take as long as real ones.
+       But the waits after runs and completions come from one pool, where real ones differ:
+       within the pool's quarters, score groups and tempos, the seconds from an in-bounds run
+       to the next snap spread with sd 5.42 and from a completion with 6.34, the engine's with
+       6.18 both (2025–26, seed 0). Real offences go to the line without a huddle after 18.0%
+       of those completions and 8.4% of those runs, the engine's after 14.8% and 9.9% (gap 1).
+   - **The game's total and the late windows.** The variance of a game's plays beyond its
+     lines and season, split by when they come (seed 0 at step 2; the last 2:00 of the first
+     half and the last 5:00 of the second are the late windows):
+
+     | Variance of a game's plays | Real | Engine |
+     |-|-:|-:|
+     | All | 69.3 | 61.5 |
+     | Normal times | 31.0 | 29.8 |
+     | The late windows | 22.6 | 20.2 |
+     | Overtime | 12.6 | 12.3 |
+     | The late windows with overtime (twice the covariance) | 6.5 | 2.6 |
+     | Normal times with the late windows | −1.7 | −2.3 |
+     | Normal times with overtime | −1.7 | −1.0 |
+
+     - Most of what's missing is close games' back-and-forth. Real games go to overtime 6.25%
+       of the time (the engine 4.9% on this seed). Those bound for it run 17.1 plays from 5:00
+       of the fourth quarter (the engine 14.9) on 3.61 possessions (3.19), with 1.66 scores
+       after 5:00 (1.41), 0.92 of them touchdowns (0.64). In games within 1 to 8 points at
+       5:00 the side behind scores 3.54 points from then on (3.32), and 10.2% go to overtime
+       (7.7%). In their last two minutes the side ahead at 5:00 runs 2.77 plays (2.37), 62% of
+       them dropbacks (55%). This is gap 2's late back-and-forth.
+     - Defences call 1.12 to 1.18 timeouts a game between 5:00 and 2:01 (real 0.93 to 0.95)
+       and 0.61 in the last two minutes (real 0.68 in 2021–24, 0.84 in 2025–26). Down 9 or
+       more in the last two minutes, a real defence calls one on 20 to 21% of its chances, the
+       engine's on 4 to 5%: its kneel rule has a defence two scores down concede, so a leader
+       up 9 to 16 kneels early. In games 9 to 16 points apart at 5:00 the leader's last two
+       minutes have fewer plays (0.89 a game against 1.17) and more kneel-downs (1.59 against
+       1.37), with fewer timeouts (0.76 against 1.07). Real 2025–26 defences tied or up 1 to 8
+       also call more timeouts in the last two minutes than 2021–24's (62.5% and 29.9% of their
+       chances against 48.6% and 21.8%).
+   - **The options** (`models.py`, `engine.py`).
+     - Play lengths: `DURATION_BASE` and `DURATION_RETURN` fitted to 2021–26's plays, as above.
+     - Their spread, with them: each play's seconds the average times the long-tailed factor
+       (`DURATION_LOG_SD`), in place of the normal draw.
+     - Defences down 9 to 16 stopping the clock against a kneel-down, and the leader counting
+       their timeouts before kneeling (the kneel rule's two scores taken from 8 points to 16).
+     - Play lengths and defences down 9 to 16 together.
+   - **Choosing them.** Each option replayed every 2021–26 game on four seeds, against step 2
+     on the same seeds. The figures more than two standard errors from real:
+
+     | Four seeds | Pairs | Passing | Quarterback | Plays | Links | By the line | All | Plays a game, 2025–26 |
+     |-|-:|-:|-:|-:|-:|-:|-:|-:|
+     | Step 2 | 4 | 15 | 2 | 7 | 6 | 2 | 36 | 122.27 |
+     | Play lengths | 5 | 15 | 5 | 6 | 7 | 3 | 41 | 121.51 |
+     | Play lengths and their spread | 4 | 15 | 4 | 8 | 7 | 2 | 40 | 121.55 |
+     | Defences down 9 to 16 | 5 | 15 | 5 | 8 | 7 | 5 | 45 | 122.40 |
+     | Play lengths and defences | 6 | 16 | 3 | 8 | 8 | 3 | 44 | 121.96 |
+
+     - Defences down 9 to 16 bring the last two minutes of those games to real ones (seed 0:
+       the leader's plays 1.14, its kneel-downs 1.43 and the timeouts 1.03), and a defence down
+       9 or more calls a timeout on 24 to 29% of its chances (real 20 to 21%). But they add
+       plays, this step's miss: over 2021–26 122.79 a game against 122.53, and with the play
+       lengths 0.45 more in 2025–26 than those alone. And the game's total spreads no more
+       (8.07 against 8.08). They stay out.
+     - The quarterback rows moved by their noise: on four seeds more (4 to 7) the play lengths'
+       quarterback scores 16.87 points a game and step 2's 16.80, where seeds 0 to 3 gave 16.65
+       and 16.85. Over all eight:
+
+       | Eight seeds | Pairs | Passing | Quarterback | Plays | Links | By the line | All | Mean distance (se) |
+       |-|-:|-:|-:|-:|-:|-:|-:|-:|
+       | Step 2 | 4 | 15 | 3 | 7 | 6 | 3 | 38 | 1.55 |
+       | Play lengths | 4 | 14 | 3 | 6 | 7 | 3 | 37 | 1.59 |
+       | Play lengths and their spread | 5 | 15 | 4 | 7 | 7 | 2 | 40 | 1.60 |
+
+       The same code moves these by its noise: step 2 on seeds 0 to 3 and then on 4 to 7 counts
+       36 and 40, at 1.52 and 1.60 standard errors from real on average; the play lengths 41 and
+       40 (1.65 and 1.56), with their spread 40 and 40 (1.66 and 1.57).
+
+       Against step 2 the play lengths bring five inside: the two teams' first downs, the
+       quarterback with his own points, the two first wide receivers, the completion rate's
+       swing beyond chance and the chance part of yards a pass's. Four go outside. Completions a
+       game, as fewer plays give (20.93 against 21.03; real 21.39 ± 0.18). And three by moves
+       that the replay of 2021–24 below doesn't repeat: the second wide receiver with the other
+       side's points (+0.063 against +0.071; real +0.100 ± 0.017), the defence with its own
+       offence's yards a pass (+0.034 against +0.050; real +0.075 ± 0.019), and the first wide
+       receiver with his defence (−0.063 against −0.049; real −0.016 ± 0.017), as the
+       quarterback and first running back with theirs move toward real.
+     - Their spread came last, from `check` (below): with every play's seconds centred on real
+       ones', the plays classifier read the play lengths' plays more easily than step 2's, by
+       the narrow spread about those averages. Against the play lengths alone, on the same eight
+       seeds, it brings three inside: the first wide receiver with his defence (−0.044; real
+       −0.016 ± 0.017), the defence with its own offence's yards a pass (+0.049; real +0.075 ±
+       0.019) and teams whose lines imply 16 or fewer points, now 1.02 over them (1.25; real
+       0.16 under, ± 0.63). Six go outside, three of them by less than a fifth of their standard
+       error. The other three: the quarterback with the other side's quarterback (+0.124
+       against +0.144; real +0.181 ± 0.028), the two first wide receivers (+0.023 against
+       +0.038; real +0.090 ± 0.026), and the two teams' first downs, back where step 2 had them
+       (−0.209 against −0.188 and −0.212; real −0.152 ± 0.027).
+     - The measure plays 2021–24 with a model fitted on 2021–26, whose kickoffs and pace are
+       2025–26's, worth about 2.6 plays a game fewer than 2021–24's own. So its 2021–24 row reads
+       short of real when the clock is right (122.34 a game against 122.65 at step 2; real
+       123.16 ± 0.23). Replayed with a model fitted on 2021–24 alone (its recent seasons
+       2023–24; six seeds), step 2 runs 124.29 plays a game there, the play lengths 123.72 and
+       with their spread 123.75 (real 123.16 ± 0.22; on 2023–24's games 124.21, 123.57 and
+       123.70, real 122.87 ± 0.31). There too the rest moves within its noise (1.17, 1.17 and
+       1.15 standard errors from real on average). Of the 19 figures more than two standard
+       errors out at step 2, with the spread 3 come inside and 5 go outside. The most is a
+       team's dropbacks' spread within its season (7.59 against 7.77; real 8.01 ± 0.13), which
+       over all eight seeds of 2021–26 moved less (7.55 against 7.61; real 8.02 ± 0.11).
+     - The play lengths and their spread go in: the lengths close this step's miss, the spread
+       brings `check` back, and the measure stays within its noise.
+   - **What it closes** (eight seeds; real ± se, step 2, now):
+     - Plays a game in regulation: 2025–26 120.50 ± 0.32, 122.26, 121.66; over 2021–26 122.34 ±
+       0.18, 122.53, 122.13.
+     - How long each play takes where the clock stops after it, on average and in its spread
+       (above), and with it `check`'s plays.
+     - Still off: 2025–26's plays, by 1.2 a game; the game's total, which spreads too little
+       (sd 8.09; step 2 8.06, real 8.59 ± 0.19); the two teams' plays and first downs, which go
+       apart more than real ones (−0.520 and −0.209; step 2 −0.524 and −0.212, real −0.469 ±
+       0.021 and −0.152 ± 0.027); and overtime, in 5.3% of games (5.5%; real 6.3% ± 0.6). By
+       season the misses are largest in the slower of the two seasons whose pace the engine
+       draws together: 2025 (2.1 plays a game over; 27.32 seconds a play, 2026 26.88) and,
+       replayed with 2021–24's fit, 2024 (2.0 over; 27.03, 2023 26.73).
+   - **`check`** (AUC, seed 0 / seed 1): games 0.588 / 0.601 (± 0.017 / 0.015 over folds),
+     drives 0.570 / 0.580 (± 0.012 / 0.009), plays 0.579 / 0.593 (± 0.012 / 0.013). Step 1 read
+     0.574 / 0.579, 0.574 / 0.579 and 0.599 / 0.604, and step 2 0.608 / 0.576, 0.575 / 0.568 and
+     0.603 / 0.600. The play lengths alone read 0.611 / 0.635, 0.577 / 0.575 and 0.611 / 0.606.
+     At every step a play's seconds give the plays away most: by 0.077 and 0.084 of the AUC at
+     step 1, and 0.076 and 0.082 with the play lengths alone, whose averages are right and
+     whose narrow spread is left to tell. With the spread, by 0.043 and 0.058. What gives the
+     games away is penalties (12.0 and 12.1 a game against 13.2; gap 4), yards a play, timeouts
+     in the last two minutes and the margin.
+   - **The walk-forward**, as at steps 1 and 2 (`ffsim walkforward --seasons Y --engines
+     scrimmage`, each season of 2023–26, 3,000 simulations a week), on the 68 weeks both
+     played. 2026's week 15, this weekend's, ran too and is left out, as at step 2: the data
+     has no scores for it yet, so no players' or defences' points.
+
+     | The walk-forward, 2023–26 | Step 3 | Step 2 |
+     |-|-:|-:|
+     | Players: CRPS | 3.328 | 3.328 |
+     | – below the 10th percentile | 8.7% | 8.7% |
+     | – above the 90th | 11.0% | 11.0% |
+     | – above the 99th | 1.31% | 1.31% |
+     | Quarterbacks: below the 10th | 11.6% | 11.4% |
+     | – above the 90th | 12.5% | 12.4% |
+     | Pairs: from real, on average | 0.022 | 0.021 |
+     | – more than 2 se off | 3 | 3 |
+     | Stacks: CRPS | 10.186 | 10.186 |
+     | – below the 10th percentile | 9.1% | 9.0% |
+     | – above the 90th | 12.2% | 12.3% |
+     | – above the 99th | 1.76% | 1.76% |
+     | – with a bring-back: above the 90th | 11.4% | 11.4% |
+     | Moneyline: Brier score | 0.211 | 0.211 |
+
+     - Nothing moves beyond noise: the quarterbacks' shares by 3 and 2 of their 1,978 games,
+       the pairs 0.0215 from real at both. The same three pairs miss: the quarterback with his
+       second wide receiver (+0.276; real +0.325 ± 0.041) and with his defence (−0.048; real
+       −0.100 ± 0.045), and the first wide receiver with the other side's defence (−0.117;
+       real −0.168 ± 0.044).
+     - With fewer plays simulated teams score a little less: 0.05 under their lines at home
+       and 0.01 under away (step 2 0.03 under and 0.04 over).
+   - **Tests.** The tests that read the engine's clock measure it with `play_duration`, so they
+     hold with the new lengths. One, of how offences one score behind keep snapping in the
+     fourth quarter (phase 2 step 15), reckons where each play ended from its average seconds,
+     2 inside the rule's 10. With the long tail, 2 of its 878 plays took longer than that and
+     left less than 10 seconds, so in that test each play takes its average
+     (`DURATION_LOG_SD` 0). The full suite passes (311 tests).
 4. **The weakest offences.** An edge is clipped at ±0.95, so the engine can't hold a team much
    below 16 points: teams whose lines imply 16 or fewer score 1.5 points over them in replays
    (real ones 0.2 under, ± 0.7), and the defences facing them score less than real ones for it

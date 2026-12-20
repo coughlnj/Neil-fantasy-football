@@ -1109,13 +1109,16 @@ def test_quarter_ends(fitted):
 
 
 @needs_data
-def test_half_ends(fitted):
+def test_half_ends(fitted, monkeypatch):
     """Near the end of each half an offence that neither spikes nor calls a timeout snaps
     again only with the fitted chance; with none, a moving clock always runs out. (A field
     goal unit can still hurry on instead of a spike.) But one a score behind in the fourth
     quarter with 10 seconds or more left always snaps again (phase 2 step 15)."""
     import dataclasses
     _, model = fitted
+    # Each play takes its average seconds here, so that where it ended is known from the log:
+    # with the engine's long-tailed draw a play can take several seconds more (phase 8 step 3).
+    monkeypatch.setattr(M, "DURATION_LOG_SD", 0.0)
     # Before the half with 15 seconds left and the clock running, an offence in field-goal
     # range snaps again far more often than one deep in its own end.
     frame = lambda yl: M.decision_frame(2, 15, 1815, 0, 1, 1, RUNNING, 1, 10, yl, 1, 0)

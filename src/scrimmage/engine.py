@@ -963,7 +963,9 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
 
         dur = base_duration[event] + np.where((event == PASS) & (complete == 0), M.DURATION_BASE["incomplete"] - M.DURATION_BASE["pass"], 0.0)
         dur = dur + M.DURATION_PER_YARD * np.clip(np.abs(gain) - 10, 0, None) + M.DURATION_RETURN * lost
-        dur = np.clip(dur + 0.9 * rng.standard_normal(len(k)), 1.0, 20.0)
+        # Each play's own seconds: that average times a long-tailed draw of mean 1 (models.DURATION_LOG_SD).
+        log_sd = M.DURATION_LOG_SD
+        dur = np.clip(dur * np.exp(log_sd * rng.standard_normal(len(k)) - log_sd ** 2 / 2), 1.0, 20.0)
         crossed = run_clock(k, dur)
 
         # Where the ball ends up, and who has it.

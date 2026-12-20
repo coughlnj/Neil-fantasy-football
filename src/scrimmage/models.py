@@ -748,9 +748,20 @@ def impute_looks(kind, down, togo, yl, shotgun, no_huddle, play_action, personne
 
 
 # ---------------------------------------------------------------- clock
-DURATION_BASE = {"run": 4.6, "pass": 5.0, "incomplete": 4.7, "sack": 5.8, "scramble": 6.3, "kneel": 1.5, "spike": 1.0}
+# Fitted (least squares, play_duration's form) to the 2021-26 regular season's rush and pass
+# plays after which the clock stopped at once, with no two-minute warning between: 5.5 seconds
+# a play on average, in 2021-24 as in 2025-26. These are the seconds a play takes wherever the
+# clock stops after it; where it runs on, the tempo pool's runoff comes on top (models.fit).
+DURATION_BASE = {"run": 4.72, "pass": 5.37, "incomplete": 5.02, "sack": 4.90, "scramble": 7.69, "kneel": 1.5,
+                 "spike": 1.0}
 DURATION_PER_YARD = 0.10         # seconds per yard beyond the first ten
-DURATION_RETURN = 3.2            # extra seconds when the ball changes hands during the play
+DURATION_RETURN = 3.49           # extra seconds when the ball changes hands during the play
+# Around that average a play's seconds spread wide, with a long tail: by the whole-second
+# clock 13, 28, 27 and 17% of 2025-26's incompletions took 3, 4, 5 and 6 seconds and 15% took
+# 7 or more. The engine draws each play's seconds as the average times a log-normal factor of
+# mean 1 with this sd of its log, which gives 12, 27, 28, 18 and 15% on the same clock; a
+# normal draw of 0.9 seconds, as before, gave 5, 23, 40, 25 and 6 (phase 8 step 3).
+DURATION_LOG_SD = 0.28
 
 
 def play_duration(event: np.ndarray, yards: np.ndarray, complete: np.ndarray, turnover=None) -> np.ndarray:
