@@ -1054,6 +1054,17 @@ def fit_hurry_shift(choice_model, x: np.ndarray, y: np.ndarray, min_rows: int = 
     return state_shifts(base, hurry_state(x), y, len(HURRY_STATES), min_rows)
 
 
+def fit_flag_hurry(choice_model, hurry_shift: np.ndarray | None, x: np.ndarray, y: np.ndarray,
+                   offset: np.ndarray | None = None, min_rows: int = 100) -> float:
+    """The shift in log-odds that gives the chances of going to the line without a huddle
+    (offence_choice_prob, with the league's shift by state and `offset`, each row's own) at
+    decision frames `x` the real share `y` (0/1); 0 with fewer than `min_rows`."""
+    p = np.clip(offence_choice_prob(choice_model, x)[:, HURRY], 1e-6, 1 - 1e-6)
+    base = np.log(p / (1 - p)) + (0.0 if hurry_shift is None else hurry_shift[hurry_state(x)])
+    base = base + (0.0 if offset is None else np.asarray(offset, float))
+    return float(state_shifts(base, np.ones(len(x), dtype=int), y, 1, min_rows)[1])
+
+
 def fit_start_timeout(choice_model, x: np.ndarray, y: np.ndarray, min_rows: int = 100) -> float:
     """The shift in log-odds that gives the choice model's chances of a timeout by the offence
     (offence_choice_prob) at decision frames `x` the real share `y` (0/1); 0 with fewer than
@@ -1211,6 +1222,30 @@ SWAP_SUCCESS = 0.4
 # was worth 15.9 points; with the shares above a unit is worth about 8.4, and a quarter does
 # (phase 2 step 7). With SWAP_SUCCESS a unit is worth about 6.7, and a quarter gives 0.028.
 RUN_QUALITY = 0.25
+# A flag after the play, not before the snap, takes about this long off the clock itself: the
+# restart pool's waits after one are measured from there (fit), and the engine runs it at the
+# flag when the clock then restarts.
+FLAG_PLAY_SECONDS = 4.8
+# What restarted the clock on the referee's signal, the restart pool's kinds: a play out of
+# bounds, a flag after the play, one before the snap, one before a punt or a field goal.
+AFTER_OOB, AFTER_FLAG, AFTER_PRE_SNAP, AFTER_KICK_FLAG = 0, 1, 2, 3
+# How much more or less often flags come in one game than in another, as its crew and the game
+# give it: the spread (sd of the log) of each game's own factor on the flags the engine draws.
+# Real crews' rates differ: the crew-seasons of 2025-26 had an sd of 9% around their season's
+# rate, net of chance, and of 7% over 2021-25. But a referee's rate one season says little of
+# the next (crews change; correlations of +0.70, -0.25, +0.04 and +0.17 from one season to the
+# next in 2021-25), and games with the same crew differ beyond chance too (an sd of 15%). One
+# factor seems shared by all of a game's flags: the covariance of the counts of any two kinds
+# in a game is about 3% of the product of their means, as a shared factor with an sd of about
+# 18% would give (2025-26: flags that wipe out a snap with flags on kicks 4.0%, with flags on
+# plays that count 2.8%; the two teams' flags 3.4%). Teams' own rates last too little to play
+# (a team's flags a game in one half of a season and in the other correlate +0.45 in 2021 and
+# -0.18 to +0.11 since). Real flags on plays that count come with the plays the engine draws,
+# untouched by the factor, so it is sized by replaying 2025-26 (each game four times, fitted in
+# sample) to give the two teams' flags in a game the real correlation: 0.18, where an sd of
+# 0.15 gave 0.135 and 0.22 gave 0.214 (none: 0.00); and the spread of a game's flags with it
+# (an sd of 4.37 flags; 4.18 and 4.60, none 3.72; phase 9 step 3).
+FLAG_GAME_SD = 0.19
 
 
 @dataclass
@@ -1232,7 +1267,7 @@ class GameModel:
     last_kick: object            # boosted: field goal try on first to third down
     fourth: object               # boosted, one of FOURTH: punt, field goal or go for it on fourth down
     tempo: Pool                  # seconds run off between plays while the clock runs, by tempo_bucket * 2 + hurry
-    restart: Pool                # the same when the clock restarts on the referee's signal, by flag * 2 + hurry
+    restart: Pool                # the same when the clock restarts on the referee's signal, by AFTER_* * 2 + hurry
     spike_wait: Pool             # seconds run off before a spike
     partial: Pool                # seconds run off before a timeout stops a running clock, by partial_bucket
     punt_seconds: np.ndarray
@@ -1268,6 +1303,9 @@ class GameModel:
     # Added to the log-odds of the offence calling a timeout before a possession's first snap,
     # or a quarter's (fit_start_timeout); 0: nothing (models fitted before phase 2 step 14).
     start_timeout: float = 0.0
+    # The shift in log-odds of going to the line without a huddle right after a flag
+    # (fit_flag_hurry); 0: none (models fitted before phase 9 step 3).
+    flag_hurry: float = 0.0
     # Spread of each offence's pass habit from game to game (its game plan). See PLAN_SD.
     plan_sd: float = 0.0
     # Spread of each offence's tempo from game to game: its no-huddle habit (hurry_game_sd;
@@ -1320,6 +1358,23 @@ class GameModel:
     # the log fitted on): each one's game and play_id, so that a simulated event can be told
     # from the real one it drew (phase 5 step 2). None: pools without sources.
     sources: pd.DataFrame | None = None
+    # Phase 9 step 3 (models fitted before it: none of these). Each game's own factor on the
+    # flags the engine draws (FLAG_GAME_SD). Flags in kick formation on fourth down, by
+    # formation (0 punt, 1 field goal), and the share of each kick called that one takes the
+    # place of; flags before tries (0 an extra point, 1 two points), and the share of tries
+    # with one; flags on extra points, two-point tries and field goals that stand (0, 1, 2:
+    # their pen_yards), and the share of each with one. The punts pool holds its flagged
+    # punts first in each bucket, punt_flagged of them, drawn at punt_flag_share of the
+    # recent seasons' punts (None: as they come).
+    flag_game_sd: float = 0.0
+    kick_flags: Pool | None = None
+    kick_flag_rate: tuple = (0.0, 0.0)
+    try_flags: Pool | None = None
+    try_flag_rate: tuple = (0.0, 0.0)
+    marks: Pool | None = None
+    mark_rate: tuple = (0.0, 0.0, 0.0)
+    punt_flagged: np.ndarray | None = None
+    punt_flag_share: np.ndarray | None = None
 
 
 # A flag before the snap: nothing comes before PENALTY in the text but what can come ahead of a
@@ -1361,7 +1416,8 @@ def before_snaps(e: pd.DataFrame) -> pd.DataFrame:
     the half was a kneel-down); def_to_then and off_to_then (timeouts left before any
     called here); out_then (the offence could kneel out the half from there: `run_out`);
     start (the first snap of a possession or after a kickoff, or of a quarter); fresh (those
-    and the first after the two-minute warning, when the offence huddles: `fit`)."""
+    and the first after the two-minute warning, when the offence huddles: `fit`); after_flag
+    (the offence's snap right after a flag that wiped one out)."""
     snaps = e[e["event"].isin(SCRIMMAGE + ["punt", "field_goal"]) & e["down"].between(1, 4)].copy()
     shift = lambda col, k: e.groupby("game")[col].shift(k).reindex(snaps.index)
     called = shift("event", 1) == "timeout"
@@ -1374,6 +1430,7 @@ def before_snaps(e: pd.DataFrame) -> pd.DataFrame:
     prev_event = np.where(called, shift("event", 2), shift("event", 1))
     prev_yards = np.where(called, shift("yards", 2), shift("yards", 1))
     prev_complete = np.where(called, shift("complete", 2), shift("complete", 1))
+    prev_home = np.where(called, shift("home_off", 2), shift("home_off", 1))
     ended = prev_half - play_duration(prev_event, np.nan_to_num(prev_yards), np.nan_to_num(prev_complete))
     usable = (prev_qtr == snaps["qtr"]) & np.isfinite(ended) & (state != STOPPED)
     when = np.where(usable, np.maximum(ended, snaps["half_sec"]), snaps["half_sec"])
@@ -1394,6 +1451,7 @@ def before_snaps(e: pd.DataFrame) -> pd.DataFrame:
     snaps["start"] = ((prev_snap["home_off"] != snaps["home_off"]) | (prev_snap["qtr"] != snaps["qtr"])
                       | (prev_snap["kicks"] != kicks)).to_numpy()
     snaps["fresh"] = snaps["start"].to_numpy() | warning.to_numpy()
+    snaps["after_flag"] = np.isin(prev_event, ["penalty", "other"]) & (prev_home == snaps["home_off"].to_numpy())
     return snaps
 
 
@@ -1838,7 +1896,64 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     penalties = build_pool(flag_bucket, 4, {
         "yards": moved.astype(np.int16), "first_down": fresh.to_numpy(), "pre_snap": pre, "seconds": flag_seconds,
         "source": flags.index.to_numpy(np.int64)})
-    penalty_rate = float(len(flags) / (len(flags) + rp.sum()))
+    # Flags have come more often from season to season (of the snaps on downs 1-4: 6.2% in
+    # 2021-23, 7.1% in 2024, 6.7% in 2025 and 7.3% in 2026 so far), so the rate is the recent
+    # seasons'; each season's own comes with its teams' styles (teams.season_flags; phase 9 step 3).
+    recent = e["season"].isin(recent_seasons)
+    n_flags = int(flags["season"].isin(recent_seasons).sum())
+    penalty_rate = float(n_flags / (n_flags + (rp & recent).sum()))
+
+    def moved_by(f: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        """How far a flag that wipes out a snap moved the ball (to the next snap by the same
+        offence, else its yards), and whether it gave a first down."""
+        same = f["next_home_off"] == f["home_off"]
+        y = np.where(same, f["yl"] - f["next_yl"], f["pen_yards"])
+        return np.where(np.isfinite(y), y, f["pen_yards"]).astype(np.int16), ((f["next_down"] == 1) & same).to_numpy()
+
+    # Flags in kick formation on fourth down (nflverse's "other" rows; realdata), by formation:
+    # the share of punts and field goals called that one takes the place of (2021-26: 4.1% and
+    # 3.0%, every season within 3.6-5.0% and 2.6-3.3%), and the seconds one after the kick
+    # took (the kick's own: the clock then stays stopped). After one before the snap the clock
+    # restarts if it was running and it isn't late (log.clock_after).
+    kick_flags, kick_flag_rate = None, (0.0, 0.0)
+    if "kick_formation" in e:
+        kf = e[(e["event"] == "other") & (e["penalty"] == 1) & (e["down"] == 4) & e["yl"].between(1, 99)
+               & (e["kick_formation"] > 0)]
+        kind = (kf["kick_formation"] == 2).to_numpy(int)
+        called = e[(e["down"] == 4) & e["yl"].between(1, 99)]
+        n_kicks = np.array([(called["event"] == "punt").sum(), (called["event"] == "field_goal").sum()])
+        n_kick_flags = np.bincount(kind, minlength=2)
+        if n_kick_flags.min() >= 10:
+            kmoved, kfresh = moved_by(kf)
+            kpre = kf["pre_snap"].to_numpy() == 1
+            own = kf["elapsed"].where(kf["next_qtr"] == kf["qtr"]).fillna(0).clip(0, 25).to_numpy(float)
+            kick_flags = build_pool(kind, 2, {"yards": kmoved, "first_down": kfresh, "pre_snap": kpre,
+                                              "seconds": np.where(kpre, 0.0, own),
+                                              "source": kf.index.to_numpy(np.int64)}, min_size=10)
+            kick_flag_rate = tuple(float(v) for v in n_kick_flags / (n_kick_flags + n_kicks))
+    # Flags before tries (a row with no down, right before the try; 2021-26: before 0.9% of
+    # extra points and 8.4% of two-point tries), and flags on tries and field goals that stand
+    # (on 1.5% of extra points, 2.0% of two-point tries and 0.3% of field goals).
+    tf = e[(e["event"] == "penalty") & e["down"].isna() & e["next_event"].isin(["extra_point", "two_point"])]
+    tkind = (tf["next_event"] == "two_point").to_numpy(int)
+    n_tries = np.array([(e["event"] == "extra_point").sum(), (e["event"] == "two_point").sum()])
+    # Each kind keeps to its own rows, however few (a flag before an extra point is not one
+    # before a two-point try: half the distance to the goal is a yard, not seven and a half).
+    try_flags, try_flag_rate = None, (0.0, 0.0)
+    if len(tf) >= 10 and n_tries.min() > 0:
+        try_flags = build_pool(tkind, 2, {"yards": tf["pen_yards"].fillna(0).to_numpy(np.int16),
+                                          "pre_snap": tf["pre_snap"].to_numpy() == 1,
+                                          "source": tf.index.to_numpy(np.int64)}, min_size=1)
+        try_flag_rate = tuple(float(v) for v in np.bincount(tkind, minlength=2) / n_tries)
+    kicked = e[e["event"].isin(["extra_point", "two_point", "field_goal"])]
+    mkind = kicked["event"].map({"extra_point": 0, "two_point": 1, "field_goal": 2}).to_numpy(int)
+    mflag = (kicked["penalty"] == 1).to_numpy()
+    marks, mark_rate = None, (0.0, 0.0, 0.0)
+    if mflag.sum() >= 10:
+        marks = build_pool(mkind[mflag], 3, {"pen_yards": kicked["pen_yards"].fillna(0).to_numpy(np.int16)[mflag]},
+                           min_size=1)
+        mark_rate = tuple(float(v) for v in np.bincount(mkind[mflag], minlength=3)
+                          / np.maximum(np.bincount(mkind, minlength=3), 1))
 
     # Punts: where the other side takes over, return touchdowns, time used.
     punted = e[(e["event"] == "punt") & e["yl"].between(1, 99)]
@@ -1847,12 +1962,22 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     # Where the other side snapped next: not a punt that ended a half (the next half's kickoff).
     usable = (other & punted["next_yl"].notna() & punted["next_play"].isin(SNAPPED)) | returned
     punted, returned, other = punted[usable], returned[usable], other[usable]
+    # Flagged punts first in each bucket, to be drawn at the recent seasons' share (2021: 7.0%
+    # of punts flagged, 2024: 8.6%, 2025-26: 9.3%; phase 9 step 3).
+    first = np.argsort(-punted["penalty"].to_numpy(), kind="stable")
+    punted, returned = punted.iloc[first], returned.iloc[first]
     zone = np.searchsorted([50, 60, 70, 80], punted["yl"].to_numpy(), side="left")
     punts = build_pool(zone, 5, {"next_yl": punted["next_yl"].fillna(75).to_numpy(float), "return_td": returned.to_numpy(),
                                  "seconds": punted["elapsed"].fillna(9).clip(0, 25).to_numpy(float),
                                  "penalty": punted["penalty"].to_numpy(np.int8),
                                  "pen_yards": punted["pen_yards"].fillna(0).to_numpy(np.int16),
                                  "source": punted.index.to_numpy(np.int64)})
+    flagged_punt = punts.columns["penalty"] == 1
+    punt_flagged = np.array([flagged_punt[s:s + z].sum() for s, z in zip(punts.start, punts.size)])
+    late_punts = punted["season"].isin(recent_seasons).to_numpy()
+    punt_flag_share = np.array([punted["penalty"].to_numpy()[late_punts & (zone == b)].mean()
+                                if (late_punts & (zone == b)).sum() >= 30 else flagged_punt[s:s + z].mean()
+                                for b, (s, z) in enumerate(zip(punts.start, punts.size))])
 
     # Kickoffs under the current rules: where the receiving team starts.
     ko = e[(e["event"] == "kickoff") & e["season"].isin(recent_seasons)]
@@ -1942,6 +2067,16 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         offset[:int(chose.sum())] = np.nan_to_num(snaps["hurry_offset"].to_numpy(float)[chose])
         offset *= ~late_window(x_c[:, 0], x_c[:, 1], x_c[:, 2]) & (x_c[:, 0] <= 4) & (x_c[:, 7] <= 3)
     hurry_shift = fit_hurry_shift(choice, x_c, (y_c == HURRY).astype(int), offset=offset)
+    # Right after a flag the officials walk it off, and offences seldom go to the line without
+    # a huddle (2025-26: after 1.5% of the flags that restarted the clock, against 11% of plays
+    # out of bounds), where the model, which has no flags, has them hurry as after any play
+    # that left the clock as the flag did (phase 9 step 3: after 8% of those flags).
+    flagged = snaps["after_flag"].to_numpy()[chose]
+    flag_hurry = fit_flag_hurry(choice, hurry_shift, x_c[:int(chose.sum())][flagged],
+                                (y_c[:int(chose.sum())][flagged] == HURRY).astype(int),
+                                offset=offset[:int(chose.sum())][flagged])
+    log_fn(f"snaps right after a flag: {int(flagged.sum())}, hurried "
+           f"{int((y_c[:int(chose.sum())][flagged] == HURRY).sum())} (shift {flag_hurry:+.2f})")
     # Before a possession's first snap, or a quarter's, offences seldom call a timeout: on
     # 0.14% of them outside the late windows and 0.64% inside (2021-26), a sixth of the
     # model's chances, which are of other snaps (in the engine 0.76% and 3.8%: 0.30 timeouts
@@ -2011,15 +2146,26 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                        near=np.clip(np.rint(sec_after[run_rows].to_numpy(float)), 0, 255).astype(np.int64),
                        near_min=TEMPO_NEAR[0], near_share=TEMPO_NEAR[1])
     # After a play out of bounds or a flag early in a half, the clock restarts on the
-    # referee's signal: bucket 0/1 out of bounds, 2/3 a flag, + 1 if the offence hurried. A
-    # flag's runoff is measured from the flag itself (no play time).
+    # referee's signal: by what restarted it (AFTER_OOB, AFTER_FLAG, AFTER_PRE_SNAP,
+    # AFTER_KICK_FLAG) * 2, + 1 if the offence hurried. A flag's runoff is measured from the end
+    # of its play: FLAG_PLAY_SECONDS after a flag on the play, none before the snap (2025-26:
+    # from the flag to the next snap 16.0 seconds after one on the play and 14.1 after one before
+    # the snap, huddled; 8.3 after one before a punt or a field goal, 2021-26; phase 9 step 3).
     rs = base & (after_state == RESTART)
-    flagged = (e["event"] == "penalty") & e["elapsed"].notna() & nxt_snap & (after_state == RESTART) \
-        & (e["next_home_off"] == e["home_off"]) & e["season"].isin(recent_seasons)
-    flag_runoff = (e["elapsed"] - np.where(e["pre_snap"] == 1, 0.0, 4.8)).clip(0, 45)
-    restart = build_pool(np.r_[hurry_next[rs], 2 + hurry_next[flagged]], 4,
-                         {"seconds": np.r_[runoff[rs].to_numpy(float), flag_runoff[flagged].to_numpy(float)]},
-                         nearest=lambda a, b: 10 * (a % 2 != b % 2) + abs(a // 2 - b // 2))
+    flag_play = np.where(e["pre_snap"] == 1, 0.0, FLAG_PLAY_SECONDS)
+    restarted = (e["elapsed"].notna() & nxt_snap & ~two_minute & (after_state == RESTART)
+                 & (e["next_home_off"] == e["home_off"])
+                 & ~wait_cut_short(e["qtr"], e["half_sec"] - flag_play, e["clock"] - flag_play))
+    flagged = (e["event"] == "penalty") & restarted & e["season"].isin(recent_seasons)
+    kick_restart = (e["event"] == "other") & (e["penalty"] == 1) & (e["pre_snap"] == 1) & restarted
+    flag_runoff = (e["elapsed"] - flag_play).clip(0, 45)
+    kind = np.r_[np.full(int(rs.sum()), AFTER_OOB),
+                 np.where(e.loc[flagged, "pre_snap"] == 1, AFTER_PRE_SNAP, AFTER_FLAG),
+                 np.full(int(kick_restart.sum()), AFTER_KICK_FLAG)]
+    restart = build_pool(kind * 2 + np.r_[hurry_next[rs], hurry_next[flagged], hurry_next[kick_restart]], 8,
+                         {"seconds": np.r_[runoff[rs].to_numpy(float), flag_runoff[flagged].to_numpy(float),
+                                           flag_runoff[kick_restart].to_numpy(float)]},
+                         nearest=lambda a, b: 10 * abs(a // 2 - b // 2) + (a % 2 != b % 2))
     # Before a timeout that stops a running clock, by when, who and the caller's score: in the
     # first three quarters timeouts come late in the play clock, in the last minutes of a
     # half at once, and late in a game at once only from a side behind and out of field goal
@@ -2073,6 +2219,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
                      quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
                      late_quality=LATE_QUALITY.copy(), hurry_shift=hurry_shift, start_timeout=start_timeout,
+                     flag_hurry=flag_hurry,
                      hurry_game_sd=HURRY_GAME_SD, behind_game_slope=BEHIND_GAME_SLOPE, behind_game_sd=BEHIND_GAME_SD,
                      pace_game_sd=PACE_GAME_SD, pace_shared_sd=PACE_SHARED_SD, tempo_game_corr=TEMPO_GAME_CORR,
                      ending_day_sd=ENDING_DAY_SD.copy(), ending_day_corr=ENDING_DAY_CORR.copy(),
@@ -2081,4 +2228,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      swap_complete=SWAP_COMPLETE, swap_turnover=SWAP_TURNOVER, swap_success=SWAP_SUCCESS,
                      punt_seconds=punt_seconds, summary=summary, look_beta=look_beta, looks_known=looks_known,
                      ending_beta=ending_beta, urgent_ending=urgent_ending, urgent_clock=urgent_clock,
-                     sources=log[["game", "play_id"]].copy() if "play_id" in log else None)
+                     sources=log[["game", "play_id"]].copy() if "play_id" in log else None,
+                     flag_game_sd=FLAG_GAME_SD, kick_flags=kick_flags, kick_flag_rate=kick_flag_rate,
+                     try_flags=try_flags, try_flag_rate=try_flag_rate, marks=marks, mark_rate=mark_rate,
+                     punt_flagged=punt_flagged, punt_flag_share=punt_flag_share)

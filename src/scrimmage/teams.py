@@ -44,6 +44,10 @@ And its strength:
   run_edge      how much better its runs turn out than the engine plays them from its line
                 (`team_runs`), in the units of quality
   run_stop      the same for the runs against its defence, taken off the opponent's
+And the officials' season:
+  flags         how much more often (log) flags come in the games measured than the model's
+                rate has them (`season_flags`), the same for every team: real seasons differ,
+                teams within one hardly do (phase 9 step 3)
 """
 from __future__ import annotations
 
@@ -57,7 +61,7 @@ from .log import RUNNING, late_window
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX", "OAK": "LV", "SD": "LAC", "STL": "LAR"}
 STYLE = (M.PASS_SITUATIONS + ("pass_against", "pace", "hurry", "hurry_behind", "hurry_pace", "go", "go_late",
                               "two_point") + tuple(M.LOOK_HABITS) + tuple(M.ENDING_HABITS)
-         + tuple(M.LONG_ENDING_HABITS) + ("run_edge", "run_stop"))
+         + tuple(M.LONG_ENDING_HABITS) + ("run_edge", "run_stop", "flags"))
 ENDING_NAMES = {**M.ENDING_HABITS, **M.LONG_ENDING_HABITS}
 ENGINE_NAMES = {"lean": "pass_lean"}            # the engine's keyword where it differs
 
@@ -503,6 +507,29 @@ def team_runs(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame, qmap: 
     return edges
 
 
+# How much real seasons' flag rates differ (log): no-play flags on the snaps of downs 1-4 came
+# on 6.3%, 6.1%, 6.2%, 7.1%, 6.7% and 7.3% of them in 2021-26, an sd of 0.075 about their mean.
+# Teams within a season hardly differ beyond chance (each half season's rates against the
+# other's: r = 0.45 in 2021, then -0.18 to +0.11), nor do crews from year to year (+0.70,
+# -0.25, +0.04, +0.17), so the season's level is the one that lasts (phase 9 step 3).
+FLAG_SEASON_SD = 0.07
+
+
+def season_flags(log: pd.DataFrame, model: M.GameModel) -> float:
+    """How much more often (log) flags wiped out the snaps of `log`'s games (no-play rows on
+    downs 1-4 between the 1 and the 99, of those and the plays there) than model.penalty_rate
+    has them, shrunk toward 0 by how much real seasons differ (FLAG_SEASON_SD) against the
+    count's own noise."""
+    rate = float(getattr(model, "penalty_rate", 0.0))
+    snap = log["down"].between(1, 4) & log["yl"].between(1, 99)
+    n_flags = int((snap & (log["event"] == "penalty")).sum())
+    n_plays = int((snap & log["event"].isin(["pass", "sack", "scramble", "run"])).sum())
+    if n_flags == 0 or n_plays == 0 or rate <= 0:
+        return 0.0
+    shrink = FLAG_SEASON_SD ** 2 / (FLAG_SEASON_SD ** 2 + 1.0 / n_flags)
+    return float(shrink * np.log(n_flags / (n_flags + n_plays) / rate))
+
+
 def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | None = None,
                coaches: pd.Series | None = None, games: pd.DataFrame | None = None,
                qmap: "QualityMap | None" = None) -> pd.DataFrame:
@@ -514,7 +541,8 @@ def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | No
     the games' betting lines (`games`) and the `qmap` that will play them; else the league's.
     Pass, ending and tempo habits are net of what each game's line (and for tempo, home
     field) gives (`team_pass`, `team_endings`, `team_tempo`) given `games`; without them
-    they keep it, and are replayed with plan_line=0, ending_line=0 and tempo_line=0."""
+    they keep it, and are replayed with plan_line=0, ending_line=0 and tempo_line=0. Every
+    team's flags are the season's in `log` (`season_flags`)."""
     looks = team_looks(log, model, history, coaches)
     style = team_tempo(log, model, games).join(team_pass(log, model, games), how="outer").join(looks, how="outer") \
         .join(team_endings(log, model, games), how="outer")
@@ -523,7 +551,9 @@ def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | No
         style = style.join(team_calls(history, model, coaches), how="outer")
     if games is not None and qmap is not None and "defence" in log:
         style = style.join(team_runs(log, model, games, qmap, style.fillna(0.0)), how="outer")
-    return style.reindex(columns=list(STYLE)).fillna(0.0)
+    style = style.reindex(columns=list(STYLE)).fillna(0.0)
+    style["flags"] = season_flags(log, model)
+    return style
 
 
 class QualityMap:

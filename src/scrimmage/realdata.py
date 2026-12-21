@@ -106,6 +106,10 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
     by_off = np.where(timeout, ((by_home & (home_off == 1)) | (by_away & (home_off == 0))).astype(float), np.nan)
 
     pen_signed = np.where(p["penalty_team"] == p["posteam"], -1, 1) * p["penalty_yards"].fillna(0)
+    # nflverse lists a flag that wipes out a punt or a field goal, or comes before one, as an
+    # unspecified play (here "other"), apart from the other flags that wipe out a snap.
+    kick_flag = (event == "other") & (p["penalty"] == 1).to_numpy()
+    no_play = (event == "penalty") | kick_flag
     scored_by_off = (p["touchdown"] == 1) & (p["td_team"] == p["posteam"])
     log = pd.DataFrame({
         "game": game, "play_id": p["play_id"], "season": p["season"], "week": p["week"],
@@ -130,7 +134,11 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
         "onside": ((event == "kickoff")
                    & p["desc"].str.contains("onside", case=False).fillna(False).to_numpy()).astype(int),
         "target": ((event == "pass") & p["receiver_player_id"].notna().to_numpy()).astype(int),
-        "pre_snap": ((event == "penalty") & p["desc"].str.match(PRE_SNAP).fillna(False).to_numpy()).astype(int),
+        "pre_snap": (no_play & p["desc"].str.match(PRE_SNAP).fillna(False).to_numpy()).astype(int),
+        "kick_formation": np.where(kick_flag, np.select(
+            [p["desc"].str.contains("Punt formation|punts", case=False).fillna(False).to_numpy(),
+             p["desc"].str.contains("Field Goal formation|field goal", case=False).fillna(False).to_numpy()],
+            [1, 2], 0), 0).astype(np.int8),
     })
     log["seq"] = log.groupby("game").cumcount()
     same_qtr = log["game"].eq(log["game"].shift(-1)) & log["qtr"].eq(log["qtr"].shift(-1))
@@ -147,9 +155,16 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
     # The two-minute warning stops the clock too.
     crossed = (log["qtr"].isin([2, 4]) & (log["clock"] > 120) & (log["clock"].shift(-1) <= 120))
     prev_same = (log["game"].eq(log["game"].shift()) & log["qtr"].eq(log["qtr"].shift())).to_numpy()
+    # A flag in kick formation before the snap is a flag like any other; one after the kick
+    # leaves the clock stopped, as the kick would have (2021-26: from such a flag to the next
+    # snap, 7.6 seconds when the clock was stopped before it and 8.4 when it was running, about
+    # a kick's own time; from one before the snap with the clock running, 8.1: it restarted).
+    pre = log["pre_snap"].to_numpy() == 1
+    flags, kicks = (log["event"] == "penalty").to_numpy() | (kick_flag & pre), kick_flag & ~pre
     before = np.full(len(log), STOPPED)
     for _ in range(4):            # a flag's effect depends on the clock before it, so settle in a few passes
-        after = clock_after(log["event"], incomplete, log["oob"] == 1, scored, turnover, changed, late, before)
+        after = clock_after(log["event"], incomplete, log["oob"] == 1, scored, turnover, changed, late, before,
+                            flag=flags, kick=kicks)
         after = np.where(crossed, STOPPED, after)
         before = np.where(prev_same, np.r_[STOPPED, after[:-1]], STOPPED)
     log["clock_before"] = before.astype(int)

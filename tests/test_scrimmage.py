@@ -30,6 +30,13 @@ def test_clock_rules():
     scored = np.array([0, 0, 0, 0, 0, 0, 0, 1], bool)
     out = clock_after(event, incomplete, oob, scored, np.zeros(8, bool), np.zeros(8, bool), late, before)
     assert out.tolist() == [STOPPED, RESTART, STOPPED, RUNNING, RESTART, STOPPED, STOPPED, STOPPED]
+    # Flags in kick formation (phase 9 step 3): one before the snap is any flag, one after the
+    # kick leaves the clock stopped, as the kick does.
+    three = np.zeros(3, bool)
+    out = clock_after(np.array(["other"] * 3), three, three, three, three, three, three,
+                      np.array([RUNNING, RUNNING, STOPPED]), flag=np.array([1, 0, 1], bool),
+                      kick=np.array([0, 1, 0], bool))
+    assert out.tolist() == [RESTART, STOPPED, STOPPED]
 
 
 def test_timeouts_are_put_where_they_were_called():
@@ -152,9 +159,12 @@ def test_the_log_keeps_each_plays_own_yards(fitted):
 
 
 def test_the_log_names_the_real_play_behind_each_event(fitted):
+    """Each drawn event names its real one: snaps, flags (those wiping out a kick, 'other',
+    and those before a try too, since phase 9 step 3), punts and kickoffs."""
     events, model = fitted
     stats, log = simulate(model, 60, np.random.default_rng(7), quality=(0.1, -0.1), log_games=60)
-    drawn = log["event"].isin(["pass", "run", "sack", "scramble", "penalty", "punt", "kickoff"])
+    drawn = log["event"].isin(["pass", "run", "sack", "scramble", "penalty", "other", "punt", "kickoff"])
+    assert (log["event"] == "other").any()
     assert log.loc[drawn, "source"].notna().all() and log.loc[~drawn, "source"].isna().all()
     # Each is a real event of its kind: its row in the log the model was fitted on.
     assert (model.sources["play_id"].to_numpy() == events["play_id"].to_numpy()).all()
@@ -167,7 +177,7 @@ def test_the_log_names_the_real_play_behind_each_event(fitted):
         assert (real[c].to_numpy() == snaps[c].to_numpy()).all()
     # Pools without their sources play the same games.
     bare = copy.deepcopy(model)
-    for pool in (bare.plays, bare.hail, bare.penalties, bare.punts):
+    for pool in (bare.plays, bare.hail, bare.penalties, bare.punts, bare.kick_flags, bare.try_flags):
         del pool.columns["source"]
     del bare.kickoffs["source"]
     again, plain = simulate(bare, 60, np.random.default_rng(7), quality=(0.1, -0.1), log_games=60)
@@ -261,25 +271,169 @@ def test_flags_are_counted_by_side_and_season(fitted):
 
 
 def test_the_clock_after_a_flag_is_logged_by_the_real_logs_rule(fitted):
-    """After a flag the engine runs the clock to the next snap at once, but logs it as real logs
-    are read: restarted on the officials' signal if it was running before the flag and it isn't
-    late in the half (nor did the flag's seconds pass the two-minute warning), stopped otherwise."""
+    """After a flag the engine plays the clock as real logs are read (phase 9 step 3; logged so
+    since step 1): restarted on the officials' signal if it was running before the flag and it
+    isn't late in the half (nor did the flag's seconds pass the two-minute warning), stopped
+    otherwise; a flag in kick formation after the kick leaves it stopped."""
     from scrimmage.log import late_window
     _, model = fitted
     _, log = simulate(model, 300, np.random.default_rng(6), log_games=300)
     log = log.sort_values(["game", "seq"]).reset_index(drop=True)
     nxt = log.groupby("game").shift(-1)
-    flag = ((log["event"] == "penalty") & (nxt["qtr"] == log["qtr"])).to_numpy()
+    kick = (log["event"] == "other").to_numpy() & (log["pre_snap"] != 1).to_numpy()
+    flag = (log["event"].isin(["penalty", "other"]) & (nxt["qtr"] == log["qtr"])).to_numpy()
     late = late_window(log["qtr"], log["half_sec"], log["game_sec"])
     crossed = (log["qtr"].isin([2, 4]) & (log["clock"] > 120) & (nxt["clock"] <= 120)).to_numpy()
-    expected = np.where((log["clock_before"].to_numpy() != STOPPED) & ~late & ~crossed, RESTART, STOPPED)
+    expected = np.where((log["clock_before"].to_numpy() != STOPPED) & ~late & ~crossed & ~kick, RESTART, STOPPED)
     got = nxt["clock_before"].to_numpy()
-    assert flag.sum() > 1000
+    assert flag.sum() > 1000 and (flag & kick).sum() > 20 and (flag & ~kick & (log["event"] == "other")).sum() > 20
     assert (got[flag] == expected[flag]).all()
     assert 0.3 < (got[flag] == RESTART).mean() < 0.8
     # A flag that runs a quarter out: the next quarter starts on a stopped clock.
     ran_out = ((log["event"] == "penalty") & nxt["qtr"].notna() & (nxt["qtr"] != log["qtr"])).to_numpy()
     assert (got[ran_out] == STOPPED).all()
+
+
+def test_flags_follow_the_season(fitted):
+    """Phase 9 step 3: the engine draws flags at the model's rate (the recent seasons') times the
+    season's own level (teams.season_flags, every team's `flags` style), on every kind of flag
+    it draws: flags that wipe out a snap, in kick formation, before tries, and on kicks."""
+    import dataclasses
+    from scrimmage import teams as T
+    events, model = fitted
+    # Fitted on the season itself, the season's level is the model's own.
+    assert T.season_flags(events, model) == pytest.approx(0.0, abs=1e-9)
+    # With a fifth of its flags taken out: log(0.81), shrunk by the count's noise.
+    snap_flags = events.index[(events["event"] == "penalty") & events["down"].between(1, 4)]
+    assert -0.21 < T.season_flags(events.drop(snap_flags[::5]), model) < -0.17
+    style = T.team_style(events.drop(snap_flags[::5]).assign(offence="KC", defence="DEN"), model)
+    assert (style["flags"] == T.season_flags(events.drop(snap_flags[::5]), model)).all()
+
+    plain = dataclasses.replace(model, flag_game_sd=0.0)
+    counts = {}
+    for level in (0.0, np.log(1.5)):
+        _, log = simulate(plain, 400, np.random.default_rng(2), flags=level, log_games=400)
+        snap = log["down"].between(1, 4) & log["yl"].between(1, 99)
+        n_flags = (snap & (log["event"] == "penalty")).sum()
+        n_plays = (snap & log["event"].isin(["pass", "sack", "scramble", "run"])).sum()
+        counts[level] = {"rate": n_flags / (n_flags + n_plays),
+                         "other": (log["event"] == "other").sum(),
+                         "tries": ((log["event"] == "penalty") & (log["down"] == 0)).sum(),
+                         "kicks": (log["event"].isin(["kickoff", "punt"]) & (log["penalty"] == 1)).sum()}
+    base, more = counts[0.0], counts[np.log(1.5)]
+    assert base["rate"] == pytest.approx(model.penalty_rate, rel=0.06)       # 3,000 flags: 2% noise
+    assert 1.4 < more["rate"] / base["rate"] < 1.6
+    assert base["other"] > 100 and 1.2 < more["other"] / base["other"] < 1.9
+    assert base["kicks"] > 400 and 1.3 < more["kicks"] / base["kicks"] < 1.7
+
+
+def test_flags_in_kick_formation(fitted):
+    """Phase 9 step 3: a flag in punt or field goal formation on fourth down is a row of its own
+    in real logs ("other": nflverse's unspecified play), its formation from its text, and takes
+    the place of the kick in the engine as often as real ones do, by formation. One after the
+    kick leaves the clock stopped, as the kick would have; one before the snap is any flag."""
+    events, model = fitted
+    real = events[(events["event"] == "other") & (events["penalty"] == 1) & (events["down"] == 4)]
+    assert len(real) > 80 and (real["kick_formation"] > 0).mean() > 0.95
+    assert (events.loc[events["event"] != "other", "kick_formation"] == 0).all()
+    nxt = events.groupby("game")[["qtr", "clock_before"]].shift(-1)
+    after_kick = (events["event"] == "other") & (events["penalty"] == 1) & (events["pre_snap"] == 0) \
+        & (nxt["qtr"] == events["qtr"])
+    assert after_kick.sum() > 20 and (nxt.loc[after_kick, "clock_before"] == STOPPED).all()
+    assert 0.025 < model.kick_flag_rate[0] < 0.06 and 0.015 < model.kick_flag_rate[1] < 0.05
+
+    _, log = simulate(model, 600, np.random.default_rng(12), log_games=600)
+    other = log[log["event"] == "other"]
+    assert (other["penalty"] == 1).all() and (other["down"] == 4).all()
+    assert set(other["kick_formation"]) == {1, 2} and (log.loc[log["event"] != "other", "kick_formation"] == 0).all()
+    src = events.loc[other["source"].astype(int)]
+    assert (src["kick_formation"].to_numpy() == other["kick_formation"].to_numpy()).all()
+    kicks = log["event"].isin(["punt", "field_goal"]) & (log["down"] == 4)
+    expected = sum(rate * ((log["event"] == ev) & (log["down"] == 4)).sum() / (1 - rate)
+                   for rate, ev in zip(model.kick_flag_rate, ("punt", "field_goal")))
+    assert kicks.sum() > 2500 and abs(len(other) - expected) < 3.5 * np.sqrt(expected)
+    for kind, ev in ((1, "punt"), (2, "field_goal")):
+        n_flags, n_kicks = (other["kick_formation"] == kind).sum(), ((log["event"] == ev) & (log["down"] == 4)).sum()
+        assert 0.5 < n_flags / (n_flags + n_kicks) / model.kick_flag_rate[kind - 1] < 2
+
+
+def test_flags_before_tries(fitted):
+    """Phase 9 step 3: a flag before a try is a no-play row with no down (0 in the engine's log,
+    as a try's) at the try's spot, with the clock stopped (real ones came before about 1% of
+    extra points and 8% of two-point tries), and the try is then tried from where it left the
+    ball. A flag on a try or a field goal that stands is marked on it, as real ones are."""
+    import dataclasses
+    events, model = fitted
+    assert 0.002 < model.try_flag_rate[0] < 0.02 and 0.03 < model.try_flag_rate[1] < 0.15
+    assert 0.005 < model.mark_rate[0] < 0.03 and model.mark_rate[2] < 0.01
+    often = dataclasses.replace(model, try_flag_rate=(0.2, 0.4), mark_rate=(0.1, 0.1, 0.1), flag_game_sd=0.0)
+    _, log = simulate(often, 300, np.random.default_rng(13), log_games=300)
+    log = log.sort_values(["game", "seq"]).reset_index(drop=True)
+    nxt = log.groupby("game").shift(-1)
+    before = (log["event"] == "penalty") & (log["down"] == 0)
+    assert nxt.loc[before, "event"].isin(["extra_point", "two_point"]).all()
+    assert (log.loc[before, ["clock_before", "togo"]] == 0).all().all() and (log.loc[before, "penalty"] == 1).all()
+    two = (nxt.loc[before, "event"] == "two_point").to_numpy()
+    spot = np.where(two, 2, 15)
+    assert (log.loc[before, "yl"].to_numpy() == spot).all()
+    assert (nxt.loc[before, "yl"].to_numpy() == np.clip(spot - log.loc[before, "pen_yards"].to_numpy(), 1, 40)).all()
+    assert (log.loc[before, "pen_yards"] != 0).mean() > 0.5
+    tries = log[log["event"].isin(["extra_point", "two_point"])]
+    n_xp, n_two = (tries["event"] == "extra_point").sum(), (tries["event"] == "two_point").sum()
+    assert abs((~two).sum() - 0.2 * n_xp) < 3.5 * np.sqrt(0.2 * 0.8 * n_xp)
+    assert abs(two.sum() - 0.4 * n_two) < 3.5 * np.sqrt(0.4 * 0.6 * n_two)
+    marked = log[log["event"].isin(["extra_point", "two_point", "field_goal"])]
+    assert abs(marked["penalty"].mean() - 0.1) < 3.5 * np.sqrt(0.09 / len(marked))
+    assert (marked.loc[marked["penalty"] == 1, "pen_yards"] != 0).mean() > 0.5
+    # Without them (models fitted before phase 9 step 3), none.
+    bare = dataclasses.replace(model, try_flags=None, marks=None, kick_flags=None)
+    _, plain = simulate(bare, 50, np.random.default_rng(13), log_games=50)
+    assert not (plain["down"] == 0).any() or not ((plain["event"] == "penalty") & (plain["down"] == 0)).any()
+    assert (plain.loc[plain["event"].isin(["extra_point", "two_point", "field_goal"]), "penalty"] == 0).all()
+    assert not (plain["event"] == "other").any()
+
+
+def test_each_game_has_its_own_flags(fitted):
+    """Phase 9 step 3: each game's flags come at its own level (model.flag_game_sd), as its crew
+    and the game would set it: a game's flags spread more than chance gives, and the two
+    teams' go together, as real ones do (2025-26: an sd of 4.4 flags a game and a correlation
+    of 0.18), where without it they don't."""
+    import dataclasses
+    from scrimmage import gaps as G
+    _, model = fitted
+    assert model.flag_game_sd == M.FLAG_GAME_SD > 0 and M.GameModel.flag_game_sd == 0
+    seen = {}
+    for sd in (0.0, model.flag_game_sd):
+        _, log = simulate(dataclasses.replace(model, flag_game_sd=sd), 1000, np.random.default_rng(14), log_games=1000)
+        per_game = log.groupby("game")["penalty"].sum()
+        seen[sd] = (per_game.var() / per_game.mean(),
+                    G.flags(G._prep(log))["the two teams' flags in a game: correlation"])
+    (spread0, corr0), (spread, corr) = seen[0.0], seen[model.flag_game_sd]
+    assert spread0 < 1.25 < spread and abs(corr0) < 0.1 < corr
+
+
+def test_offences_seldom_hurry_after_a_flag(fitted):
+    """Phase 9 step 3: right after a flag the officials walk it off, and offences seldom go to
+    the line without a huddle; the choice model, which has no flags, has its chance there
+    shifted in log-odds to the real share, as before a possession's first snap."""
+    events, model = fitted
+
+    def after_flags(log):
+        log = log.sort_values(["game", "seq"], kind="stable").reset_index(drop=True)
+        snaps = M.before_snaps(log.assign(diff=log["off_score"] - log["def_score"]))
+        m = snaps["after_flag"].to_numpy() & ~snaps["by_def"].to_numpy() & ~snaps["fresh"].to_numpy()
+        return snaps, m
+
+    snaps, m = after_flags(events)
+    x, y = M.offence_choice(snaps)
+    hurried = y[m] == M.HURRY
+    assert m.sum() > 1500 and hurried.mean() < 0.04 and model.flag_hurry < -0.5
+    assert M.fit_flag_hurry(model.choice, model.hurry_shift, x[m][:50], hurried[:50].astype(int)) == 0   # too few
+    assert M.GameModel.flag_hurry == 0                                 # models fitted before: no shift
+    _, log = simulate(model, 400, np.random.default_rng(15), log_games=400)
+    sim, sm = after_flags(log)
+    fast = sim["no_huddle"].fillna(0).to_numpy()[sm] == 1
+    assert sm.sum() > 1500 and fast.mean() < hurried.mean() + 3.5 * np.sqrt(hurried.mean() / sm.sum()) + 0.005
 
 
 def test_play_features_see_the_play_before_in_the_drive():
@@ -303,9 +457,9 @@ def test_simulated_games_read_back_from_their_play_by_play_files(fitted, tmp_pat
     """Phase 5 step 5: simulated games written as nflverse play-by-play files and read as real
     games are give their own event log back, but for how the reader counts one thing: a lost
     challenge the text keeps costs its team a timeout the engine never took. The snap after a
-    flag reads as the log has it since phase 9 step 1: the clock restarting where it ran into
-    the flag, though the engine's flag already ran it to the snap. The classifiers see the files
-    as the log with those labels (and each play's own yards)."""
+    flag reads as the log has it: the clock restarting where it ran into the flag (logged so
+    since phase 9 step 1, and played so since step 3). The classifiers see the files as the log
+    with those labels (and each play's own yards)."""
     from scrimmage import describe as D
     from scrimmage import playbyplay as P
     from scrimmage.realdata import read_pbp
@@ -343,7 +497,7 @@ def test_simulated_games_read_back_from_their_play_by_play_files(fitted, tmp_pat
     # the reader by where it started.
     cb = a["clock_before"] != a["clock_before_read"]
     prev = a.groupby("game")[["event", "clock"]].shift()
-    flag = prev["event"] == "penalty"
+    flag = prev["event"].isin(["penalty", "other"])
     assert (flag & (a["clock_before_read"] == RESTART)).sum() > 50
     assert (cb & flag).sum() == 0
     edge = ((a["qtr"].isin([2, 4, 5]) & (prev["clock"] >= 120) & (a["clock"] <= 120))
@@ -755,9 +909,10 @@ def test_strength_keeps_series_on_schedule_more_than_it_lengthens_gains(fitted):
 def test_quality_map_league_draws_every_habit():
     """The map's league draws each habit a team's style gives the engine (the defence's
     pass_against goes into the offence's plan, game_plans), each a little wider than real
-    teams' as replayed (phase 2 step 15)."""
+    teams' as replayed (phase 2 step 15). Not flags: they are the season's rate, the same for
+    every team in it (teams.season_flags), and the league plays at the fit's."""
     from scrimmage import teams as T
-    assert set(T.QualityMap.STYLE_SD) == set(T.STYLE) - {"pass_against"}
+    assert set(T.QualityMap.STYLE_SD) == set(T.STYLE) - {"pass_against", "flags"}
     assert all(sd > 0 for sd in T.QualityMap.STYLE_SD.values())
 
 
@@ -1219,9 +1374,8 @@ def test_increasing_fit():
 @needs_data
 def test_quarter_ends(fitted):
     """Near the end of the first and third quarters the offence snaps again only with
-    the fitted chance; with none, a moving clock is always let run out. The snap after a flag
-    is left out: the engine plays it on a stopped clock, and since phase 9 step 1 logs it as
-    the real rule reads the clock there (gap 10)."""
+    the fitted chance; with none, a moving clock is always let run out, after a flag too
+    (since phase 9 step 3 the engine plays the clock after one as the real rule reads it)."""
     import dataclasses
     _, model = fitted
     assert model.quarter_end.shape == (M.QUARTER_END,) and np.all(np.diff(model.quarter_end) >= 0)
@@ -1234,9 +1388,8 @@ def test_quarter_ends(fitted):
         # Where the previous play ended (the engine adds a little noise to play length).
         ended = log["clock"] - M.play_duration(log["event"], log["yards"], log["complete"])
         ended = ended.groupby([log["game"], log["qtr"]]).shift()
-        after_flag = log.groupby(["game", "qtr"])["event"].shift() == "penalty"
         again = (log["qtr"].isin([1, 3]) & log["event"].isin(snaps) & (log["clock_before"] != STOPPED)
-                 & (ended < M.QUARTER_END - 5) & ~after_flag)
+                 & (ended < M.QUARTER_END - 5))
         assert (again.sum() > 20) if expect_some else (again.sum() == 0)
 
 

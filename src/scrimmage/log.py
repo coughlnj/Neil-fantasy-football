@@ -26,7 +26,9 @@ Columns
                      2 restarted on the referee's signal (out of bounds or a penalty early in a half)
   elapsed            seconds off the game clock until the next event in the same quarter
 Real games also carry nflverse's play_id, the season, week and season type, and the
-offence and defence (team abbreviations).
+offence and defence (team abbreviations); and kick_formation: on an "other" row with a flag
+(nflverse's for a flag that wipes out a punt or a field goal, or comes before one), 1 in punt
+formation, 2 in field goal formation, else 0 (from the play's text).
 """
 from __future__ import annotations
 
@@ -47,17 +49,22 @@ def late_window(qtr, half_sec, game_sec) -> np.ndarray:
     return ((qtr == 2) & (half_sec <= 120)) | ((qtr == 4) & (game_sec <= 300)) | (qtr >= 5) & (half_sec <= 120)
 
 
-def clock_after(event, incomplete, oob, scored, turnover, change, late, before=None) -> np.ndarray:
+def clock_after(event, incomplete, oob, scored, turnover, change, late, before=None, flag=None,
+                kick=None) -> np.ndarray:
     """How the clock stands after an event: stopped until the next snap, running, or
     restarted on the referee's signal. Same rule for real and simulated games.
 
-    A flag that wipes out the snap restarts the clock only if it was running before
-    (`before`, the clock state going into the event), and never late in a half."""
+    A flag that wipes out the snap (`flag`; by default the penalty events) restarts the clock
+    only if it was running before (`before`, the clock state going into the event), and never
+    late in a half. A flag in kick formation that wipes out a kick that was made (`kick`) stops
+    it, as a kick does."""
     event = np.asarray(event)
     stopped = (np.isin(event, ["kickoff", "punt", "field_goal", "extra_point", "two_point", "timeout", "spike"])
                | np.asarray(incomplete, bool) | np.asarray(scored, bool) | np.asarray(turnover, bool)
                | np.asarray(change, bool))
-    flag = event == "penalty"
+    if kick is not None:
+        stopped = stopped | np.asarray(kick, bool)
+    flag = event == "penalty" if flag is None else np.asarray(flag, bool)
     if before is not None:
         stopped = stopped | (flag & (np.asarray(before) == STOPPED))
     out_or_flag = np.asarray(oob, bool) | flag

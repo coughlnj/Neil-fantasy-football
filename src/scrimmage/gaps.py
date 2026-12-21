@@ -214,15 +214,18 @@ def kickoffs(e: pd.DataFrame) -> pd.Series:
 def flags(e: pd.DataFrame) -> pd.Series:
     """Per game: flags (rows with a penalty), by kind, by the side flagged and by season, and how
     the two teams' flags in a game go together (as a crew's own rate would move both). A flag that wipes
-    out a kick is a real row of its own ('other'); a kickoff's offence is the receiving side."""
+    out a kick is a real row of its own ('other'), and one before a try has no down; a kickoff's
+    offence is the receiving side."""
     n = _games(e)
     f = e[e["penalty"] == 1]
-    wiped = f["event"] == "penalty"
+    wiped = (f["event"] == "penalty") & f["down"].between(1, 4)
     out = {"flags": len(f) / n,
            "  wiping out a scrimmage snap": wiped.sum() / n,
            "    of those, before the snap": (wiped & (f["pre_snap"] == 1)).sum() / n if "pre_snap" in f else np.nan,
            "  on a scrimmage play that counts": f["event"].isin(SCRIMMAGE).sum() / n,
-           "  on kicks and tries, or wiping one out": (~f["event"].isin(SCRIMMAGE + ["penalty"])).sum() / n,
+           "  on kicks and tries, or wiping one out": (~f["event"].isin(SCRIMMAGE) & ~wiped).sum() / n,
+           "    of those, wiping out a punt or a field goal": (f["event"] == "other").sum() / n,
+           "    of those, before a try": ((f["event"] == "penalty") & ~wiped).sum() / n,
            "  against the offence": (f["pen_yards"] < 0).sum() / n,
            "  against the defence": (f["pen_yards"] > 0).sum() / n}
     season = _season(e)

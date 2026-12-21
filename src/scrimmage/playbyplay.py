@@ -12,9 +12,10 @@ The columns hold what the log holds, as nflverse holds it:
 - `yards_gained` is the play's own yards (the log's `own_yards`): nflverse leaves a flag after
   the play out of them (they are its `penalty_yards`), where the log's `yards` run to the next
   snap; a two-point try that succeeds gains 2;
-- kickoffs, tries and timeouts have no down and 0 to go; a timeout has no side with the ball,
-  score or yard line (events_from_pbp takes them from the next snap), and a kickoff's yard line
-  is where it was kicked from; in overtime the game's seconds are the period's;
+- kickoffs, tries, flags before tries and timeouts have no down and 0 to go (the log gives a
+  try and a flag before one down 0); a timeout has no side with the ball, score or yard line
+  (events_from_pbp takes them from the next snap), and a kickoff's yard line is where it was
+  kicked from; in overtime the game's seconds are the period's;
 - a flag's yards are counted against `penalty_team`: the side they go against;
 - `touchdown` is any touchdown on the play and `td_team` whose it was; `return_touchdown` one
   scored on a return (a kickoff's, a punt's, an interception's or a fumble's);
@@ -171,7 +172,7 @@ def pbp_rows(log: pd.DataFrame, texts: pd.DataFrame | None = None, games: pd.Dat
         "qtr": qtr,
         "quarter_seconds_remaining": clock, "half_seconds_remaining": num("half_sec"),
         "game_seconds_remaining": np.where(qtr <= 4, num("game_sec"), clock),
-        "down": np.where(np.isin(event, NO_DOWN) | own, np.nan, num("down")),
+        "down": np.where(np.isin(event, NO_DOWN) | own | (num("down") == 0), np.nan, num("down")),
         "ydstogo": np.where(np.isin(event, NO_DOWN) | own, 0.0, num("togo")),
         "yardline_100": np.select([is_["kickoff"], is_["timeout"] | own], [kick_from, np.nan], yl),
         "play_type": play_type, "play_type_nfl": play_type_nfl,
@@ -297,6 +298,7 @@ def round_trip(log: pd.DataFrame, read: pd.DataFrame) -> pd.DataFrame:
     with the game's id and the side with the ball, and `target` with a pass's receiver."""
     a = log.reset_index(drop=True).copy()
     a["seq"] = a.groupby("game").cumcount()
+    a["down"] = a["down"].where(a["down"] != 0)          # a flag before a try: none in the file
     b = read.copy()
     b["seq"] = b.groupby("game").cumcount()
     off, de = D.sim_teams(a)
