@@ -45,6 +45,22 @@ UNSET = ("by_off", "kick_distance", "air_yards", "play_action", "personnel", "ow
 STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards", "pass_td", "interceptions", "sacks",
          "rush_att", "rush_yards", "rush_td", "fumbles_lost", "fg_att", "fg_made", "punts", "return_td", "defence_td",
          "safeties", "timeouts"]
+# A defence more points down than this lets a leader's kneel-downs run out the clock, and the
+# leader kneels without counting its timeouts. One closer keeps stopping the clock: in the
+# last two minutes of 2021-26 games, defences down 9 to 16 called a timeout after 48% of the
+# plays that left the clock running (2021-24; 66% in 2025-26), those down 17 or more after 6%
+# (1%). Phase 9 step 4 took it from 8 points (a defence two scores down conceded) to 16.
+CONCEDE = 16
+
+
+def reaches_two_minutes(before, after) -> np.ndarray:
+    """Whether the clock ran from above 2:00 to 2:00 or less, in the whole seconds the log
+    keeps (it cuts the clock down to the second): the two-minute warning then comes, as the
+    log's reading (`log.clock_after`) has it. On the engine's exact clock a snap could come at
+    120.4 seconds with the clock running and be logged at 2:00, which real games almost never
+    have (1 such snap in 480 games of 2025-26, the engine's 0.05 a game before phase 9 step 4)."""
+    whole_before = np.floor(np.asarray(before, dtype=float) + 1e-6)
+    return (whole_before > 120) & (np.floor(np.asarray(after, dtype=float) + 1e-6) <= 120)
 
 
 def _per_game(value, n) -> np.ndarray:
@@ -154,11 +170,11 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
       what it adds to them on third and fourth down with 7 or more to go. A habit left out
       is the league's. Each game moves each offence's ending habits by draws of their own
       (model.ending_day_sd; models.ENDING_DAY_SD), centred to keep its shares over games.
-    flags: the log of how much more often flags come in each team's games than model.penalty_rate
-      (teams.season_flags: the season's, the same for every team); a game's flags come at the
-      mean of its two teams', on every flag the engine draws (scrimmage snaps, kicks and tries,
-      and punts' and kickoffs' share flagged), each game's own factor (model.flag_game_sd) on top.
-      Per team or shape (2, n).
+    flags: the log of how much more often flags come in each team's games than the model has them
+      (models.flag_rate; teams.season_flags: the season's, the same for every team); a game's flags
+      come at the mean of its two teams', on every flag the engine draws (scrimmage snaps, kicks
+      and tries, and punts' and kickoffs' share flagged), each game's own factor
+      (model.flag_game_sd) on top. Per team or shape (2, n).
     log_games: keep the event log of this many games (see log.py).
     on_play: optional callback(games, offence, play) for the dropbacks and runs of each step,
       to attach players (players.Box). play holds arrays: event (codes of CODE), complete,
@@ -304,7 +320,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     partial_swap = model.swap_complete < 1 or model.swap_turnover < 1 or success_swap
     if success_swap:
         pool_lost = (col["interception"] + col["fumble_lost"]) > 0
-        pool_first = (col["penalty"] == 1) & (col["next_first"] == 1)
+        pool_first = (col["penalty"] == 1) & (col["auto_first"] == 1)
     codes = {"plays": np.array([CODE[e] for e in col["event"]]),
              "hail": np.array([CODE[e] for e in model.hail.columns["event"]])}
     RUN, PASS, SACK, SCRAMBLE = CODE["run"], CODE["pass"], CODE["sack"], CODE["scramble"]
@@ -443,7 +459,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         """Take seconds off during a play; the two-minute warning stops the clock after it."""
         before = clock[g].copy()
         clock[g] = np.maximum(before - seconds, 0.0)
-        crossed = np.isin(qtr[g], [2, 4]) & ~warned[g] & (before > 120) & (clock[g] <= 120)
+        crossed = np.isin(qtr[g], [2, 4]) & ~warned[g] & reaches_two_minutes(before, clock[g])
         warned[g[crossed]] = True
         return crossed
 
@@ -484,7 +500,10 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         safety_kick = free_kick[g]
         start[safety_kick] = np.clip(start[safety_kick] - 12, 30, 80)
         ret, kept, secs = ko["return_td"][row], ko["recovered"][row], ko["seconds"][row]
-        record(g, "kickoff", touchdown=ret.astype(int), touchback=(secs == 0).astype(int), clock_before=STOPPED,
+        # The real kick's touchback (2021-26: 453 of 15,953 kickoffs ran no time without one,
+        # onside kicks, kicks out of bounds and fair catches among them).
+        touchback = ko["touchback"][row] if "touchback" in ko else (secs == 0).astype(int)
+        record(g, "kickoff", touchdown=ret.astype(int), touchback=touchback, clock_before=STOPPED,
                penalty=ko["penalty"][row], pen_yards=ko["pen_yards"][row] if "pen_yards" in ko else 0,
                source=ko["source"][row] if "source" in ko else np.nan,
                onside=ko["onside"][row] if "onside" in ko else 0)
@@ -584,15 +603,15 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         # situation as the play left it.
         knelt_last = kneeling[g].astype(float)
         can_kneel_out = M.run_out(hs, down[g], tos[de, g], moving)
-        # A defence two scores down lets a kneel-down run, as the kneel rule below expects.
-        can_def = (tos[de, g] > 0) & ~(kneeling[g] & (diff > 8))
+        # A defence three scores down lets a kneel-down run, as the kneel rule below expects.
+        can_def = (tos[de, g] > 0) & ~(kneeling[g] & (diff > CONCEDE))
         can_off = tos[off, g] > 0
         call_def = np.zeros(len(g), dtype=bool)
         if can_def.any():
             x = M.decision_frame(qtr[g], hs, gs, -diff, tos[de, g], tos[off, g], state, down[g], togo[g], yl[g],
                                  can_kneel_out, knelt_last)
             p = np.zeros(len(g))
-            p[can_def] = M.boosted_prob(model.timeout_def, x[can_def])
+            p[can_def] = M.timeout_def_prob(model, x[can_def], qtr[g][can_def], hs[can_def])
             call_def = can_def & (rng.random(len(g)) < p)
         xc = M.decision_frame(qtr[g], hs, gs, diff, tos[off, g], tos[de, g], state, down[g], togo[g], yl[g],
                               can_kneel_out, knelt_last)
@@ -740,7 +759,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         # a timeout to stop the clock does so before it runs out.
         runoff = np.where(called, np.minimum(runoff, np.maximum(before - 1.0, 0.0)), runoff)
         after = before - runoff
-        warn = np.isin(qtr[g], [2, 4]) & ~warned[g] & (before > 120) & (after <= 120)
+        warn = np.isin(qtr[g], [2, 4]) & ~warned[g] & reaches_two_minutes(before, after)
         after = np.where(warn, 120.0, after)
         warned[g[warn]] = True
         called &= ~warn
@@ -781,9 +800,9 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         todo &= ~late_fg
         # Kneel when the clock can be run out: each kneel before fourth down burns a second
         # or two, and the play clock after it unless the defence stops it with a timeout.
-        # A defence two scores down seldom bothers stopping the clock.
+        # A defence three scores down seldom bothers stopping the clock (CONCEDE).
         left = np.maximum(4 - down[g], 0)
-        useful = np.where(diff > 8, 0, tos[de, g])
+        useful = np.where(diff > CONCEDE, 0, tos[de, g])
         burn = 1.5 * left + 39.0 * np.maximum(left - useful, 0)
         formation = todo & (qtr[g] >= 4) & (diff > 0) & ((hs <= burn) | ((down[g] == 4) & (hs <= 2)))
         # Late in the fourth quarter a side tied kneels too (to play for overtime, or to set up
@@ -808,7 +827,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             # The model's chances are of fourth downs without a flag, and a flag (below) takes
             # the place of a play, or of a kick in kick formation: ask for each a little more
             # often, as its own flags would have it.
-            p[:, M.GO] /= 1.0 - np.minimum(model.penalty_rate * flag_level[g[fourth]], 0.5)
+            p[:, M.GO] /= 1.0 - np.minimum(M.flag_rate(model, 4, togo[g][fourth]) * flag_level[g[fourth]], 0.5)
             if getattr(model, "kick_flags", None) is not None:
                 for call_kind, rate in ((M.PUNT, model.kick_flag_rate[0]), (M.FIELD_GOAL, model.kick_flag_rate[1])):
                     p[:, call_kind] /= 1.0 - np.minimum(rate * flag_level[g[fourth]], 0.5)
@@ -821,7 +840,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         fg = late_fg | (fourth & (call == M.FIELD_GOAL))
         punt = fourth & (call == M.PUNT)
         todo &= ~fg & ~punt
-        flag = todo & (rng.random(len(g)) < model.penalty_rate * flag_level[g])
+        flag = todo & (rng.random(len(g)) < M.flag_rate(model, down[g], togo[g]) * flag_level[g])
         todo &= ~flag
         # A flag in kick formation takes the place of a punt or a field goal called on fourth
         # down, as often as real ones do (models.fit; phase 9 step 3).
@@ -872,7 +891,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             pre = cols["pre_snap"][row].astype(bool)
             spot = np.clip(yl[k] - moved, 1, 99)
             moved = yl[k] - spot
-            fresh = cols["first_down"][row] | (moved >= togo[k])
+            fresh = cols["auto_first"][row] | (moved >= togo[k])
             record(k, event, penalty=1, pen_yards=moved, first_down=fresh.astype(int), pre_snap=pre.astype(int),
                    clock_before=label[sel], no_huddle=hurry[sel].astype(int),
                    source=cols["source"][row] if "source" in cols else np.nan, **extra)
@@ -883,7 +902,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             restart = (label[sel] != STOPPED) & ~seen_late & (pre | (not kick))
             own = cols["seconds"][row] if kick else np.where(pre, 0.0, M.FLAG_PLAY_SECONDS)
             run_clock(k, np.where(restart, own, cols["seconds"][row]))
-            restart &= ~(np.isin(qtr[k], [2, 4]) & (whole > 120) & (np.floor(clock[k] + 1e-6) <= 120))
+            restart &= ~(np.isin(qtr[k], [2, 4]) & reaches_two_minutes(whole, clock[k]))
             togo[k] -= moved
             yl[k] = spot
             new_series(k[fresh])
@@ -894,7 +913,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
 
         if flag.any():
             late_now = late_window(qtr[g[flag]], half_sec(g[flag]), game_sec(g[flag]))
-            row = model.penalties.draw((state[flag] != STOPPED).astype(int) * 2 + late_now, rng.random(int(flag.sum())))
+            at = M.penalty_bucket(model, state[flag] != STOPPED, late_now, down[g[flag]], togo[g[flag]])
+            row = model.penalties.draw(at, rng.random(int(flag.sum())))
             wipe_out(flag, model.penalties, row, "penalty", False)
         if kick_flag.any():
             row = model.kick_flags.draw(kick_kind[kick_flag], rng.random(int(kick_flag.sum())))
@@ -1072,7 +1092,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         spot = np.where(scored, 0.0, spot)
         safety = (spot >= 100) & ~lost
         gain = np.where(safety, yl[k] - 100, gain)
-        first = ~lost & (scored | (gain >= togo[k]) | ((penalty == 1) & (column("next_first") == 1)))
+        first = ~lost & (scored | (gain >= togo[k]) | ((penalty == 1) & (column("auto_first") == 1)))
         house = lost & (def_td == 1)
         own = np.where(scored, yl[k], np.where(stopped, gain, np.clip(column("yards"), yl[k] - 100, yl[k] - 1)))
 

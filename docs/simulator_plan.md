@@ -202,6 +202,7 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Each half-season played by a fit without it; the play classifier sees the play before; both logs count flags, the clock after a flag and a snap's yards alike (phase 9 step 1) | 0.586 / 0.594 | 0.565 / 0.573 | 0.569 / 0.576 |
 | The kicking side tries an onside kick where real sides do (phase 9 step 2) | 0.635 / 0.594 | 0.579 / 0.579 | 0.572 / 0.577 |
 | Flags at each season's rate and each game's own, on kicks and before tries; the clock after a flag played by the real rule (phase 9 step 3) | 0.610 / 0.569 | 0.578 / 0.561 | 0.574 / 0.576 |
+| Late timeouts at the recent seasons' rate, a defence concedes only three scores down, each season's own pace; flags by down and distance, with a first down only where their kind gives one (phase 9 step 4) | 0.544 / 0.580 | 0.524 / 0.509 | 0.564 / 0.572 |
 
 Phases 4, 6 and 7 didn't change how games play. From phase 5 on each row gives seeds 0
 and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays, and the two
@@ -408,11 +409,14 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   field goal or go: one boosted model on the same inputs as the clock decisions, so
   late in a game the choice turns on the score and the clock together. It is fitted on
   fourth downs without a flag before the snap, and a flag takes the place of a play the
-  engine calls as often as the season's flags do (7.0% of snaps in 2025–26, the fit's
-  latest two seasons, times the game's level), and of a punt or a field goal as often as
-  real flags in kick formation do (4.2% and 3.0%), so it asks for each that much more
-  often; phase 2 step 3 and phase 9 step 3);
-  field-goal accuracy; going for two. When a play ends, the defence may call a timeout.
+  engine calls as often as the season's flags do at its distance (13% to 21% of fourth-down
+  snaps over 2021–26, at the level of 2025–26, the fit's latest two seasons, times the
+  game's level), and of a punt or a field goal as often as real flags in kick formation do
+  (4.2% and 3.0%), so it asks for each that much more often; phase 2 step 3 and phase 9
+  steps 3 and 4);
+  field-goal accuracy; going for two. When a play ends, the defence may call a timeout, in
+  the first half's last two minutes and the fourth quarter's last five at the recent
+  seasons' rate (phase 9 step 4).
   Otherwise the offence makes one choice,
   fitted to real snaps: huddle, hurry to the line, spike, or call a timeout. This
   sets no-huddle use at every score, not only late, with a shift in log-odds for seven
@@ -425,7 +429,8 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   also fitted on plays after which a half ran out, so they do not assume that another
   snap always follows.
   Kneel-downs, including the victory formation when the clock can be run out; a
-  defence two scores down lets it run. In the last five minutes of the game a side tied
+  defence more than 16 points down lets it run, and one closer keeps stopping the clock
+  (`engine.CONCEDE`; 8 points until phase 9 step 4). In the last five minutes of the game a side tied
   kneels as often as real ones do (to play for overtime or to set up a kick), and so does
   one down 1–3 in field-goal range (phase 2 step 13). Last-second field goals on early
   downs. The boosted models are 60 rounds of 31 leaves: as accurate on later seasons as
@@ -462,7 +467,10 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   16). Punts, kickoffs (under the current kickoff rules) and flags are drawn from their
   own real pools. Flags come at each season's own rate, times a factor each game draws
   that all of its drawn flags share: before the snap and on the play, in kick formation on
-  fourth down, before a try, and standing with a try or a field goal (phase 9 step 3).
+  fourth down, before a try, and standing with a try or a field goal (phase 9 step 3). A
+  flag on a snap comes at its down and distance's own rate and is drawn from real flags
+  there, and gives a first down only where its kind or its yards do (phase 9 step 4). A
+  kickoff is a touchback where the real kick drawn was one.
 - **Team strength.** A team's edge is set from the spread and total. It draws a
   second play of the same look and ending and keeps the better one (or the worse one) in
   proportion to that edge. A second play that ends differently replaces the first only part
@@ -743,7 +751,19 @@ play-by-play files of the 2025–26 replays (`describe`).
    After phase 9 step 3 (seeds 0 and 1, out of sample): 121.3 and 121.4 rush and pass plays in
    regulation (step 2 121.6 and 121.6, real 120.5), 21.1 drives (real 21.0) and 7.4 punts (real
    7.3). Flags now take as much of the clock as real ones: 108.5 seconds of regulation a game,
-   replayed in sample, against 105.3, where they took 95.0.
+   replayed in sample, against 105.3, where they took 95.0. After phase 9 step 4: 121.3 and 121.6
+   rush and pass plays in regulation (real 120.5), 21.5 and 21.8 drives (real 21.0) and 7.9 and
+   8.0 punts (real 7.3). Each season now waits its own seconds before a snap, which brought
+   2026's plays to real (120.7 and 121.4 against 121.2; step 3 120.0 and 120.8). But 2025 still
+   runs 1.8 over in both seeds, and the cause is its drives, not its pace. The engine's flags had
+   given 2.6 false first downs a game (a flag's first down was read off the next snap's down),
+   which kept its series alive: 71.2% of its series from 1st and 10 ended in a first down or a
+   touchdown, against 69.7% real. With flags as real ones, 68.7% do, on third down and fourth
+   down most: so each drive is shorter and more fit in a game. Replayed with every line's total
+   1.27 points higher, at real scoring, 21.6 and 21.4 drives. Real 2025 offences kept series alive
+   more often than 2026's (70.0% against 69.3%), with 0.8 fewer drives a game and as many first
+   downs, where the engine draws both seasons' plays from one pool (21.6 drives against 20.6 in
+   2025, 21.7 against 21.4 in 2026).
 2. **The end of each half.** Steps 4 and 4b fixed how offences choose between
    huddling, hurrying, spiking and a timeout, how often they pass, what they do on
    fourth down, how late plays turn out, and when they let a half run out. What is
@@ -870,6 +890,18 @@ play-by-play files of the 2025–26 replays (`describe`).
      game over 2021–26, four seeds), so it waits on gap 1. Real 2025–26 defences tied or up 1
      to 8 call more timeouts in the last two minutes than 2021–24's (62.5% and 29.9% of their
      chances against 48.6% and 21.8%).
+   - **After phase 9 step 4** (seeds 0 and 1, out of sample), with the concede rule at 16 points
+     and the defence's late timeouts shifted to the recent seasons' rate: down 9 to 16 in the
+     fourth quarter's last two minutes a defence calls one on 78% and 76% of its chances with
+     the clock running (real 66% in 2025–26 and 48% in 2021–24; step 3 9%), down 17 or more on
+     4% and 5% (real 1% and 6%). Defences call 0.67 and 0.71 timeouts a game there (real 0.83;
+     step 3 0.65; on 4,000 games of each step's in-sample fit 0.78 against 0.64), and there are
+     4.24 and 4.38 timeouts a game in the halves' last two minutes (real 4.44; step 3 4.08 and
+     4.08). From 5:00 to 2:01 they still call 1.15 and 1.17 (real 0.92). Defences tied or up 1
+     to 8 still call fewer than 2025–26's in the last two minutes (43% and 18–19% of their
+     chances against 53% and 26%). The rule went in with gap 1 still open: the
+     plays it adds are ones real games have in their last two minutes, and the extra plays come
+     from how seldom the engine's series are kept alive (gap 1).
 3. **How the two teams in a game share the ball.** Step 7 closed what was gap 3, the
    spread of scores. Replaying every 2021–26 game with its line shows what is left, as
    correlations between the two teams in a game, real against the engine after phase 2
@@ -939,7 +971,11 @@ play-by-play files of the 2025–26 replays (`describe`).
    +0.05 in the engine), as officiating crews and the game itself do. Step 3 draws flags at
    each season's rate, with a factor of each game's own, and plays those kinds: 13.22 and
    13.54 a game (seeds 0 and 1), 13.10 in 2025 and 13.39 and 14.12 in 2026, and the two
-   teams' flags correlate +0.19 and +0.13. What's left:
+   teams' flags correlate +0.19 and +0.13. Step 4 draws a snap's flag at its down and distance's
+   own rate, from real flags there, and gives a first down only where the flag's kind or its
+   yards do: flags a game by down 3.34, 2.73, 2.48 and 0.58 (seed 0) against 3.29, 2.76, 2.45 and
+   0.60, and 2.66 first downs by a flag against 2.60 (step 3 4.07, 3.02, 1.83 and 0.22, and
+   5.19). What's left:
    - flags on plays that count (1.8 a game) come with the drawn plays, untouched by the
      season's rate and the game's factor;
    - real games with more flags have more snaps (a correlation of 0.165), the engine's don't
@@ -1252,7 +1288,7 @@ The gap comes from a few long stoppages, not a rule to fit.
    field goal get two new inputs: whether the offence could kneel out the clock
    whatever the defence does with its timeouts (the victory-formation arithmetic), and
    whether the last snap was a kneel-down. A defence two scores down lets a kneel-down run, as the victory-formation
-   rule already assumed.
+   rule already assumed (more than 16 points down since phase 9 step 4).
 
    Two more changes came out of the measurements:
    - Pass or run has its own terms for the last two minutes of each half and for a
@@ -6390,7 +6426,8 @@ The phase has five steps, fixed now. What the measure shows beyond them goes to 
        3.5% and 3.1% (real 8.2%). Snaps of any kind come at (:00) 0.09% and 0.11% of the time
        (real 0.002%).
      - B, kickoffs: "Touchback. PENALTY." 3.2% and 3.5% of the time (real 0.26%): the engine
-       counts a kickoff out of bounds, which takes no time, as a touchback. Kickoffs are
+       counts a kickoff out of bounds, which takes no time, as a touchback (until phase 9 step 4,
+       which keeps the real kick's). Kickoffs are
        flagged as often (10.5% and 11.0%, real 10.9%).
      - B, the rest: single yard lines and clocks, near chance.
      - C: what the log doesn't hold: a pass's or run's direction, the tacklers, a kick's length
@@ -9912,11 +9949,211 @@ beyond them goes to the known gaps.
      (real −0.152 ± 0.027).
    - Not run: `players`, whose shares and points the step leaves alone beyond plays a game,
      and the walk-forward, which step 7 runs.
-4. **The last minutes, and plays a game** (gaps 1 and 2).
-   - Defences call their late timeouts as real ones do, and a defence two scores down stops
-     the clock where real ones do (the rule waiting on gap 1).
-   - Each season plays at its own pace: 2025 and 2026 share one pool now, and 2025 runs 2.1
-     plays a game over.
+4. **The last minutes, and plays a game** (gaps 1 and 2). Done. Defences call their late
+   timeouts at the recent seasons' rate, and a defence lets a kneel-down run out the clock only
+   when it is more than 16 points down (the rule that waited on gap 1). Each season waits its
+   own seconds before a snap and goes for it on fourth down at its own rate. The measure turned
+   up two misses in flags: a flag's first down came from the next snap's down, and every down
+   drew flags at one rate. Now a flag gives a first down only where a real one of its kind would,
+   and comes at its own down and distance's rate. A kickoff is now a touchback only where the
+   real kick drawn was one, and the two-minute warning comes at 2:00 as the log reads the clock.
+   2026 now runs as many plays as real games, but 2025 still runs about two a game over. The
+   cause is its drives, not its pace (What's left).
+   - **What real games do.**
+     - **Late timeouts** (with the clock running and a timeout in hand, per chance). Real
+       defences have called more of them lately. In the fourth quarter's last two minutes they
+       called on 26.5% of their chances in 2021–24 and 32.4% in 2025–26, in the first half's last
+       two minutes 20.7% and 24.4%, and from 5:00 to 2:01 22.4% and 22.0%. The defence's
+       timeout trees, fitted on all of 2021–26, give 2025–26's chances 28.8%, 22.8% and 22.3%
+       (real 33.0%, 26.0% and 22.6% on the fit's own chances).
+     - **Down two scores.** In the last two minutes a real defence 9 to 16 points down calls one
+       on 47.8% of its chances (2021–24) and 66.0% (2025–26), one 17 or more down on 5.7% and
+       1.4%. The engine's kneel rule had any defence more than 8 down concede, so one 9 to 16
+       down called on 9.1% of its chances (step 3, seed 0).
+     - **Seasons' paces.** At normal tempo with the clock running, real offences waited 34.36
+       seconds huddled in 2025 and 34.03 in 2026, and 26.13 and 23.63 without a huddle. The
+       engine drew both seasons' waits from one pool: 25.2 to 26.0 seconds without a huddle in
+       each (step 3). Against the fit's recent pool, 2025's offences waited 0.15 seconds longer
+       huddled and 0.88 longer without a huddle, and went for it on fourth down +0.23 in
+       log-odds more often than the model has it. 2026's waited 0.23 and 1.65 seconds less, and
+       went for it −0.03 (2021–26 fitted).
+     - **Flags by down** (2021–26). Flags wiped out 5.7%, 6.0%, 8.6% and 14.3% of the snaps of
+       each down. On third down 46% of them helped the offence and 33% gave a first down
+       whatever their yards, against 33–36% and 22–25% on first and second down. Drawn at one
+       rate, the engine had 7.1–7.4% on every down: 1.8 third-down flags a game against 2.4.
+     - **A flag's first down.** nflverse counts a first down after 1,134 of the 5,083 flags that
+       wiped out a first-down snap (2021–26). The fit read it off the next snap's down instead,
+       which is a first down after 5,069 of them: a false start on 1st and 10 began a new series
+       five yards back, where real ones leave 1st and 15. The engine's flags gave 5.2 first
+       downs a game against 2.6.
+     - **Kickoffs that ran no time.** 453 of 15,953 real kickoffs (2021–26) ran no time and were
+       not touchbacks: onside kicks the kicking side touched first, kicks out of bounds and
+       flags. The engine called every kick that ran no time a touchback.
+   - **The engine.**
+     - **Late timeouts** (`models.TIMEOUT_WINDOWS`). The defence's timeout trees get a shift in
+       log-odds in each of the first half's last two minutes, the fourth quarter's 5:00 to 2:01
+       and its last two minutes. It is fitted on the recent seasons' chances there and shrunk
+       toward 0 by a prior sd of 0.5 (`timeout_def_shift`, `models.group_shifts`): +0.14, +0.04
+       and +0.21 on 2021–26.
+     - **The concede rule** (`engine.CONCEDE`, 16). A defence more than 16 points down lets a
+       leader's kneel-down run, and the leader kneels without counting its timeouts. A defence
+       closer than that plays its timeouts as the trees have it (before the step, 8 points).
+     - **Each season's pace** (`teams.season_pace`, `season_go`). Each wait before a snap at
+       normal tempo in a season's games is read against the mean of the engine's pool it would
+       be drawn from (by score group, huddled or not), and each fourth down outside the late
+       windows against the model's chance with the team's habit. Each is shrunk toward 0 by how
+       much real seasons differ: 0.24 seconds huddled, 1.0 without a huddle and 0.16 in
+       log-odds (`SEASON_PACE_SD`, `SEASON_HURRY_PACE_SD`, `SEASON_GO_SD`). `team_style` adds
+       them to every team's paces and fourth-down habit, as it adds the season's flags.
+     - **Flags by down and distance** (`models.flag_rate`, `flag_bucket`). Each of 16 cells
+       (down, and 3 yards or less to go, 4 to 6, 7 to 10, or more) has its own rate, from every
+       season and at the recent seasons' level. On 2021–26: 5.6% to 7.8% on first and second
+       down, 7.3% to 10.4% on third and 13.2% to 20.5% on fourth. The flag drawn comes from a
+       pool of 32 buckets (whether the clock ran into it, late in a half or not, its down, and
+       3 yards or less to go or not), and a thin bucket borrows the nearest full one's flags
+       (`build_pool`'s `nearest`). `teams.season_flags` reads a season's rate against the
+       snaps' own downs and distances.
+     - **A flag's first down** (`models.flag_first`, realdata's `auto_first`). A flag gives a
+       first down if the real one drawn gave one by its kind, or if its yards reach the line to
+       gain. A kind gives one when it is a foul on the defence other than offside, encroachment,
+       a neutral zone infraction, delay of game, too many men, illegal substitution, running
+       into the kicker or an illegal formation (`realdata.NO_FIRST_DOWN`), and nflverse counted
+       the first down. Otherwise the flag leaves the down to play again, the yards to go less
+       what it moved the ball.
+     - **Kickoffs** (`models.fit`'s `kickoffs`) keep the real kick's touchback, and a kick's
+       text says "Touchback" only where the log does.
+     - **The two-minute warning** (`engine.reaches_two_minutes`) comes when the clock reaches
+       2:00 in the whole seconds the log keeps. On its exact clock the engine could snap with
+       120.4 seconds left and the clock running, which the log reads as a running clock at 2:00:
+       0.05 such snaps a game at step 3, where real 2025–26 games had 1 in 480. The step 3 test
+       of the clock after a flag found it, on one flag of 2,633 whose restarted clock ran into
+       that second before the snap. On 4,000 games of the in-sample fit the fix takes those
+       snaps to none and leaves the late timeouts as they were (31.2% of the chances in the
+       fourth quarter's last two minutes, against 30.1% without it).
+   - **Flags by down** (`check`, real 2025–26 against seeds 0 and 1):
+
+     | A game | Real | Step 3 (seed 0) | Step 4 |
+     |-|-:|-:|-:|
+     | Flags on first down | 3.29 | 4.07 | 3.34 / 3.44 |
+     | – of them, a first down | 24.3% | 58.2% | 22.6% / 23.1% |
+     | Flags on second down | 2.76 | 3.02 | 2.73 / 2.68 |
+     | – of them, a first down | 26.9% | 54.9% | 28.1% / 29.1% |
+     | Flags on third down | 2.45 | 1.83 | 2.48 / 2.45 |
+     | – of them, a first down | 36.9% | 57.0% | 39.6% / 38.9% |
+     | Flags on fourth down | 0.60 | 0.22 | 0.58 / 0.59 |
+     | – of them, a first down | 25.5% | 58.7% | 26.8% / 25.3% |
+     | First downs by a flag | 2.60 | 5.19 | 2.66 / 2.68 |
+
+   - **Late in halves** (a defence's timeouts per chance, with the clock running and a timeout
+     in hand):
+
+     | A defence's timeouts | Real 2021–24 | Real 2025–26 | Step 3 (seed 0) | Step 4 |
+     |-|-:|-:|-:|-:|
+     | Fourth quarter, last 2:00 | 26.5% | 32.4% | 26.0% | 26.1% / 28.5% |
+     | – down 9 to 16 | 47.8% | 66.0% | 9.1% | 77.7% / 76.4% |
+     | – down 17 or more | 5.7% | 1.4% | 2.8% | 4.5% / 4.7% |
+     | – tied | 39.1% | 53.0% | 43.6% | 42.6% / 42.7% |
+     | Fourth quarter, 5:00 to 2:01 | 22.4% | 22.0% | 26.0% | 26.5% / 27.0% |
+     | First half, last 2:00 | 20.7% | 24.4% | 23.5% | 23.9% / 24.9% |
+     | Calls a game, fourth quarter's last 2:00 | 0.68 | 0.83 | 0.65 | 0.67 / 0.71 |
+
+     Timeouts in the last two minutes of each half: 4.24 and 4.38 a game against 4.44 (step 3
+     4.08 and 4.08). Over a seed's 960 games such a rate moves by about 2 points by chance, so
+     the fourth quarter's last two minutes read nearer step 3 in seed 0 than they are. On 4,000
+     games of each step's own fit on all of 2021–26 (no lines), the rate there went from 25.6% at
+     step 3 to 31.2% (0.64 to 0.78 calls a game; real 32.4% and 0.83), down 9 to 16 from 10.3% to
+     76.2%, and the halves' last two minutes from 4.07 timeouts a game to 4.38. Down 9 to 16 the
+     engine now calls more often than 2025–26's defences, 1.7 standard errors of the real rate
+     above it: real ones had 53 such chances in all (0.11 a game; the engine 0.12 and 0.12).
+   - **Each season** (seeds 0 and 1; step 3's in brackets):
+
+     | | 2025 real | 2025 | 2026 real | 2026 |
+     |-|-:|-:|-:|-:|
+     | Seconds before a huddled snap | 34.36 | 34.22 / 34.33 (34.06 / 34.13) | 34.03 | 33.99 / 33.91 (34.25 / 34.13) |
+     | – without a huddle | 26.13 | 26.39 / 26.33 (25.18 / 25.49) | 23.63 | 24.47 / 23.78 (25.97 / 25.57) |
+     | Rush and pass plays in regulation | 119.94 | 121.73 / 121.72 (122.34 / 121.84) | 121.23 | 120.71 / 121.42 (119.96 / 120.80) |
+     | Drives | 20.60 | 21.54 / 21.69 (21.38 / 21.26) | 21.42 | 21.50 / 21.97 (20.81 / 20.91) |
+     | Fourth-down tries | 3.21 | 3.25 / 3.06 (3.09 / 3.11) | 2.81 | 2.93 / 2.92 (2.99 / 3.03) |
+     | Series from 1st and 10 kept alive | 70.0% | 68.9% / 68.8% | 69.3% | 68.7% / 68.1% |
+
+   - **Plays and drives.** 122.21 and 122.47 plays a game against 121.32 (step 3 121.84 and
+     122.21), and 121.3 and 121.6 rush and pass plays in regulation against 120.5 (121.3 and
+     121.4). 21.52 and 21.81 drives against 20.96 (21.13 and 21.11), 4.58 and 4.73
+     three-and-outs against 4.26 (4.22 and 4.11), and 7.86 and 8.04 punts against 7.28 (7.39 and
+     7.40). First downs came to 38.2 and 38.2 a game against 38.4 (41.2 and 41.7), 1.77 and 1.75
+     a drive against 1.83 (1.95 and 1.97). The flags' false first downs had kept the engine's
+     series alive: 71.2% of its series from 1st and 10 ended in a first down or a touchdown
+     (seed 0) against 69.7% of 2025–26's. With flags as real ones, 68.8% and 68.5% do, so each
+     drive is shorter (5.77 and 5.70 plays against 5.88) and more of them fit in a game. The
+     misses are on third down (38.4% and 38.1% of plays convert against 39.8%, from 7.14 and
+     7.17 yards to go against 6.97; on 3rd and 11 to 15, 18% and 18% against 20%, and 8% and 8%
+     against 10% from 16 or more) and on fourth (50.6% and 51.1% against 54.7%, from 4.1 and
+     4.1 yards to go against 3.8). Points 44.4 and 44.2 against 46.1 (step 3 45.0 and 45.2), and
+     fourth-down tries 3.13 and 3.03 against 3.07 (3.05 and 3.10).
+   - **At real scoring.** The same check, with every line's total 1.27 points higher (2025–26's
+     lines total 44.85 a game against 46.12 points), gave points of 45.10 and 46.77. It
+     gave 21.62 and 21.44 drives, 7.76 and 7.60 punts, 4.58 and 4.45 three-and-outs, and series
+     kept alive 69.2% and 69.9% of the time. The classifiers read games 0.569 and 0.550, drives
+     0.514 and 0.522 and plays 0.566 and 0.572. So the scoring level (step 5) takes about a
+     fifth of the extra drives (21.53 a game against 21.67, of 0.71 too many), and the rest is
+     in how series end.
+   - **The classifiers.** Games 0.544 and 0.580, drives 0.524 and 0.509, plays 0.564 and 0.572
+     (step 3: 0.610 and 0.569, 0.578 and 0.561, 0.574 and 0.576; step 1: 0.586 and 0.594, 0.565
+     and 0.573, 0.569 and 0.576). Drives and punts moved away from real (above), but every level
+     reads nearer real than at step 1 in both seeds, and nearer than at step 3 on the two seeds'
+     mean (games 0.562 against 0.590, drives 0.517 against 0.570, plays 0.568 against 0.575).
+     Seed 1's games read 0.580 against step 3's 0.569, inside the 0.036 that this step's two
+     seeds differ by. So the step goes in. What gives games away now: plays, flags, punts and
+     drives, and (seed 1) snaps in the fourth quarter's last two minutes and field goal tries.
+     Drives: points, seconds, the score and the time left in the half when they start. Plays: a
+     play's seconds (0.061 and 0.066), then the yard line, the time left in the half and yards.
+   - **What's left** (into gaps 1 and 2).
+     - The engine's series are kept alive a point less often than real ones (68.7% against
+       69.7%), at third down and at fourth (above), so it has 0.7 drives a game too many and 1.0
+       plays. At real scoring, 0.57 drives.
+     - 2025 runs 1.8 rush and pass plays a game over in both seeds, and its pace is not the
+       cause. Its drives are: 21.6 against 20.6, where 2026's are 21.7 against 21.4. Real 2025
+       offences kept series alive more often than 2026's (70.0% against 69.3%) and had 0.8 fewer
+       drives a game with as many first downs (38.3 and 38.6). They had fewer punts (7.0 against
+       7.4) and fewer drives ending in a giveaway (2.0 against 2.2), and went for it more often
+       (3.2 tries a game against 2.8). The engine draws both seasons' plays from one pool, so its
+       seasons keep series alive alike (68.1% to 68.9%), though its 2025 offences go for it as
+       real ones did (3.25 and 3.06 times a game against 3.21, from `season_go`).
+     - From 5:00 to 2:01 of the fourth quarter defences call 1.15 and 1.17 timeouts a game
+       against 0.92, as before the step (1.15). With the clock running, a defence 17 or more
+       down calls on 22% and 30% of its chances there (real 13%), and one with one timeout left
+       on 48% and 48% (real 37%), as at step 3.
+     - In the last two minutes, defences tied or up 1 to 8 call fewer than 2025–26's (tied 43%
+       of their chances against 53%, up 1 to 8 18% and 19% against 26%; on 4,000 games of the
+       in-sample fit 45% and 22%).
+   - **Tests.** `test_a_flag_gives_a_first_down_by_its_kind_or_its_yards`,
+     `test_flags_come_by_down_and_distance`, `test_defences_call_late_timeouts_at_the_recent_rate`,
+     `test_a_defence_three_scores_down_lets_the_clock_run`, `test_each_season_plays_at_its_own_pace`
+     and `test_kickoffs_are_touchbacks_as_their_real_plays_were` (new).
+     `test_flags_follow_the_season` checks the rate against the snaps' own downs and distances.
+     It now plays 1,600 games, where it played 400: at 400 its ratio of flags in kick formation
+     to the rest spread with an sd of 0.19 over seeds (1.20 to 1.76 over eight), against a bar
+     of 1.2 to 1.9. The full suite passes (327 tests).
+   - **The text** (`describe`, seed 0, fitted in sample; step 3's in brackets). The text
+     classifier (B) reads sacks and scrambles 0.562 (0.572), punts 0.550 (0.556), kicks and
+     tries 0.540 (0.543) and runs 0.578 (0.579), and flags 0.559 (0.558), passes 0.537 (0.533),
+     timeouts 0.542 (0.533), kickoffs 0.554 (0.537) and whole drives 0.574 (0.566). With names
+     taken out, kicks and tries read 0.546 (0.537), punts 0.523 (0.536), kickoffs 0.497 (0.500)
+     and whole drives 0.559 (0.554). What gives single kinds away is still names and the clock
+     readings of single real plays, which move with the games drawn. 18.1% of simulated
+     kickoffs read "Touchback" (18.4%, real 18.7%), and the log's touchbacks are now real ones'
+     share: 18.7% and 19.4% of kickoffs (`check`, seeds 0 and 1) against 18.7%, where step 3's
+     were 22.1% and 21.2%. The files still read back as their logs: `touchback` in every cell,
+     `kick_formation` in all but one, the clock before the snap in 99.99% of cells (99.93%) and
+     `pre_snap` but for 7 flags (9).
+   - **Team habits** (`teams`, seed 0; step 3's in brackets). Seconds between huddled snaps
+     33.98 (34.21, real 33.99) and without a huddle 25.02 (25.46, real 24.97): each season's own
+     pace. The no-huddle share 0.082 (0.082, real 0.087). Plays a drive moved away, 6.03 (6.16,
+     real 6.20), as series are kept alive less often (above). The two teams' first downs in a
+     game correlate −0.199 (−0.220, real −0.152 ± 0.027) and their plays −0.530 (−0.505, real
+     −0.469 ± 0.021).
+   - Not run: `players`, whose shares and points the step leaves alone beyond plays a game,
+     and the walk-forward, which step 7 runs.
 5. **Strength from real scoring** (gap 5; phase 8 step 4).
    - The line sets which team is stronger and by how much, and real scoring sets the level.
      So offences play at real completion, yards-a-pass and interception rates, not

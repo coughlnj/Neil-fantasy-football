@@ -48,6 +48,8 @@ And the officials' season:
   flags         how much more often (log) flags come in the games measured than the model's
                 rate has them (`season_flags`), the same for every team: real seasons differ,
                 teams within one hardly do (phase 9 step 3)
+Every team's pace, hurry_pace, go and go_late also carry the season's own, measured on the
+same games (`season_pace`, `season_go`; phase 9 step 4).
 """
 from __future__ import annotations
 
@@ -258,6 +260,22 @@ def _shrunk_mean(resid: pd.Series, team: np.ndarray, prior_sd: float) -> pd.Seri
     return stats["mean"] * stats["size"] / (stats["size"] + within / prior_sd ** 2)
 
 
+def _waits(e: pd.DataFrame) -> pd.DataFrame:
+    """Seconds from the end of each play of `e` (an event log with `offence`, `season` and
+    `diff`) that left the clock running to the same offence's next snap in the quarter, at
+    normal tempo in games within 14 points: by season, team, whether it went to the line
+    without a huddle (`hurry`) and score group, with its `home_off`."""
+    nxt = e.groupby("game", sort=False).shift(-1)
+    runoff = e["elapsed"] - M.play_duration(e["event"], e["yards"].fillna(0), e["complete"].fillna(0))
+    ok = (e["event"].isin(["pass", "sack", "scramble", "run"])
+          & (M.tempo_window(e["qtr"], e["half_sec"], e["game_sec"]) == 0) & (e["diff"].abs() <= 14)
+          & (nxt["qtr"] == e["qtr"]) & (nxt["clock_before"] == RUNNING) & (nxt["home_off"] == e["home_off"])
+          & nxt["event"].isin(["pass", "sack", "scramble", "run", "punt", "field_goal", "penalty"]) & runoff.notna())
+    return pd.DataFrame({"season": e["season"], "team": e["offence"], "hurry": nxt["no_huddle"].fillna(0).astype(int),
+                         "group": M.score_group(e["diff"]), "runoff": runoff.clip(0, 45),
+                         "home_off": e["home_off"]})[ok]
+
+
 def team_tempo(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame | None = None,
                tempo_line: float = 1.0) -> pd.DataFrame:
     """Each team's tempo habits from real games (log must have `offence` and `season`):
@@ -288,17 +306,10 @@ def team_tempo(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame | None
 
     # Seconds from the end of a play that leaves the clock running to the next snap, at
     # normal tempo, against the league in the same score group, huddled or not.
-    nxt = e.groupby("game", sort=False).shift(-1)
-    runoff = e["elapsed"] - M.play_duration(e["event"], e["yards"].fillna(0), e["complete"].fillna(0))
-    ok = (e["event"].isin(["pass", "sack", "scramble", "run"])
-          & (M.tempo_window(e["qtr"], e["half_sec"], e["game_sec"]) == 0) & (e["diff"].abs() <= 14)
-          & (nxt["qtr"] == e["qtr"]) & (nxt["clock_before"] == RUNNING) & (nxt["home_off"] == e["home_off"])
-          & nxt["event"].isin(["pass", "sack", "scramble", "run", "punt", "field_goal", "penalty"]) & runoff.notna())
-    f = pd.DataFrame({"season": e["season"], "team": e["offence"], "hurry": nxt["no_huddle"].fillna(0).astype(int),
-                      "group": M.score_group(e["diff"]), "runoff": runoff.clip(0, 45)})[ok]
+    f = _waits(e)
     f["resid"] = f["runoff"] - f.groupby(["season", "hurry", "group"])["runoff"].transform("mean")
     if given:
-        f["resid"] -= tempo_line * PACE_HOME * (e.loc[f.index, "home_off"] - 0.5)
+        f["resid"] -= tempo_line * PACE_HOME * (f["home_off"] - 0.5)
     huddled, fast = f[f["hurry"] == 0], f[f["hurry"] == 1]
     pace = _shrunk_mean(huddled["resid"], huddled["team"].to_numpy(), PACE_SD)
     hurry_pace = _shrunk_mean(fast["resid"], fast["team"].to_numpy(), HURRY_PACE_SD)
@@ -507,6 +518,13 @@ def team_runs(log: pd.DataFrame, model: M.GameModel, games: pd.DataFrame, qmap: 
     return edges
 
 
+# How much real seasons' pace and fourth-down calls differ, beyond chance (2021-26): the waits
+# before a snap at normal tempo by SEASON_PACE_SD seconds huddled and SEASON_HURRY_PACE_SD
+# without a huddle, going for it on fourth down outside the late windows (over the engine's
+# model and the coaches' habits) by SEASON_GO_SD in log-odds. The engine draws its waits from
+# the fit's recent seasons together and its fourth downs from a model of all of them, so each
+# season's own comes with its teams' styles (season_pace, season_go; phase 9 step 4).
+SEASON_PACE_SD, SEASON_HURRY_PACE_SD, SEASON_GO_SD = 0.24, 1.0, 0.16
 # How much real seasons' flag rates differ (log): no-play flags on the snaps of downs 1-4 came
 # on 6.3%, 6.1%, 6.2%, 7.1%, 6.7% and 7.3% of them in 2021-26, an sd of 0.075 about their mean.
 # Teams within a season hardly differ beyond chance (each half season's rates against the
@@ -517,17 +535,63 @@ FLAG_SEASON_SD = 0.07
 
 def season_flags(log: pd.DataFrame, model: M.GameModel) -> float:
     """How much more often (log) flags wiped out the snaps of `log`'s games (no-play rows on
-    downs 1-4 between the 1 and the 99, of those and the plays there) than model.penalty_rate
-    has them, shrunk toward 0 by how much real seasons differ (FLAG_SEASON_SD) against the
-    count's own noise."""
-    rate = float(getattr(model, "penalty_rate", 0.0))
+    downs 1-4 between the 1 and the 99, of those and the plays there) than the model has them
+    at those snaps' downs and distances (models.flag_rate), shrunk toward 0 by how much real
+    seasons differ (FLAG_SEASON_SD) against the count's own noise."""
     snap = log["down"].between(1, 4) & log["yl"].between(1, 99)
-    n_flags = int((snap & (log["event"] == "penalty")).sum())
-    n_plays = int((snap & log["event"].isin(["pass", "sack", "scramble", "run"])).sum())
-    if n_flags == 0 or n_plays == 0 or rate <= 0:
+    flagged = snap & (log["event"] == "penalty")
+    played = snap & log["event"].isin(["pass", "sack", "scramble", "run"])
+    n_flags, n_plays = int(flagged.sum()), int(played.sum())
+    if n_flags == 0 or n_plays == 0 or float(getattr(model, "penalty_rate", 0.0)) <= 0:
         return 0.0
+    at = log[flagged | played]
+    rate = float(M.flag_rate(model, at["down"].to_numpy(), at["togo"].to_numpy()).mean())
     shrink = FLAG_SEASON_SD ** 2 / (FLAG_SEASON_SD ** 2 + 1.0 / n_flags)
     return float(shrink * np.log(n_flags / (n_flags + n_plays) / rate))
+
+
+def _shrunk(resid: np.ndarray, prior_sd: float) -> float:
+    """The mean of `resid`, shrunk toward 0 by its own noise against how much it really
+    varies (`prior_sd`)."""
+    resid = np.asarray(resid, dtype=float)
+    resid = resid[np.isfinite(resid)]
+    if len(resid) < 2:
+        return 0.0
+    return float(prior_sd ** 2 / (prior_sd ** 2 + resid.var() / len(resid)) * resid.mean())
+
+
+def season_pace(log: pd.DataFrame, model: M.GameModel) -> tuple[float, float]:
+    """How many more seconds than the engine draws (model.tempo, the fit's recent seasons) the
+    offences of `log`'s games let run before a snap at normal tempo, huddled and without a
+    huddle, shrunk toward 0 by how much real seasons differ (SEASON_PACE_SD,
+    SEASON_HURRY_PACE_SD). Each wait is taken against the mean of the pool's waits it would be
+    drawn from (by score group, huddled or not)."""
+    pool = getattr(model, "tempo", None)
+    if pool is None or not len(log):
+        return 0.0, 0.0
+    e = log.reset_index(drop=True)
+    f = _waits(e.assign(diff=e["off_score"] - e["def_score"]))
+    seconds = np.asarray(pool.columns["seconds"], dtype=float)
+    means = np.array([seconds[a:a + n].mean() if n else np.nan for a, n in zip(pool.start, pool.size)])
+    resid = f["runoff"].to_numpy(float) - means[f["group"].to_numpy() * 2 + f["hurry"].to_numpy()]
+    hurry = f["hurry"].to_numpy() == 1
+    return _shrunk(resid[~hurry], SEASON_PACE_SD), _shrunk(resid[hurry], SEASON_HURRY_PACE_SD)
+
+
+def season_go(log: pd.DataFrame, model: M.GameModel, style: pd.DataFrame) -> float:
+    """How much more often (log-odds) the offences of `log`'s games went for it on fourth down
+    outside the late windows than the engine's model with each team's habit (`style`'s go)
+    has them, shrunk toward 0 by how much real seasons differ (SEASON_GO_SD)."""
+    if "offence" not in log:
+        return 0.0
+    f = log[M.fourth_down_calls(log)]
+    f = f[~(late_window(f["qtr"], f["half_sec"], f["game_sec"]) | (f["qtr"] >= 5)).to_numpy()]
+    if not len(f):
+        return 0.0
+    p = np.clip(M.go_chance(model, f), 1e-6, 1 - 1e-6)
+    own = style["go"].reindex(f["offence"].to_numpy()).fillna(0.0).to_numpy() if "go" in style else 0.0
+    went = f["event"].isin(["pass", "sack", "scramble", "run"]).to_numpy(float)
+    return float(_logit_shift(np.log(p / (1 - p)) + own, went, np.zeros(len(f), dtype=int), SEASON_GO_SD).iloc[0])
 
 
 def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | None = None,
@@ -542,13 +606,21 @@ def team_style(log: pd.DataFrame, model: M.GameModel, history: pd.DataFrame | No
     Pass, ending and tempo habits are net of what each game's line (and for tempo, home
     field) gives (`team_pass`, `team_endings`, `team_tempo`) given `games`; without them
     they keep it, and are replayed with plan_line=0, ending_line=0 and tempo_line=0. Every
-    team's flags are the season's in `log` (`season_flags`)."""
+    team's flags are the season's in `log` (`season_flags`), and its paces and fourth-down
+    habits add the season's own (`season_pace`, `season_go`)."""
     looks = team_looks(log, model, history, coaches)
     style = team_tempo(log, model, games).join(team_pass(log, model, games), how="outer").join(looks, how="outer") \
         .join(team_endings(log, model, games), how="outer")
     history = log if history is None else history
     if "coach" in history:
         style = style.join(team_calls(history, model, coaches), how="outer")
+    # The season's own pace and fourth-down calls, for every team (phase 9 step 4).
+    pace, hurry_pace = season_pace(log, model)
+    for k, v in (("pace", pace), ("hurry_pace", hurry_pace)):
+        style[k] = style[k].fillna(0.0) + v if k in style else v
+    go = season_go(log, model, style.fillna(0.0))
+    for k, v in (("go", go), ("go_late", GO_LATE_SLOPE * go)):
+        style[k] = style[k].fillna(0.0) + v if k in style else v
     if games is not None and qmap is not None and "defence" in log:
         style = style.join(team_runs(log, model, games, qmap, style.fillna(0.0)), how="outer")
     style = style.reindex(columns=list(STYLE)).fillna(0.0)

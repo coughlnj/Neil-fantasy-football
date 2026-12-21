@@ -311,17 +311,23 @@ def test_flags_follow_the_season(fitted):
 
     plain = dataclasses.replace(model, flag_game_sd=0.0)
     counts = {}
+    # 1,600 games: at 400, with about 160 flags in kick formation, their ratio below spread
+    # with an sd of 0.19 over seeds (1.20 to 1.76 over 8 seeds after phase 9 step 4, mean 1.49).
     for level in (0.0, np.log(1.5)):
-        _, log = simulate(plain, 400, np.random.default_rng(2), flags=level, log_games=400)
+        _, log = simulate(plain, 1600, np.random.default_rng(2), flags=level, log_games=1600)
         snap = log["down"].between(1, 4) & log["yl"].between(1, 99)
-        n_flags = (snap & (log["event"] == "penalty")).sum()
-        n_plays = (snap & log["event"].isin(["pass", "sack", "scramble", "run"])).sum()
-        counts[level] = {"rate": n_flags / (n_flags + n_plays),
+        flagged = snap & (log["event"] == "penalty")
+        played = snap & log["event"].isin(["pass", "sack", "scramble", "run"])
+        at = log[flagged | played]
+        counts[level] = {"rate": flagged.sum() / (flagged | played).sum(),
+                         "expected": M.flag_rate(model, at["down"].to_numpy(), at["togo"].to_numpy()).mean(),
                          "other": (log["event"] == "other").sum(),
                          "tries": ((log["event"] == "penalty") & (log["down"] == 0)).sum(),
                          "kicks": (log["event"].isin(["kickoff", "punt"]) & (log["penalty"] == 1)).sum()}
     base, more = counts[0.0], counts[np.log(1.5)]
-    assert base["rate"] == pytest.approx(model.penalty_rate, rel=0.06)       # 3,000 flags: 2% noise
+    # Each down and distance at its own rate (phase 9 step 4): 12,000 flags, 1% noise.
+    assert base["rate"] == pytest.approx(base["expected"], rel=0.06)
+    assert base["expected"] == pytest.approx(model.penalty_rate, rel=0.06)
     assert 1.4 < more["rate"] / base["rate"] < 1.6
     assert base["other"] > 100 and 1.2 < more["other"] / base["other"] < 1.9
     assert base["kicks"] > 400 and 1.3 < more["kicks"] / base["kicks"] < 1.7
@@ -434,6 +440,197 @@ def test_offences_seldom_hurry_after_a_flag(fitted):
     sim, sm = after_flags(log)
     fast = sim["no_huddle"].fillna(0).to_numpy()[sm] == 1
     assert sm.sum() > 1500 and fast.mean() < hurried.mean() + 3.5 * np.sqrt(hurried.mean() / sm.sum()) + 0.005
+
+
+@needs_data
+def test_a_flag_gives_a_first_down_by_its_kind_or_its_yards(fitted):
+    """Phase 9 step 4: a flag that wipes out a snap gives a first down when its kind gives one
+    whatever its yards (every foul on the defence but offside and its like:
+    realdata.NO_FIRST_DOWN), or when its yards reach the line. Otherwise the down is played
+    again from where it left the ball, as a false start on 1st and 10 leaves 1st and 15. The
+    fit took a first down wherever the next snap was a first down (2021-26: after 5,069 of the
+    5,083 flags that wiped out a first-down snap, where nflverse counts 1,134), so the engine
+    gave twice the real flags' first downs."""
+    events, model = fitted
+    flags = events[(events["event"] == "penalty") & events["down"].between(1, 4)]
+    assert flags["auto_first"].notna().all() and (flags.loc[flags["auto_first"] == 1, "first_down"] == 1).all()
+    nxt = events.groupby("game")[["home_off", "yl"]].shift(-1).loc[flags.index]
+    same = nxt["home_off"] == flags["home_off"]
+    rule = (flags["auto_first"] == 1) | (flags["yl"] - nxt["yl"] >= flags["togo"])
+    assert same.sum() > 2000 and (rule[same] == (flags.loc[same, "first_down"] == 1)).mean() > 0.99
+
+    _, log = simulate(model, 600, np.random.default_rng(21), log_games=600)
+    log = log.sort_values(["game", "seq"]).reset_index(drop=True)
+    nxt = log.groupby("game")[["home_off", "qtr", "down", "togo"]].shift(-1)
+    flag = ((log["event"] == "penalty") & log["down"].between(1, 4) & (nxt["home_off"] == log["home_off"])
+            & (nxt["qtr"] == log["qtr"])).to_numpy()
+    f, after = log[flag], nxt[flag]
+    auto = events.loc[f["source"].astype(int), "auto_first"].to_numpy() == 1
+    first = f["first_down"].to_numpy() == 1
+    assert flag.sum() > 4000 and (first == (auto | (f["pen_yards"] >= f["togo"]).to_numpy())).all()
+    assert (after["down"].to_numpy()[first] == 1).all()
+    again = ~first
+    assert (after["down"].to_numpy()[again] == f["down"].to_numpy()[again]).all()
+    assert np.allclose(after["togo"].to_numpy()[again], np.clip(f["togo"] - f["pen_yards"], 1, 40).to_numpy()[again])
+    # As many a game as real ones give (2025: 2.6 a game; 5.2 before the step).
+    real = (flags["first_down"] == 1).sum() / events["game"].nunique()
+    sim = (log["first_down"].to_numpy()[(log["event"] == "penalty").to_numpy() & log["down"].between(1, 4).to_numpy()]
+           == 1).sum() / 600
+    assert abs(sim / real - 1) < 0.12, (sim, real)
+
+
+@needs_data
+def test_flags_come_by_down_and_distance(fitted):
+    """Phase 9 step 4: real flags wipe out more snaps on later downs, and of other kinds (2021-26:
+    5.7% of the snaps on first down, 6.0% on second, 8.6% on third and 14.3% of those the
+    offence lined up to go for it from on fourth; a third of third down's give a first down
+    whatever their yards, against a quarter of first down's). The engine draws each down and
+    distance's flags at its own rate (models.flag_rate, at the recent seasons' level) from that
+    down's own real flags (models.flag_bucket), so its flags fall on each down, and give first
+    downs there, as real ones do. With one rate it drew 1.8 flags a game on third downs, where
+    real games have 2.4."""
+    import dataclasses
+    events, model = fitted
+    rates = model.penalty_rates
+    assert rates.shape == (16,) and (rates > 0).all()
+    assert rates[9] > 1.4 * rates[2] and rates[13] > rates[9]      # 3rd and 4-6 against 1st and 10; 4th
+    assert M.flag_cell([1, 1, 2, 3, 3, 4, 4], [10, 3, 4, 6, 7, 11, 1]).tolist() == [2, 0, 5, 9, 10, 15, 12]
+    assert M.flag_bucket([True, False], [False, True], [3, 1], [2, 10]).tolist() == [21, 8]
+    # Models fitted before the step: one rate, and the pool by the clock alone.
+    old = dataclasses.replace(model, penalty_rates=None)
+    assert M.flag_rate(old, [1, 3], [10, 5]).tolist() == [model.penalty_rate] * 2
+    assert M.penalty_bucket(old, [True, False], [True, False], [3, 1], [2, 10]).tolist() == [3, 0]
+    # A bucket short of rows borrows its neighbour's of the same clock and distance.
+    assert len(model.penalties.start) == 32 and (model.penalties.size >= 30).all()
+
+    _, log = simulate(dataclasses.replace(model, flag_game_sd=0.0), 1500, np.random.default_rng(22), log_games=1500)
+
+    def by_down(e):
+        snap = e["down"].between(1, 4) & e["yl"].between(1, 99)
+        flag = snap & (e["event"] == "penalty")
+        play = snap & e["event"].isin(["pass", "sack", "scramble", "run"])
+        return {d: ((flag & (e["down"] == d)).sum() / ((flag | play) & (e["down"] == d)).sum(),
+                    e.loc[flag & (e["down"] == d), "first_down"].mean()) for d in (1, 2, 3, 4)}
+
+    real, sim = by_down(events), by_down(log)
+    for d in (1, 2, 3, 4):
+        assert abs(sim[d][0] / real[d][0] - 1) < 0.15, (d, sim[d], real[d])
+    for d in (1, 2, 3):
+        assert abs(sim[d][1] - real[d][1]) < 0.05, (d, sim[d], real[d])
+    # Each season's level is taken against the rates at its own snaps' downs and distances.
+    from scrimmage import teams as T
+    assert T.season_flags(events, model) == pytest.approx(0.0, abs=1e-9)
+
+
+@needs_data
+def test_defences_call_late_timeouts_at_the_recent_rate(fitted):
+    """Phase 9 step 4: the defence's timeout trees are fitted on every season, and late in a half
+    real defences have called more of them lately (on 2025-26's chances with the clock
+    running, the trees fitted on 2021-26 gave 0.228 in the first half's last two minutes and
+    0.288 in the fourth quarter's, where real ones called 0.260 and 0.330). A shift in log-odds
+    for each late window (models.TIMEOUT_WINDOWS), fitted on the recent seasons' chances and
+    shrunk toward 0 (TIMEOUT_SHIFT_SD), gives their rate there; elsewhere the trees' own."""
+    import dataclasses
+    _, model = fitted
+    shift = model.timeout_def_shift
+    assert shift.shape == (len(M.TIMEOUT_WINDOWS) + 1,) and shift[0] == 0.0 and np.abs(shift).max() < 1.0
+    assert M.timeout_window([2, 2, 4, 4, 4, 1, 3], [100, 130, 250, 120, 30, 50, 50]).tolist() == [1, 0, 2, 3, 3, 0, 0]
+    qtr, hs = np.array([1, 2, 4, 4]), np.array([600.0, 90.0, 250.0, 60.0])
+    x = M.decision_frame(qtr, hs, hs + 1800 * (qtr <= 2), np.full(4, -7), np.full(4, 2), np.full(4, 2),
+                         np.full(4, RUNNING), np.full(4, 2), np.full(4, 6), np.full(4, 45))
+    trees = np.clip(M.boosted_prob(model.timeout_def, x), 1e-6, 1 - 1e-6)
+    bold = dataclasses.replace(model, timeout_def_shift=np.array([0.0, 0.5, -0.5, 1.0]))
+    got = M.timeout_def_prob(bold, x, qtr, hs)
+    assert np.allclose(np.log(got / (1 - got)) - np.log(trees / (1 - trees)), [0.0, 0.5, -0.5, 1.0])
+    assert np.allclose(M.timeout_def_prob(dataclasses.replace(model, timeout_def_shift=None), x, qtr, hs),
+                       M.boosted_prob(model.timeout_def, x))
+
+    # The shifts: on 20,000 rows each group's true shift comes back within its noise, a group
+    # with no rows keeps 0, and a tight prior pulls a shift toward 0.
+    rng = np.random.default_rng(3)
+    base, group = rng.normal(-1.0, 1.0, 20000), rng.integers(0, 4, 20000)
+    truth = np.array([0.0, 0.4, -0.3, 0.0])
+    y = (rng.random(20000) < 1 / (1 + np.exp(-(base + truth[group])))).astype(int)
+    got = M.group_shifts(base, group, y, 3, 0.5)
+    assert got[0] == 0.0 and np.abs(got - truth).max() < 0.12
+    keep = group != 2
+    assert M.group_shifts(base[keep], group[keep], y[keep], 3, 0.5)[2] == 0.0
+    assert 0 < M.group_shifts(base, group, y, 3, 0.05)[1] < got[1]
+
+
+@needs_data
+def test_a_defence_three_scores_down_lets_the_clock_run(fitted):
+    """Phase 9 step 4: in the last two minutes a defence down 9 to 16 points keeps stopping the
+    clock, as real ones do (2021-26: a timeout after 48% of the plays that left it running in
+    2021-24 and 66% in 2025-26, where the engine had conceded from 9 points down and called
+    9%); one down 17 or more seldom does (6% and 1%), and never on a kneel-down, which the
+    leader then starts as if the defence had no timeouts (engine.CONCEDE)."""
+    from scrimmage import gaps as G
+    from scrimmage.engine import CONCEDE
+    _, model = fitted
+    assert CONCEDE == 16
+    _, log = simulate(model, 1500, np.random.default_rng(24), log_games=1500)
+    e = G._prep(log)
+    c = e[e["event"].isin(["pass", "run", "sack", "scramble", "kneel"]) & (e["after"] == RUNNING) & (e["def_to"] > 0)
+          & e["next_event"].notna() & (e["qtr"] == 4) & (e["ends_at"] <= 120)]
+    ahead = c["off_score"] - c["def_score"]
+    called = (c["next_event"] == "timeout") & (c["next_by_off"] == 0)
+    two, three = ahead.between(9, 16), ahead >= 17
+    assert two.sum() > 100 and called[two].mean() > 0.45, (two.sum(), called[two].mean())
+    assert three.sum() > 200 and called[three].mean() < 0.15, (three.sum(), called[three].mean())
+    assert (two & (c["event"] == "kneel")).sum() + (three & (c["event"] == "kneel")).sum() > 50
+    assert not (called & three & (c["event"] == "kneel")).any()
+
+
+@needs_data
+def test_each_season_plays_at_its_own_pace(fitted):
+    """Phase 9 step 4: each season's offences let the clock run their own seconds before a snap,
+    and go for it on fourth down their own share (2021-26 fitted, 2025 against the recent
+    pool: 0.15 seconds longer huddled and 0.88 without a huddle, and +0.23 in log-odds of going
+    for it; 2026: 0.23 and 1.65 seconds shorter, and -0.03). teams.season_pace and season_go
+    read them from a season's games against the engine's model, shrunk toward 0 by how much
+    real seasons differ, and team_style adds them to every team's paces and fourth-down habits.
+    On the fitted season itself they are about 0; on games the engine plays slower and bolder,
+    they give back what it was given."""
+    from scrimmage import teams as T
+    events, model = fitted
+    pace, hurry_pace = T.season_pace(events, model)
+    style = pd.DataFrame({"go": 0.0}, index=sorted(set(events["offence"])))
+    assert abs(pace) < 0.1 and abs(hurry_pace) < 0.3 and abs(T.season_go(events, model, style)) < 0.05
+
+    def season(**habits):
+        _, log = simulate(model, 800, np.random.default_rng(25), quality=(0.0, 0.0), log_games=800, **habits)
+        log["offence"] = np.where(log["home_off"] == 1, "H", "A")
+        return log.assign(season=2025)
+
+    plain, slow = season(), season(pace=1.5, go=0.5)
+    two = pd.DataFrame({"go": 0.0}, index=["A", "H"])
+    base_pace, base_go = T.season_pace(plain, model)[0], T.season_go(plain, model, two)
+    assert abs(base_pace) < 0.2 and abs(base_go) < 0.1
+    assert 1.2 < T.season_pace(slow, model)[0] - base_pace < 1.6
+    assert 0.3 < T.season_go(slow, model, two) - base_go < 0.55
+    # A team's own habit is taken out first: the season's then is what's left of it, and on the
+    # same games the habit moves the season's by itself shrunk (0.45 at 800 games: the same over
+    # seeds, where the two sims' difference above runs 0.35 to 0.50).
+    own = T.season_go(slow, model, two.assign(go=0.5))
+    assert abs(own) < 0.1 and 0.4 < T.season_go(slow, model, two) - own < 0.5
+
+
+@needs_data
+def test_kickoffs_are_touchbacks_as_their_real_plays_were(fitted):
+    """Phase 9 step 4: a simulated kickoff is a touchback when the real kick it was drawn from
+    was one. A kick that ran no time is not always one (2021-26: 453 of 15,953 real kickoffs,
+    onside kicks the kicking side touched first, kicks out of bounds and flags among them),
+    and before the step the engine called every such kick one."""
+    events, model = fitted
+    assert (model.kickoffs["touchback"] == 1).any()
+    no_time = model.kickoffs["seconds"] == 0
+    assert (no_time & (model.kickoffs["touchback"] == 0)).sum() > 10
+    _, log = simulate(model, 300, np.random.default_rng(23), log_games=300)
+    kicks = log[log["event"] == "kickoff"]
+    real = events.loc[kicks["source"].astype(int), "touchback"].fillna(0).to_numpy()
+    assert len(kicks) > 2500 and (kicks["touchback"].to_numpy() == real).all()
+    assert abs(kicks["touchback"].mean() - events.loc[events["event"] == "kickoff", "touchback"].mean()) < 0.05
 
 
 def test_play_features_see_the_play_before_in_the_drive():

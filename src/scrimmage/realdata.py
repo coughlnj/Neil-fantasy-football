@@ -16,12 +16,20 @@ COLUMNS = [
     "quarter_seconds_remaining", "half_seconds_remaining", "game_seconds_remaining", "down", "ydstogo", "yardline_100",
     "play_type", "play_type_nfl", "yards_gained", "complete_pass", "incomplete_pass", "interception", "fumble_lost",
     "touchdown", "td_team", "safety", "out_of_bounds", "first_down", "penalty", "penalty_team", "penalty_yards",
-    "field_goal_result", "kick_distance", "extra_point_result", "two_point_conv_result", "two_point_attempt",
-    "qb_spike", "qb_kneel", "qb_scramble", "sack", "no_huddle", "shotgun", "timeout_team", "posteam_score",
-    "defteam_score", "spread_line", "total_line", "air_yards", "pass_attempt", "rush_attempt", "return_touchdown",
-    "touchback", "desc", "aborted_play", "timeout", "home_coach", "away_coach", "receiver_player_id",
+    "penalty_type", "field_goal_result", "kick_distance", "extra_point_result", "two_point_conv_result",
+    "two_point_attempt", "qb_spike", "qb_kneel", "qb_scramble", "sack", "no_huddle", "shotgun", "timeout_team",
+    "posteam_score", "defteam_score", "spread_line", "total_line", "air_yards", "pass_attempt", "rush_attempt",
+    "return_touchdown", "touchback", "desc", "aborted_play", "timeout", "home_coach", "away_coach",
+    "receiver_player_id",
 ]
 NOT_EVENTS = ["GAME_START", "END_QUARTER", "END_GAME", "COMMENT"]
+# Fouls by the defence that give a first down only when their yards reach the line to gain.
+# Every other one gives a first down whatever its yards (2021-26: of the no-play flags against
+# the defence that moved the ball short of the line, each of these kinds left the down to play
+# every time, and each other kind gave a first down every time).
+NO_FIRST_DOWN = ("Defensive Offside", "Neutral Zone Infraction", "Encroachment", "Defensive Too Many Men on Field",
+                 "Defensive Delay of Game", "Delay of Game", "Illegal Substitution", "Running Into the Kicker",
+                 "Illegal Formation")
 
 
 def read_pbp(directory: str = "data/raw/pbp", seasons=None) -> pd.DataFrame:
@@ -111,6 +119,13 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
     kick_flag = (event == "other") & (p["penalty"] == 1).to_numpy()
     no_play = (event == "penalty") | kick_flag
     scored_by_off = (p["touchdown"] == 1) & (p["td_team"] == p["posteam"])
+    # A first down a flag gave whatever its yards: one on the defence of a kind that gives one
+    # (NO_FIRST_DOWN), where nflverse counts a first down (none in files without the kind).
+    if "penalty_type" in p:
+        auto_first = ((p["penalty"] == 1) & (p["penalty_team"] == p["defteam"]) & p["penalty_type"].notna()
+                      & ~p["penalty_type"].isin(NO_FIRST_DOWN) & (p["first_down"] == 1)).astype(int)
+    else:
+        auto_first = pd.Series(np.nan, index=p.index)
     log = pd.DataFrame({
         "game": game, "play_id": p["play_id"], "season": p["season"], "week": p["week"],
         "season_type": p["season_type"], "offence": p["posteam"], "defence": p["defteam"],
@@ -123,6 +138,7 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
         "fumble_lost": p["fumble_lost"].fillna(0), "touchdown": scored_by_off.astype(int),
         "def_td": ((p["touchdown"] == 1) & (p["td_team"] == p["defteam"])).astype(int),
         "safety": p["safety"].fillna(0), "oob": p["out_of_bounds"].fillna(0), "first_down": p["first_down"].fillna(0),
+        "auto_first": auto_first,
         # Every no-play row is a flag: nflverse leaves offsetting and declined ones unmarked.
         "penalty": np.where(event == "penalty", 1, p["penalty"].fillna(0)),
         "pen_yards": np.where(p["penalty"] == 1, pen_signed, 0),

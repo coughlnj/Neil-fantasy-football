@@ -1073,6 +1073,51 @@ def fit_start_timeout(choice_model, x: np.ndarray, y: np.ndarray, min_rows: int 
     return float(state_shifts(np.log(p / (1 - p)), np.ones(len(x), dtype=int), y, 1, min_rows)[1])
 
 
+# Where in a half the defence's timeouts come at the recent seasons' rate (timeout_def_shift):
+# real defences there have called more of them lately (on 2025-26's chances with the clock
+# running, the trees fitted on all of 2021-26 give 0.228 in the first half's last two minutes
+# and 0.288 in the fourth quarter's, where real ones called 0.260 and 0.330; 0.223 from 5:00 to
+# 2:01, where real ones called 0.226).
+TIMEOUT_WINDOWS = ("first half, last 2:00", "fourth quarter, 5:00 to 2:01", "fourth quarter, last 2:00")
+TIMEOUT_SHIFT_SD = 0.5          # prior sd of a window's shift, in log-odds
+
+
+def timeout_window(qtr, half_sec) -> np.ndarray:
+    """1 to 3: which of TIMEOUT_WINDOWS a decision at `half_sec` seconds left in the half falls
+    in; 0 if none."""
+    q, h = np.asarray(qtr), np.asarray(half_sec, dtype=float)
+    return np.select([(q == 2) & (h <= 120), (q == 4) & (h > 120) & (h <= 300), (q == 4) & (h <= 120)], [1, 2, 3], 0)
+
+
+def group_shifts(base: np.ndarray, group: np.ndarray, y: np.ndarray, n_groups: int, prior_sd: float) -> np.ndarray:
+    """For each group 1 to `n_groups`, the shift to the log-odds `base` that best fits its rows'
+    outcomes `y` (0/1), shrunk toward 0 by a normal prior with sd `prior_sd`; 0 for group 0."""
+    g = np.asarray(group, dtype=int)
+    y = np.asarray(y, dtype=float)
+    b = np.zeros(n_groups + 1)
+    for _ in range(60):
+        q = 1.0 / (1.0 + np.exp(-np.clip(base + b[g], -30, 30)))
+        grad = np.bincount(g, y - q, n_groups + 1) - b / prior_sd ** 2
+        hess = np.bincount(g, q * (1 - q), n_groups + 1) + 1.0 / prior_sd ** 2
+        step = np.clip(grad / hess, -1.0, 1.0)
+        step[0] = 0.0
+        b = b + step
+        if np.abs(step).max() < 1e-6:
+            break
+    return b
+
+
+def timeout_def_prob(model, x: np.ndarray, qtr, half_sec) -> np.ndarray:
+    """The defence's chance of calling a timeout at decision frames `x`: the trees', with the
+    model's shift in each of TIMEOUT_WINDOWS (`qtr`, `half_sec`: where each decision falls)."""
+    p = boosted_prob(model.timeout_def, x)
+    shift = getattr(model, "timeout_def_shift", None)
+    if shift is None or not len(p):
+        return p
+    p = np.clip(p, 1e-6, 1 - 1e-6)
+    return 1.0 / (1.0 + np.exp(-(np.log(p / (1 - p)) + shift[timeout_window(qtr, half_sec)])))
+
+
 def fourth_down_calls(log: pd.DataFrame) -> np.ndarray:
     """Which rows of an event log are fourth downs the offence chose on: a punt, a field goal
     or a play."""
@@ -1246,6 +1291,57 @@ AFTER_OOB, AFTER_FLAG, AFTER_PRE_SNAP, AFTER_KICK_FLAG = 0, 1, 2, 3
 # 0.15 gave 0.135 and 0.22 gave 0.214 (none: 0.00); and the spread of a game's flags with it
 # (an sd of 4.37 flags; 4.18 and 4.60, none 3.72; phase 9 step 3).
 FLAG_GAME_SD = 0.19
+# Flags come more often on later downs, and of other kinds. Of the snaps on each down a flag
+# wiped out 5.7%, 6.0%, 8.6% and 14.3% (2021-26; on fourth down, of the snaps the offence
+# lined up to go for it from, most of them before the snap as it tried to draw the defence
+# offside), and on third down 46% helped the offence and 33% gave a first down whatever their
+# yards, against 33-36% and 22-25% on first and second. So the fit keeps each down and
+# distance's own rate (flag_cell, at the recent seasons' level), and the penalties pool each
+# down's own flags, with 3 yards or fewer to go and with more, by the clock (flag_bucket).
+# With one rate and the clock alone (before phase 9 step 4) the engine had 7.1-7.4% on every
+# down: 1.8 flags a game on third downs, where real games have 2.4.
+FLAG_TOGO = (3, 6, 10)
+
+
+def flag_cell(down, togo) -> np.ndarray:
+    """The down and distance (0-15) a flag's rate is kept by: (down - 1) * 4, plus 0 with 1-3
+    yards to go, 1 with 4-6, 2 with 7-10 and 3 with more."""
+    d = np.clip(np.asarray(down, dtype=np.int64), 1, 4) - 1
+    return d * 4 + np.searchsorted(FLAG_TOGO, np.asarray(togo, dtype=float), side="left")
+
+
+def flag_bucket(running, late, down, togo) -> np.ndarray:
+    """The penalties pool's bucket (0-31) of a snap: whether the clock was running before it and
+    whether it is late in a half (what the flag's seconds follow), its down, and whether 3 or
+    fewer yards are to go (what the flag's kind follows)."""
+    clock = np.asarray(running, dtype=np.int64) * 2 + np.asarray(late, dtype=np.int64)
+    d = np.clip(np.asarray(down, dtype=np.int64), 1, 4) - 1
+    return (clock * 4 + d) * 2 + (np.asarray(togo, dtype=float) <= FLAG_TOGO[0])
+
+
+def _flag_bucket_distance(a: int, b: int) -> float:
+    """build_pool's `nearest` for the penalties pool: a bucket short of rows borrows those of
+    the same clock and distance a down away (the later down first), then the other distance's."""
+    (ca, da), (cb, db) = divmod(a // 2, 4), divmod(b // 2, 4)
+    return 100.0 * (ca != cb) + 10.0 * (a % 2 != b % 2) + abs(da - db) + 0.5 * (db < da)
+
+
+def flag_rate(model, down, togo) -> np.ndarray:
+    """The share of snaps of each down and distance a flag wipes out, before each game's own
+    level: the fit's rate for each (flag_cell), or one for all (penalty_rate) in models fitted
+    before phase 9 step 4."""
+    rates = getattr(model, "penalty_rates", None)
+    if rates is None:
+        return np.full(np.broadcast(np.asarray(down), np.asarray(togo)).shape, float(model.penalty_rate))
+    return np.asarray(rates)[flag_cell(down, togo)]
+
+
+def penalty_bucket(model, running, late, down, togo) -> np.ndarray:
+    """The penalties pool's bucket for each snap (flag_bucket), or the clock's alone in models
+    fitted before phase 9 step 4."""
+    if getattr(model, "penalty_rates", None) is None:
+        return np.asarray(running, dtype=np.int64) * 2 + np.asarray(late, dtype=np.int64)
+    return flag_bucket(running, late, down, togo)
 
 
 @dataclass
@@ -1257,7 +1353,8 @@ class GameModel:
     penalties: Pool              # flags that wipe out the snap
     penalty_rate: float
     punts: Pool                  # by field position of the punt
-    kickoffs: dict  # arrays: start (yards to goal), return_td, recovered, seconds, penalty, pen_yards, source, onside
+    kickoffs: dict  # arrays: start (yards to goal), return_td, recovered, seconds, penalty, pen_yards, source, onside,
+    # touchback (models fitted before phase 9 step 4 have none: a kick with no seconds counts as one)
     xp_rate: float
     two_point_rate: float
     two_point: object            # boosted: go for two after a touchdown
@@ -1375,6 +1472,14 @@ class GameModel:
     mark_rate: tuple = (0.0, 0.0, 0.0)
     punt_flagged: np.ndarray | None = None
     punt_flag_share: np.ndarray | None = None
+    # Added to the defence's log-odds of a timeout in each of TIMEOUT_WINDOWS (timeout_window;
+    # 0 elsewhere), so that late in a half it calls them at the recent seasons' rate
+    # (timeout_def_prob). None: nothing (models fitted before phase 9 step 4).
+    timeout_def_shift: np.ndarray | None = None
+    # The share of snaps a flag wipes out on each down and distance (flag_cell), with the
+    # penalties pool by flag_bucket. None: penalty_rate on every snap, and the pool by the
+    # clock alone (models fitted before phase 9 step 4).
+    penalty_rates: np.ndarray | None = None
 
 
 # A flag before the snap: nothing comes before PENALTY in the text but what can come ahead of a
@@ -1656,6 +1761,20 @@ def pool_gain(e: pd.DataFrame) -> np.ndarray:
     return np.where(np.isfinite(gain), gain, e["yards"])
 
 
+def flag_first(e: pd.DataFrame, moved) -> np.ndarray:
+    """Whether each row's flag gave a first down by itself, whatever the yards it moved the
+    ball (`moved`): realdata's `auto_first`, a foul on the defence of a kind that gives one
+    (realdata.NO_FIRST_DOWN). A log without the flags' kinds counts one where nflverse counted
+    a first down and the ball moved short of the line. The engine adds those the yards give;
+    a flag that gives none leaves the down to play again, as a false start on 1st and 10 leaves
+    1st and 15 (2021-26: nflverse counts a first down after 1,134 of the 5,083 flags that wiped
+    out a first-down snap; the next snap's down, which the fit read before phase 9 step 4, after
+    5,069)."""
+    if "auto_first" in e and e["auto_first"].notna().any():
+        return (e["auto_first"] == 1).to_numpy()
+    return ((e["first_down"] == 1) & (np.asarray(moved, float) < e["togo"])).to_numpy()
+
+
 def snap_values(log: pd.DataFrame) -> np.ndarray:
     """play_value of each row of an event log in game order, its gain counted as the play
     pool counts it."""
@@ -1761,7 +1880,6 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     # the play included); a play that ended the drive keeps its own yardage.
     live = e[rp & e["season"].isin(outcome_seasons)].copy()
     turnover = (live["interception"] == 1) | (live["fumble_lost"] == 1)
-    continues = drive_goes_on(live)
     gain = pool_gain(live).astype(np.int16)
     # Where the other side snapped next (a timeout between them aside).
     flipped = (live["next_home_off"] != live["home_off"]) & live["next_play"].isin(SNAPPED)
@@ -1777,7 +1895,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "after_turnover": after, "oob": live["oob"].to_numpy(np.int8), "penalty": live["penalty"].to_numpy(np.int8),
         "pen_yards": live["pen_yards"].to_numpy(np.int16), "air_yards": live["air_yards"].fillna(0).to_numpy(np.int16),
         "no_huddle": live["no_huddle"].to_numpy(np.int8), "shotgun": live["shotgun"].to_numpy(np.int8),
-        "next_first": ((live["next_down"] == 1) & continues).to_numpy(np.int8),
+        "auto_first": ((live["penalty"] == 1).to_numpy() & flag_first(live, gain)).astype(np.int8),
         "yl0": live["yl"].to_numpy(np.int16), "source": live.index.to_numpy(np.int64),
     }
     if "target" in live:            # a pass thrown to a receiver (not thrown away), for players.Box
@@ -1876,39 +1994,47 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
         "oob": hail_rows["oob"].to_numpy(np.int8), "penalty": hail_rows["penalty"].to_numpy(np.int8),
         "pen_yards": hail_rows["pen_yards"].to_numpy(np.int16), "air_yards": hail_rows["air_yards"].fillna(0).to_numpy(np.int16),
         "no_huddle": hail_rows["no_huddle"].to_numpy(np.int8), "shotgun": hail_rows["shotgun"].to_numpy(np.int8),
-        "next_first": np.zeros(len(hail_rows), np.int8), "yl0": hail_rows["yl"].to_numpy(np.int16),
+        "auto_first": np.zeros(len(hail_rows), np.int8), "yl0": hail_rows["yl"].to_numpy(np.int16),
         "source": hail_rows.index.to_numpy(np.int64),
         "play_action": look_tags(hail_rows)[0], "personnel": look_tags(hail_rows)[1],
         **({"target": hail_rows["target"].fillna(0).to_numpy(np.int8)} if "target" in hail_rows else {}),
     }, min_size=10)
 
-    # Flags that wipe out the snap: yards (+ helps the offence), automatic first down, and
-    # whether the play was run before the flag (a foul before the snap takes no time).
+    # Flags that wipe out the snap: yards (+ helps the offence), a first down whatever the yards
+    # (flag_first), and whether the play was run before the flag (a foul before the snap takes no time).
     flags = e[(e["event"] == "penalty") & e["down"].between(1, 4) & e["yl"].between(1, 99)]
     pre = flags["pre_snap"].to_numpy(bool)
     # Time from the flag to the next snap, by whether the clock was running before it and
-    # whether it is late in a half (when the clock stays stopped).
-    flag_bucket = (flags["clock_before"] != STOPPED).to_numpy(int) * 2 + flags["late"].to_numpy(int)
+    # whether it is late in a half (when the clock stays stopped), and the flag's kind, by its
+    # down and distance (flag_bucket).
+    flag_at = flag_bucket(flags["clock_before"] != STOPPED, flags["late"], flags["down"], flags["togo"])
     flag_seconds = flags["elapsed"].where(flags["next_qtr"] == flags["qtr"]).fillna(0).clip(0, 45).to_numpy(float)
-    fresh = (flags["next_down"] == 1) & (flags["next_home_off"] == flags["home_off"])
     moved = np.where(flags["next_home_off"] == flags["home_off"], flags["yl"] - flags["next_yl"], flags["pen_yards"])
     moved = np.where(np.isfinite(moved), moved, flags["pen_yards"])
-    penalties = build_pool(flag_bucket, 4, {
-        "yards": moved.astype(np.int16), "first_down": fresh.to_numpy(), "pre_snap": pre, "seconds": flag_seconds,
-        "source": flags.index.to_numpy(np.int64)})
+    penalties = build_pool(flag_at, 32, {
+        "yards": moved.astype(np.int16), "auto_first": flag_first(flags, moved), "pre_snap": pre,
+        "seconds": flag_seconds, "source": flags.index.to_numpy(np.int64)}, nearest=_flag_bucket_distance)
     # Flags have come more often from season to season (of the snaps on downs 1-4: 6.2% in
     # 2021-23, 7.1% in 2024, 6.7% in 2025 and 7.3% in 2026 so far), so the rate is the recent
     # seasons'; each season's own comes with its teams' styles (teams.season_flags; phase 9 step 3).
     recent = e["season"].isin(recent_seasons)
     n_flags = int(flags["season"].isin(recent_seasons).sum())
     penalty_rate = float(n_flags / (n_flags + (rp & recent).sum()))
+    # Each down and distance's own rate (FLAG_TOGO), from every season, at the recent level.
+    at_flags = np.bincount(flag_cell(flags["down"], flags["togo"]), minlength=16)
+    at_plays = np.bincount(flag_cell(e.loc[rp, "down"], e.loc[rp, "togo"]), minlength=16)
+    penalty_rates = (at_flags / np.maximum(at_flags + at_plays, 1)
+                     * penalty_rate / (at_flags.sum() / (at_flags.sum() + at_plays.sum())))
+    log_fn("flags that wipe out a snap, by down: "
+           + ", ".join(f"{d + 1}: {penalty_rates[4 * d:4 * d + 4].round(3).tolist()}" for d in range(4)))
 
     def moved_by(f: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
         """How far a flag that wipes out a snap moved the ball (to the next snap by the same
-        offence, else its yards), and whether it gave a first down."""
+        offence, else its yards), and whether it gave a first down whatever its yards (flag_first)."""
         same = f["next_home_off"] == f["home_off"]
         y = np.where(same, f["yl"] - f["next_yl"], f["pen_yards"])
-        return np.where(np.isfinite(y), y, f["pen_yards"]).astype(np.int16), ((f["next_down"] == 1) & same).to_numpy()
+        y = np.where(np.isfinite(y), y, f["pen_yards"])
+        return y.astype(np.int16), flag_first(f, y)
 
     # Flags in kick formation on fourth down (nflverse's "other" rows; realdata), by formation:
     # the share of punts and field goals called that one takes the place of (2021-26: 4.1% and
@@ -1927,7 +2053,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
             kmoved, kfresh = moved_by(kf)
             kpre = kf["pre_snap"].to_numpy() == 1
             own = kf["elapsed"].where(kf["next_qtr"] == kf["qtr"]).fillna(0).clip(0, 25).to_numpy(float)
-            kick_flags = build_pool(kind, 2, {"yards": kmoved, "first_down": kfresh, "pre_snap": kpre,
+            kick_flags = build_pool(kind, 2, {"yards": kmoved, "auto_first": kfresh, "pre_snap": kpre,
                                               "seconds": np.where(kpre, 0.0, own),
                                               "source": kf.index.to_numpy(np.int64)}, min_size=10)
             kick_flag_rate = tuple(float(v) for v in n_kick_flags / (n_kick_flags + n_kicks))
@@ -1989,7 +2115,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     kickoffs = {"start": ko["next_yl"].fillna(65).to_numpy(float), "return_td": rec_td.to_numpy(),
                 "recovered": kept.to_numpy(), "seconds": ko["elapsed"].fillna(0).clip(0, 15).to_numpy(float),
                 "penalty": ko["penalty"].to_numpy(np.int8), "pen_yards": ko["pen_yards"].fillna(0).to_numpy(np.int16),
-                "source": ko.index.to_numpy(np.int64), "onside": onside.to_numpy(np.int8)}
+                "source": ko.index.to_numpy(np.int64), "onside": onside.to_numpy(np.int8),
+                "touchback": ko["touchback"].fillna(0).to_numpy(np.int8)}
     # Whether the kicking side tries an onside kick (ONSIDE_LEAF), on every fourth-quarter kickoff
     # of the recent seasons from a side behind, those that ended the game included.
     behind = e[(e["event"] == "kickoff") & e["season"].isin(recent_seasons) & (e["qtr"] == 4)
@@ -2043,10 +2170,22 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     x_r = decision_frame(r["qtr"], r_when, r_gs, -r["diff"], r["def_to"], r["off_to"], RUNNING, r_down, r_togo, r_yl,
                          r_out, r_knelt)
     keep, keep_r = def_to > 0, (r["def_to"] > 0).to_numpy()
-    timeout_def = fit_boosted(np.vstack([x[keep], x_r[keep_r]]),
-                              np.r_[by_def[keep].astype(int), np.zeros(int(keep_r.sum()), dtype=int)], seed)
+    x_def = np.vstack([x[keep], x_r[keep_r]])
+    y_def = np.r_[by_def[keep].astype(int), np.zeros(int(keep_r.sum()), dtype=int)]
+    timeout_def = fit_boosted(x_def, y_def, seed)
     log_fn(f"defence timeouts: {int(by_def[keep].sum())} in {int(keep.sum() + keep_r.sum())} chances "
            f"({int(keep_r.sum())} as a half ran out)")
+    # Late in a half, at the recent seasons' rate (TIMEOUT_WINDOWS): a shift in log-odds over
+    # the trees' chances in each window, fitted on the recent seasons' chances there.
+    window = timeout_window(np.r_[snaps["qtr"].to_numpy()[keep], r["qtr"].to_numpy()[keep_r]],
+                            np.r_[when[keep], r_when[keep_r]])
+    late = (window > 0) & np.isin(np.r_[snaps["season"].to_numpy()[keep], r["season"].to_numpy()[keep_r]],
+                                  recent_seasons)
+    p = np.clip(boosted_prob(timeout_def, x_def[late]), 1e-6, 1 - 1e-6)
+    timeout_def_shift = group_shifts(np.log(p / (1 - p)), window[late], y_def[late], len(TIMEOUT_WINDOWS),
+                                     TIMEOUT_SHIFT_SD)
+    log_fn("defence timeouts late in a half, the recent seasons' shift: "
+           + ", ".join(f"{w} {v:+.2f}" for w, v in zip(TIMEOUT_WINDOWS, timeout_def_shift[1:])))
     # If it does not, the offence huddles, hurries to the line (no huddle), spikes the ball or
     # calls a timeout. A kneel-down counts as a huddle: the offence lets the clock run. After
     # a break it did not call, the offence huddles: real ones went to the line without one on
@@ -2231,4 +2370,5 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      sources=log[["game", "play_id"]].copy() if "play_id" in log else None,
                      flag_game_sd=FLAG_GAME_SD, kick_flags=kick_flags, kick_flag_rate=kick_flag_rate,
                      try_flags=try_flags, try_flag_rate=try_flag_rate, marks=marks, mark_rate=mark_rate,
-                     punt_flagged=punt_flagged, punt_flag_share=punt_flag_share)
+                     punt_flagged=punt_flagged, punt_flag_share=punt_flag_share, timeout_def_shift=timeout_def_shift,
+                     penalty_rates=penalty_rates)

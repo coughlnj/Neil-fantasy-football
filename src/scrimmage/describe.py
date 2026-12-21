@@ -772,6 +772,7 @@ def log_details(log: pd.DataFrame) -> list[dict]:
     own = col("own_yards") if "own_yards" in log else col("yards")
     complete, pick, fumble = col("complete", 0) == 1, col("interception", 0) == 1, col("fumble_lost", 0) == 1
     td, def_td, touchback = col("touchdown", 0) == 1, col("def_td", 0) == 1, col("touchback", 0) == 1
+    onside = col("onside", 0) == 1
     penalty, pen, oob = col("penalty", 0) == 1, col("pen_yards", 0), col("oob", 0) == 1
     kick_tag = np.select([col("kick_formation", 0) == 1, col("kick_formation", 0) == 2],
                          ["Punt formation", "Field Goal formation"], "")
@@ -801,7 +802,7 @@ def log_details(log: pd.DataFrame) -> list[dict]:
             elif flipped[i] and np.isfinite(there[i]):
                 after.append(("carry", {"has_yards": False, "end": there[i]}))
         elif ev == "kickoff":
-            play = {"kind": "kickoff", "res": "Touchback" if touchback[i] else None}
+            play = {"kind": "kickoff", "onside": bool(onside[i]), "res": "Touchback" if touchback[i] else None}
             if td[i]:
                 after.append(("carry", {"td": True, "has_yards": False}))
             elif not touchback[i] and np.isfinite(there[i]):

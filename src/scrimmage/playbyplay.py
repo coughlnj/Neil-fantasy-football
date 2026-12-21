@@ -23,11 +23,12 @@ The columns hold what the log holds, as nflverse holds it:
   `play_type_nfl` has them), and a spike is an incomplete pass.
 
 Where the log holds nothing, the file holds what the text tells, as real files do: a kickoff's
-spot and length, a punt's length and touchback, the team and yards of a flag on a kick, a kick
-blocked, a two-point try's play, a snap aborted, and a challenge lost: `timeout` and
-`timeout_team` on the play, as on a real one. The log doesn't count those timeouts (the engine
-plays no challenges: the known gaps), so the timeouts left read back one fewer after a lost
-challenge. An extra point's length is 18 yards past its spot, as nflverse has it.
+spot and length, a punt's length and touchback, the kind of each flag (`penalty_type`) and the
+team and yards of one on a kick, a kick blocked, a two-point try's play, a snap aborted, and a
+challenge lost: `timeout` and `timeout_team` on the play, as on a real one. The log doesn't
+count those timeouts (the engine plays no challenges: the known gaps), so the timeouts left
+read back one fewer after a lost challenge. An extra point's length is 18 yards past its spot,
+as nflverse has it.
 
 Each game's betting lines and head coaches are those of the real game it replays (its id before
 "#") in `games` (realdata.games_table)."""
@@ -56,7 +57,9 @@ XP_BEYOND = 18                  # an extra point's length past its spot, as nflv
 
 KICKED = re.compile(rf"kicks (?:onside )?(?:(?P<dist>-?\d+) yards? )?from (?P<at>{D.SPOT})")
 PUNTED = re.compile(r"punts (-?\d+) yards?")
-FLAGGED = re.compile(r"(?:PENALTY|Penalty) on (?P<team>[A-Z]{2,3})(?:-[^,]+)?, [^,]+, (?:(?P<y>\d+) yards?, enforced)?")
+FLAGGED = re.compile(r"(?:PENALTY|Penalty) on (?P<team>[A-Z]{2,3})(?:-[^,]+)?, (?:(?!\d+ yards?,)(?P<kind>[^,]+), )?"
+                     r"(?:(?P<y>\d+) yards?, enforced)?")
+YARDS_NOTE = re.compile(r" \(\d+ Yards\)$")   # "Face Mask (15 Yards)": nflverse's kind is "Face Mask"
 CHALLENGE_LOST = re.compile(r"(?P<team>[A-Z][A-Za-z ]+?) challenged the [A-Za-z ]+ ruling, and the play was Upheld\. "
                             r"The ruling on the field stands\. \(Timeout #\d\.\)")
 
@@ -69,13 +72,14 @@ def _game_parts(game: pd.Series) -> pd.DataFrame:
 
 
 def _first_flag(text: str) -> tuple:
-    """The team and yards of the flag a text tells first (an accepted one before any other;
-    0 yards for one declined, offset or placed), or (None, nan)."""
+    """The team, yards and kind of the flag a text tells first (an accepted one before any
+    other; 0 yards for one declined, offset or placed), or (None, nan, None). The kind is
+    nflverse's `penalty_type` (2021-26: on 99.99% of real flags)."""
     found = list(FLAGGED.finditer(text)) if isinstance(text, str) else []
     if not found:
-        return None, np.nan
+        return None, np.nan, None
     m = next((f for f in found if f["y"]), found[0])
-    return m["team"], float(m["y"]) if m["y"] else 0.0
+    return m["team"], float(m["y"]) if m["y"] else 0.0, YARDS_NOTE.sub("", m["kind"]) if m["kind"] else None
 
 
 def pbp_rows(log: pd.DataFrame, texts: pd.DataFrame | None = None, games: pd.DataFrame | None = None,
@@ -128,11 +132,12 @@ def pbp_rows(log: pd.DataFrame, texts: pd.DataFrame | None = None, games: pd.Dat
 
     # Flags: from the log's yards (+ helps the offence), and on a kick (where the log holds none)
     # or one that moved nothing from the text.
-    flagged = num("penalty", 0) == 1
+    flagged = (num("penalty", 0) == 1) & ~own
     pen = num("pen_yards", 0)
     from_text = flagged & (np.isin(event, KICKS) | (pen == 0))
-    told = [_first_flag(s) if f else (None, np.nan) for s, f in zip(desc, from_text)]
+    told = [_first_flag(s) if f else (None, np.nan, None) for s, f in zip(desc, flagged)]
     told_team = np.array([x[0] for x in told], dtype=object)
+    pen_kind = np.array([x[2] for x in told], dtype=object)
     pen_team = np.where(pen > 0, de, np.where(pen < 0, off, None)).astype(object)
     pen_team = np.where(from_text, told_team, pen_team)
     pen_size = np.where(np.isin(event, KICKS) & flagged, np.array([x[1] for x in told]), np.abs(pen))
@@ -183,7 +188,7 @@ def pbp_rows(log: pd.DataFrame, texts: pd.DataFrame | None = None, games: pd.Dat
         "touchdown": (scored | house).astype(float),
         "td_team": np.where(scored, off, np.where(house, de, None)),
         "safety": num("safety", 0), "out_of_bounds": num("oob", 0), "first_down": num("first_down", 0),
-        "penalty": flagged.astype(float), "penalty_team": pen_team, "penalty_yards": pen_size,
+        "penalty": flagged.astype(float), "penalty_team": pen_team, "penalty_yards": pen_size, "penalty_type": pen_kind,
         "field_goal_result": np.where(is_["field_goal"], np.where(num("fg_made", 0) == 1, "made",
                                                                   np.where(blocked, "blocked", "missed")), None),
         "kick_distance": distance,
