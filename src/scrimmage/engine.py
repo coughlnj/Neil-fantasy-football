@@ -428,7 +428,25 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         receiver = pos[g]
         kicker = 1 - receiver
         ko = model.kickoffs
-        row = rng.integers(0, len(ko["start"]), len(g))
+        onside_kick = getattr(model, "onside_kick", None)
+        if onside_kick is None or "onside" not in ko:
+            row = rng.integers(0, len(ko["start"]), len(g))
+        else:
+            # The kicking side tries an onside kick where real sides do, asked only where it is
+            # behind in the fourth quarter, and the kick is one of the real onside kicks or one
+            # of the others (phase 9 step 2, models.ONSIDE_LEAF).
+            lead = score[kicker, g] - score[receiver, g]
+            asked = (qtr[g] == 4) & (lead < 0)
+            onside = np.zeros(len(g), dtype=bool)
+            if asked.any():
+                k = g[asked]
+                x = M.onside_frame(qtr[k], half_sec(k), game_sec(k), lead[asked], tos[kicker[asked], k],
+                                   tos[receiver[asked], k])
+                onside[asked] = rng.random(len(k)) < M.boosted_prob(onside_kick, x)
+            row = np.empty(len(g), dtype=np.int64)
+            for kind in (0, 1):
+                rows, these = np.flatnonzero(ko["onside"] == kind), onside == kind
+                row[these] = rows[rng.integers(0, len(rows), these.sum())]
         start = ko["start"][row].copy()
         safety_kick = free_kick[g]
         start[safety_kick] = np.clip(start[safety_kick] - 12, 30, 80)

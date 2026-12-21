@@ -179,8 +179,8 @@ def test_the_log_names_the_real_play_behind_each_event(fitted):
 @needs_data
 def test_onside_kicks_are_marked_in_both_logs(fitted):
     """Phase 9 step 1: a kickoff's `onside` is the official text's ("kicks onside") in real
-    games, and the drawn real kick's in simulated ones. In 2025 a side could kick onside only in
-    the fourth quarter and only when behind."""
+    games, and the drawn real kick's in simulated ones. In 2025 every onside kick came in the
+    fourth quarter from a side behind."""
     from scrimmage import gaps as G
     events, model = fitted
     marked = events[events["onside"] == 1]
@@ -200,6 +200,37 @@ def test_onside_kicks_are_marked_in_both_logs(fitted):
     assert table["  share in Q1-Q3"] == 0 and table["  share from a side ahead or tied"] == 0
     assert table["onside kicks"] == pytest.approx(len(marked) / events["game"].nunique())
     assert 0 < table["kickoffs in the last 5:00 of Q4 from a side behind: onside share"] < 1
+
+
+@needs_data
+def test_onside_kicks_come_where_real_sides_try_them(fitted):
+    """Phase 9 step 2: the kicking side tries an onside kick only when behind in the fourth
+    quarter, by the scores needed, the time left and its timeouts, and the kick is a real
+    onside kick; every other kickoff is one of the others."""
+    import dataclasses
+    from scrimmage import gaps as G
+    events, model = fitted
+    assert model.onside_kick is not None
+
+    def chance(seconds_left, lead, timeouts):
+        x = M.onside_frame(4, seconds_left, seconds_left, lead, timeouts, 3)
+        return float(M.boosted_prob(model.onside_kick, x)[0])
+
+    assert chance(60, -7, 0) > 0.8 and chance(90, -10, 3) > 0.5      # one score late, or two
+    assert chance(60, -7, 0) > chance(60, -7, 3) + 0.3                 # with timeouts, kick deep
+    assert chance(600, -7, 3) < 0.05 and chance(840, -3, 3) < 0.05     # not yet
+    _, log = simulate(model, 400, np.random.default_rng(8), log_games=400)
+    kicks = log[log["event"] == "kickoff"]
+    behind_q4 = (kicks["qtr"] == 4) & (kicks["def_score"] < kicks["off_score"])   # the offence receives
+    assert (kicks.loc[~behind_q4, "onside"] == 0).all() and kicks["onside"].sum() > 40
+    table = G.kickoffs(G._prep(log))
+    assert 0.1 < table["onside kicks"] < 0.35                                     # real 2025: 0.19
+    assert 0.3 < table["kickoffs in the last 5:00 of Q4 from a side behind: onside share"] < 0.75   # 0.46
+    # Without the choice, every kickoff is drawn from all of them, as before phase 9 step 2.
+    _, plain = simulate(dataclasses.replace(model, onside_kick=None), 400, np.random.default_rng(8), log_games=400)
+    kicks = plain[plain["event"] == "kickoff"]
+    early = (kicks["onside"] == 1) & (kicks["qtr"] <= 3)
+    assert early.sum() > 10 and early.sum() > 0.5 * kicks["onside"].sum()
 
 
 @needs_data
@@ -658,10 +689,16 @@ def test_quality_changes_how_a_play_ends_only_part_of_the_time(fitted):
     calm = dataclasses.replace(model, team_sd=0.0, game_sd=0.0, pass_day_sd=0.0, run_day_sd=0.0)
 
     def offence(share, q, seed):
-        # 2,400 games: with shares of 0 catches go about 0.9 yards farther (± 0.06 a run).
+        # 9,600 games, in four lots of 2,400. With shares of 0 catches go about 0.9 yards farther:
+        # 0.90 over twelve seeds of 2,400 games, with an sd of 0.10, which four lots halve (phase 9
+        # step 2; one lot's 0.8 margin failed one seed in six, before and after that step).
         m = dataclasses.replace(calm, swap_complete=share, swap_turnover=share)
-        _, log = simulate(m, 2400, np.random.default_rng(seed), quality=(q, 0.0), log_games=2400)
-        e = log[(log["home_off"] == 1) & log["event"].isin(["pass", "sack", "scramble", "run"])]
+        lots = []
+        for lot in range(4):
+            _, log = simulate(m, 2400, np.random.default_rng(seed + 100 * lot), quality=(q, 0.0), log_games=2400)
+            lots.append(log.loc[(log["home_off"] == 1) & log["event"].isin(["pass", "sack", "scramble", "run"]),
+                                ["event", "complete", "yards", "interception", "fumble_lost"]])
+        e = pd.concat(lots, ignore_index=True)
         passes = e[e["event"] == "pass"]
         lost = ((e["interception"] == 1) | (e["fumble_lost"] == 1)).mean()
         return passes["complete"].mean(), lost, passes.loc[passes["complete"] == 1, "yards"].mean()
@@ -1491,12 +1528,13 @@ def test_team_call_habits_are_read_back_from_simulated_games(fitted):
 @needs_looks
 def test_team_looks_are_read_back_from_simulated_games(fitted):
     """Games simulated with known look habits give them back. Without habits the engine
-    lines up as the league did."""
+    lines up as the league did. (In 600 games a side's rare 13 personnel read back with an sd of
+    0.08 over twelve seeds, and up to 0.18 off; in 1,000 every look was within 0.093 over six.)"""
     from scrimmage import teams as T
     events, model = fitted
     style = {"gun": (0.8, -0.6), "play_action": (0.4, -0.3), "pers_12": (0.6, -0.5), "pers_21": (1.5, -1.0),
              "pers_13": (-1.0, 1.0), "gun_run": (1.0, -0.5), "pers_21_run": (1.5, -1.2), "pers_other_run": (-0.8, 0.6)}
-    _, log = simulate(model, 600, np.random.default_rng(5), quality=(0.0, 0.0), log_games=600, looks=style)
+    _, log = simulate(model, 1000, np.random.default_rng(5), quality=(0.0, 0.0), log_games=1000, looks=style)
     log = log.assign(offence=np.where(log["home_off"] == 1, "A", "B"))
     got = T.team_looks(log, model)
     for name, (a, b) in style.items():

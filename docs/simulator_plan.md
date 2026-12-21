@@ -200,6 +200,7 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Each game moves how each offence's dropbacks end (phase 8 step 2) | 0.608 / 0.576 | 0.575 / 0.568 | 0.603 / 0.600 |
 | Plays take as long as real ones, with their spread (phase 8 step 3) | 0.588 / 0.601 | 0.570 / 0.580 | 0.579 / 0.593 |
 | Each half-season played by a fit without it; the play classifier sees the play before; both logs count flags, the clock after a flag and a snap's yards alike (phase 9 step 1) | 0.586 / 0.594 | 0.565 / 0.573 | 0.569 / 0.576 |
+| The kicking side tries an onside kick where real sides do (phase 9 step 2) | 0.635 / 0.594 | 0.579 / 0.579 | 0.572 / 0.577 |
 
 Phases 4, 6 and 7 didn't change how games play. From phase 5 on each row gives seeds 0
 and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays, and the two
@@ -1120,7 +1121,11 @@ play-by-play files of the 2025–26 replays (`describe`).
     0.19 and 0.16 simulated (seeds 0 and 1), 76% and 74% of the simulated ones in the first
     three quarters and 77% and 79% from a side ahead or tied, against none of the real ones.
     Kicking off in the last five minutes from behind, real teams kicked onside 49% of the
-    time, the engine 2% and 0.3%. Phase 9 step 2.
+    time, the engine 2% and 0.3%. Phase 9 step 2 closed it: the kicking side tries one where
+    real sides do, and none comes before the fourth quarter or from a side ahead or tied.
+    Kicking off in the last five minutes from behind, the engine kicks onside 54% and 51% of
+    the time: it comes to more of those kickoffs, and more where real sides nearly always
+    kick onside (gap 2).
 12. **A relief quarterback throws the starter's plays** (phase 3 step 5). When a player
     leaves, the game plays on as it would have: real teams' other passers gain 6.4 yards a
     pass against their usual quarterback's 7.1.
@@ -9664,9 +9669,77 @@ beyond them goes to the known gaps.
      - Plays 0.569 and 0.576: a play's seconds (0.056 and 0.064), well ahead of the field
        position, the time left in the half, the distance and the play before's yards (0.007 to
        0.017 each).
-2. **Onside kicks** (gap 11). The kicking side tries an onside kick where real teams do, by
-   the score and the time left, and the kick is drawn from real onside kicks or from the
-   others.
+2. **Onside kicks** (gap 11). Done. The kicking side tries an onside kick where real sides do,
+   by the score, the time left and its timeouts, and the kick is drawn from the real onside
+   kicks or from the others.
+   - **What real sides do.** In 2025–26 every onside kick came in the fourth quarter from a
+     side behind: none in 3,798 kickoffs before it (795 of them from a side behind), and none
+     from a side ahead or tied (none in 2024 either). In the fourth quarter, from behind:
+     - down 1 to 8, 0 of 125 kicked onside with more than 5:00 left, 5 of 62 between 5:00
+       and 2:00, and 30 of 36 after;
+     - down 9 to 16, 4 of 51 with more than 5:00 left and 33 of 33 after;
+     - down 17 or more, 14 of 32 with more than 5:00 left, 5 of 11 between 5:00 and 2:00 and
+       0 of 8 after;
+     - in the last 5:00, down 1 to 16: 27 of 27 with no timeouts left, 14 of 18 with one, 14
+       of 29 with two and 13 of 57 with three.
+   - **The engine.** A boosted choice (`models.ONSIDE_LEAF`, on `models.onside_frame`: the
+     quarter, the time left, the kicking side's lead and both sides' timeouts) is fitted on
+     the recent seasons' fourth-quarter kickoffs from a side behind, those the kicks
+     themselves come from, and asked only there (`engine.do_kickoffs`). An onside kick is
+     one of the real onside kicks, any other kickoff one of the others.
+     - Fitted on three of 2025–26's four half-seasons and scored on the fourth (358
+       kickoffs, 91 onside), leaves of at least 20 kicks did about as well as any: log loss
+       0.207 (best 0.202 with 15), against 0.262 with the decisions' usual 40 and 0.568 for one
+       rate for all. Adding 2024's kicks, under other onside rules, didn't help.
+     - Fitted on every kickoff from a side behind in regulation instead, the choice gave the
+       first three quarters a chance of 0.1% to 0.7% each: 2 of 279 onside kicks in 1,200
+       games played by a 2025 fit came there.
+     - Fitted on 2025–26, its chances on those kickoffs average their real shares: 0.087
+       from behind with 15:00 to 5:00 left (real 0.087) and 0.487 in the last 5:00 (real
+       0.487).
+   - **Kickoffs** (`check`, real 2025–26 against seeds 0 and 1):
+
+     | A game | Real | Step 1 | Step 2 |
+     |-|-:|-:|-:|
+     | Kickoffs | 10.35 | 10.21 / 10.16 | 10.07 / 10.15 |
+     | Onside kicks | 0.190 | 0.194 / 0.157 | 0.177 / 0.165 |
+     | – share in the first three quarters | 0 | 0.76 / 0.74 | 0 / 0 |
+     | – share from a side ahead or tied | 0 | 0.77 / 0.79 | 0 / 0 |
+     | – share in the last 5:00 | 0.80 | 0.08 / 0.12 | 0.87 / 0.87 |
+     | – share the kicking side kept | 0.088 | 0.113 / 0.113 | 0.047 / 0.108 |
+     | Kickoffs in the last 5:00 from a side behind: onside share | 0.49 | 0.02 / 0.003 | 0.54 / 0.51 |
+
+   - **What's left: the situations.** The engine has more kickoffs from behind in the last
+     minutes than real games, and more of them where real sides nearly always kick onside.
+     Played by the 2025–26 fit (2,000 games), it had 0.331 kickoffs a game from behind in
+     the last 5:00 against 0.312, 0.086 down 9 to 16 against 0.069. So the choice's chance
+     there averages 0.571 against real situations' 0.487, and it kicks 0.183 onside kicks a
+     game there against 0.152. With 15:00 to 5:00 left it kicks 0.033 against 0.037, with
+     fewer kickoffs from 17 or more behind (0.046 against 0.067). That is how games come to
+     the last minutes (gap 2, step 4).
+   - **The classifiers.** Games 0.635 and 0.594, drives 0.579 and 0.579, plays 0.572 and
+     0.577 (step 1: 0.586 and 0.594, 0.565 and 0.573, 0.569 and 0.576). Seed 0's games moved
+     with the random draws, not the onside kicks: with one fit (in sample) and four seeds
+     each, games read 0.610 with the choice and 0.612 without it, and drives 0.573 and
+     0.574, where one engine's four seeds ran from 0.58 to 0.65 for games. So two seeds
+     understate the games classifier's noise; where a step's two seeds disagree, it is
+     compared with and without the change on four seeds of one fit. What gives games away is
+     much as at step 1: timeouts and snaps in the last two minutes (timeouts 3.94 and 4.06
+     against 4.44), plays, flags, the margin and the pass rate. Points: 44.5 and 45.1 (step 1
+     45.0 and 44.7, real 46.1).
+   - **Tests.** `test_onside_kicks_come_where_real_sides_try_them`. The look read-back
+     (`test_team_looks_are_read_back_from_simulated_games`) plays 1,000 games where it played
+     600. Its rare 13 personnel read back with an sd of 0.08 over twelve seeds either side of
+     this step, up to 0.18 off, and the step's draws took seed 5 to 0.153 against a tolerance
+     of 0.15; in 1,000 games every look was within 0.093 over six seeds. And
+     `test_quality_changes_how_a_play_ends_only_part_of_the_time` plays each of its offences
+     in four lots of 2,400 games where it played one. With shares of 0 a strong offence's
+     catches went 0.90 yards farther over twelve seeds of one lot, with an sd of 0.10, so its
+     margin of 0.8 failed one seed in six, before this step and after; with four lots, 0.86.
+   - Not run: `teams`, `players`, `describe` and the walk-forward. The step takes away the
+     0.12 to 0.15 onside kicks a game the engine kicked in the first three quarters and
+     kicks about as many in the last minutes. Nothing those measure turns on it beyond
+     points, which moved within noise, and step 7 runs the walk-forward.
 3. **Penalties** (gap 4). As many flags as real games have, season by season, and crews whose
    flag rates differ as real crews' do. The snap after a flag is played on the clock the real
    rule gives it, as step 1 now logs it (gap 10).

@@ -944,13 +944,13 @@ CHOICES = ("huddle", "hurry", "spike", "timeout")
 HUDDLE, HURRY, SPIKE, TIMEOUT = range(len(CHOICES))
 
 
-def fit_boosted(x: np.ndarray, y: np.ndarray, seed: int = 0, iters: int = 60, leaves: int = 31):
+def fit_boosted(x: np.ndarray, y: np.ndarray, seed: int = 0, iters: int = 60, leaves: int = 31, min_leaf: int = 40):
     """Gradient-boosted trees for a decision. The engine asks these after nearly every play,
     so the size is kept down: 60 rounds of 31 leaves predict as well on later seasons as 120
-    of 15, in about 60% of the time."""
+    of 15, in about 60% of the time. `min_leaf`: the fewest rows in a leaf."""
     from sklearn.ensemble import HistGradientBoostingClassifier
-    model = HistGradientBoostingClassifier(max_iter=iters, learning_rate=0.12, max_leaf_nodes=leaves, min_samples_leaf=40,
-                                           l2_regularization=1.0, random_state=seed)
+    model = HistGradientBoostingClassifier(max_iter=iters, learning_rate=0.12, max_leaf_nodes=leaves,
+                                           min_samples_leaf=min_leaf, l2_regularization=1.0, random_state=seed)
     model.fit(x, y)
     return model
 
@@ -959,6 +959,29 @@ def boosted_prob(model, x: np.ndarray) -> np.ndarray:
     if len(x) == 0:
         return np.zeros(0)
     return model.predict_proba(x)[:, 1]
+
+
+# Onside kicks (phase 9 step 2). Real sides kicked onside only in the fourth quarter and only
+# when behind: none of 2024-26's kickoffs from a side ahead or tied was one, nor any before the
+# fourth quarter (2025-26: 0 of 795 from a side behind). A boosted model fitted on all of
+# 2025-26's kickoffs from a side behind in regulation gave each of those a chance of 0.1% to
+# 0.7%: 2 of 279 onside kicks in 1,200 games played by a 2025 fit came in the first half or
+# the third quarter. So the choice is asked only where the kicking side is behind in the
+# fourth quarter, and fitted on those kickoffs of the recent seasons (the kicks themselves
+# come from the same seasons). It turns on the scores needed, the time left and the kicking
+# side's timeouts: in 2025-26's last 5:00, down 9 to 16, 33 of 33 kicked onside; down 1 to 8,
+# 5 of 62 between 5:00 and 2:00 and 30 of 36 after; down 1 to 16 with no timeouts left, 27 of
+# 27, and with three, 13 of 57. Fitted on three of 2025-26's four half-seasons and scored on
+# the fourth (358 kickoffs, 91 onside), leaves of at least ONSIDE_LEAF kicks did about as well
+# as any (log loss 0.207, best 0.202 with 15; 0.262 with 40, and 0.568 for one rate for all),
+# and 2024's kicks, under other onside rules, added nothing.
+ONSIDE_LEAF = 20
+
+
+def onside_frame(qtr, half_sec, game_sec, lead, own_to, opp_to) -> np.ndarray:
+    """The onside choice's inputs: decision_frame from the kicking side's point of view
+    (`lead` is its score less the receiving side's; `own_to`, its timeouts left)."""
+    return decision_frame(qtr, half_sec, game_sec, lead, own_to, opp_to, STOPPED, 0, 0, 0)
 
 
 # Fourth down.
@@ -1224,6 +1247,11 @@ class GameModel:
     # Chance a play goes at least x yards (models.gain_survival), for dropbacks (row 0) and
     # runs (row 1); empty: touchdowns score wherever they are drawn.
     tail: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    # Boosted, on onside_frame: the kicking side tries an onside kick, asked where it is behind
+    # in the fourth quarter (ONSIDE_LEAF); the kick is then drawn from the real onside kicks, and
+    # otherwise from the others. None: every kickoff is drawn from all of them (models fitted
+    # before phase 9 step 2).
+    onside_kick: object = None
     # Spread of each offence's quality from game to game around what its line says (team_sd),
     # and of a shift both offences share (game_sd). See TEAM_SD.
     team_sd: float = 0.0
@@ -1837,6 +1865,17 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                 "recovered": kept.to_numpy(), "seconds": ko["elapsed"].fillna(0).clip(0, 15).to_numpy(float),
                 "penalty": ko["penalty"].to_numpy(np.int8), "pen_yards": ko["pen_yards"].fillna(0).to_numpy(np.int16),
                 "source": ko.index.to_numpy(np.int64), "onside": onside.to_numpy(np.int8)}
+    # Whether the kicking side tries an onside kick (ONSIDE_LEAF), on every fourth-quarter kickoff
+    # of the recent seasons from a side behind, those that ended the game included.
+    behind = e[(e["event"] == "kickoff") & e["season"].isin(recent_seasons) & (e["qtr"] == 4)
+               & (e["def_score"] < e["off_score"])]
+    tried = (behind["onside"].fillna(0) if "onside" in behind else pd.Series(0, index=behind.index)).to_numpy(int)
+    onside_kick = None
+    if 0 < tried.sum() < len(tried) and kickoffs["onside"].any() and not kickoffs["onside"].all():
+        x = onside_frame(behind["qtr"], behind["half_sec"], behind["game_sec"], behind["def_score"] - behind["off_score"],
+                         behind["def_to"], behind["off_to"])
+        onside_kick = fit_boosted(x, tried, seed, min_leaf=ONSIDE_LEAF)
+    log_fn(f"onside kicks: {int(tried.sum())} of {len(tried)} fourth-quarter kickoffs from a side behind")
 
     # Tries after touchdowns.
     pats = e[e["event"].isin(["extra_point", "two_point"]) & e["season"].isin(recent_seasons)]
@@ -2028,7 +2067,8 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     summary = {"games": int(log["game"].nunique()), "plays": int(rp.sum()), "seasons": [int(s) for s in seasons],
                "pass_rate": float((calls["event"] != "run").mean()), "penalty_rate": penalty_rate}
     return GameModel(pass_model=pass_model, pass_shift=pass_shift, fg_w=fg_w, plays=plays, hail=hail,
-                     penalties=penalties, penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs, xp_rate=xp_rate,
+                     penalties=penalties, penalty_rate=penalty_rate, punts=punts, kickoffs=kickoffs,
+                     onside_kick=onside_kick, xp_rate=xp_rate,
                      two_point_rate=two_point_rate, two_point=two_point, timeout_def=timeout_def, choice=choice,
                      kneel=kneel, last_kick=last_kick, fourth=fourth, tempo=tempo, restart=restart, spike_wait=spike_wait, partial=partial,
                      quarter_end=quarter_end, half_end=half_end, tail=tail, team_sd=TEAM_SD, game_sd=GAME_SD, plan_sd=PLAN_SD,
