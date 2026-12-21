@@ -142,7 +142,7 @@ go together, and has a classifier tell real lineups from simulated ones. Then it
 fields' payout lines on the week's real points and on simulated slates, and grades the
 user's entries and a sample of real lineups against each (see phase 6).
 
-`ffsim replay` puts every simulator to the test that counts (phase 7, `ffsim/replay.py`). For
+`ffsim replay` tests every simulator on real contests (phase 7, `ffsim/replay.py`). For
 each played week with ETR's projections kept, each simulator simulates the slate from what was
 known before the week and grades lineups as the weekly run does. Each lineup's real finish
 then scores the grades: real lineups where the contest's final standings are kept, and lineups
@@ -150,7 +150,8 @@ drawn from the weekly run's field. It reports each simulator's top fifth and top
 they finished in the top 1%, and their ROI), the log score of its top-1% and cash chances
 against a constant chance, and where two simulators disagree (see phase 7). `ffsim verdict`
 takes phase 7's rule on the replays and the walk-forward on ETR's slates: it put Scrimmage in
-the usual weekly run.
+the usual weekly run. Neither sees how real the games look, and from phase 9 on they don't
+decide what goes into the engine.
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -191,6 +192,16 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Late waits by the seconds left, trailers who snap again, the QualityMap's habits as teams are replayed (phase 2 step 15) | 0.61 ± 0.03 | 0.57 | 0.60 |
 | Offences that need the clock stopped in a half's last minute throw deeper and get out of bounds (phase 2 step 16) | 0.61 ± 0.03 | 0.57 | 0.60 |
 | Each offence's sacks on the day: its sack habit swings by a draw of its own; the late windows count whole seconds (phase 3 step 6) | 0.60 ± 0.03 | 0.57 | 0.61 |
+| Kicks and turnovers hand over the right spot (phase 5 step 5; seeds 0 / 1 from here on) | 0.591 / 0.639 | 0.571 / 0.573 | 0.595 / 0.604 |
+| The engine as phase 8 found it (phase 8 step 1) | 0.574 / 0.579 | 0.574 / 0.579 | 0.599 / 0.604 |
+| Each game moves how each offence's dropbacks end (phase 8 step 2) | 0.608 / 0.576 | 0.575 / 0.568 | 0.603 / 0.600 |
+| Plays take as long as real ones, with their spread (phase 8 step 3) | 0.588 / 0.601 | 0.570 / 0.580 | 0.579 / 0.593 |
+
+Phases 4, 6 and 7 didn't change how games play. From phase 5 on each row gives seeds 0
+and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays, and the two
+seeds of one engine have differed by up to 0.05 for games. Every row so far fits on
+2021–26, the seasons it replays included, and takes each team's habits from the season
+it replays (phase 9 step 1 changes that).
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 930 real team-games:
@@ -1082,6 +1093,34 @@ play-by-play files of the 2025–26 replays (`describe`).
     has it, or having `check` read simulated games from their files as `describe` does, would
     take them out. Pricing field goals at the spot + 18 changes how games play: about 0.1
     points a game.
+11. **Onside kicks at any time** (found on 21 December, when the work so far was read
+    back against the goal). Every kickoff is drawn from one pool of the newest seasons'
+    kicks, whatever the score or the clock (`engine.py`, `do_kickoffs`). In a simulated 2025
+    season (544 games, phase 5 step 5's files), 66 of the 95 onside kicks came in the first
+    three quarters and 72 from a side ahead or tied. All 52 of real 2025's came in the
+    fourth quarter from the side behind, 41 of them in the last five minutes. So a game
+    late and close has no onside kick of its own to draw on (gap 2). Phase 9 step 2.
+12. **A relief quarterback throws the starter's plays** (phase 3 step 5). When a player
+    leaves, the game plays on as it would have: real teams' other passers gain 6.4 yards a
+    pass against their usual quarterback's 7.1.
+13. **Slates rescaled after the games** (phase 4 steps 2 to 4). On a slate with
+    projections, each player's points are scaled to their projection after the games are
+    played (`slates.centre_points`), and each team's quarterbacks, backs, receivers and
+    tight ends then move up or down together by a draw of their own (`slates.team_draw`).
+    So a slate's points are not its games':
+    - On 20 December's slate ETR's projections for skill players totalled 7.3% more than
+      the engine's own averages. The median player was scaled by 1.06 and 46% by more than
+      10%.
+    - Tampa Bay's skill players were scaled by 1.37 while Tampa Bay's simulated points
+      stayed on its line (24.5). A quarterback's passing and their receivers' catches are
+      scaled apart (Tampa Bay's quarterback by 1.22, its receivers by 1.32 to 1.39).
+    - The slate measures can't see the plays for it: players' CRPS on the walk-forward has
+      read 3.328 at every step since phase 4 step 2, and the default simulator, which plays
+      no plays, scores as Scrimmage does on ETR's weeks (2.868 against 2.867, phase 7 step
+      4). Phase 4 step 4 found that keeping each team's total as the engine plays it scores
+      as well on ETR's weeks (power 0: CRPS 2.862 against 2.861).
+
+    Phase 9 step 6.
 
 ## Plan
 
@@ -9446,15 +9485,92 @@ measure shows beyond them goes to the known gaps.
      2 inside the rule's 10. With the long tail, 2 of its 878 plays took longer than that and
      left less than 10 seconds, so in that test each play takes its average
      (`DURATION_LOG_SD` 0). The full suite passes (311 tests).
-4. **The weakest offences.** An edge is clipped at ±0.95, so the engine can't hold a team much
-   below 16 points: teams whose lines imply 16 or fewer score 1.5 points over them in replays
-   (real ones 0.2 under, ± 0.7), and the defences facing them score less than real ones for it
-   (gap 5). The options, from gap 5: a strength that shows in more of how plays turn out, so
-   that a unit of edge is worth more; or a third play drawn for edges beyond the clip.
-5. **The verdict again.** With steps 2 to 4 in, the walk-forward on ETR's weeks (10 to the last
-   played) and the contest replays are played again with the new engine, and phase 7's rule
-   (`ffsim verdict`) says whether the usual run changes. If it does, `WEEK_ENGINES["usual"]`
-   changes with it.
+4. **The weakest offences.** Moved to phase 9 (its step 5). An edge is clipped at ±0.95, so
+   the engine can't hold a team much below 16 points: teams whose lines imply 16 or fewer score
+   1.5 points over them in replays (real ones 0.2 under, ± 0.7), and the defences facing them
+   score less than real ones for it (gap 5). The options, from gap 5: a strength that shows in
+   more of how plays turn out, so that a unit of edge is worth more; or a third play drawn for
+   edges beyond the clip.
+5. **The verdict again.** Moved to phase 9 (its step 7). With steps 2 to 4 in, the
+   walk-forward on ETR's weeks (10 to the last played) and the contest replays are played
+   again with the new engine, and phase 7's rule (`ffsim verdict`) says whether the usual run
+   changes. If it does, `WEEK_ENGINES["usual"]` changes with it.
+
+Phase 8 stops at step 3: on 21 December the work so far was read back against the goal, and
+what gives games away comes first (phase 9).
+
+### Phase 9: the gaps that give games away
+
+From phase 3 on, Scrimmage was judged more and more by lineups:
+- A miss got a step of its own only if it clearly changed players' DraftKings points (phases
+  3 and 4), and the known gaps were put off for not moving points ("it moves flags, not
+  scoring", gap 4).
+- Phase 7's rule, which put Scrimmage in the usual weekly run, scores lineups only, and phase
+  8 kept `check` as a guard.
+- On slates, each player's points are scaled to their projection after the games are played
+  (gap 13), so the slate measures can't see the plays.
+
+Meanwhile `check` has read about 0.60 for games, 0.57 for drives and 0.60 for plays since
+phase 2 step 14, and what gives the games away has stayed the same: plays, penalties,
+timeouts late in a half, a play's seconds, yards a play. This phase goes back to the goal:
+games that can't be told from real ones, and slates whose points are their games'.
+
+What's there already:
+- `check` fits on 2021–26, the 2025–26 seasons it replays included, and takes each team's
+  habits from the season it replays: about 30% of the plays it draws from are the test
+  seasons' own, and the habits know how the season went. `teams` and `players` replay each
+  half-season with the habits of the other half, but fit on every season too.
+- At phase 8 step 3 (seeds 0 and 1):
+  - games score 0.588 and 0.601, given away most by penalties (12.0 and 12.1 a game against
+    13.2), yards a play, timeouts in the last two minutes and the margin;
+  - drives 0.570 and 0.580;
+  - plays 0.579 and 0.593, with a play's seconds still giving them away most (by 0.043 and
+    0.058).
+- The known gaps, biggest first, with three found on 21 December (11 to 13).
+
+Measured with `check` out of sample (step 1), on seeds 0 and 1:
+- Each half of each test season (its even or odd weeks) is played by models fitted on every
+  other game. Its own season's other half stands in for the newest kickoffs, pace and
+  pass-or-run calls, and the teams' habits are measured on that other half, as `teams` and
+  `players` replay.
+- Its known-gaps report counts kickoffs (onside kicks by quarter and score) and flags too, and
+  the play classifier also sees the play before each one in the drive.
+
+`teams`, `players` and `describe` run where a step changes what they measure. The walk-forward
+(every week from 2023 on, and ETR's weeks) runs where a step changes slates, and at step 7.
+
+A change goes in if it closes its misses without opening others, and `check`'s classifiers
+are no worse than step 1's baseline beyond noise (the spread of the two seeds). A change that
+goes in reaches the weekly run's Scrimmage set with it. Lineups don't decide here: phase 7's
+rule is taken again at step 7 and says only whether the usual run changes. The phase has
+seven steps, fixed now; phase 8's steps 4 and 5 are its steps 5 and 7. What the measure shows
+beyond them goes to the known gaps.
+
+1. **The measure.** `check` out of sample, its known-gaps report with kickoffs and flags, the
+   play classifier with the play before, and the baseline on seeds 0 and 1.
+2. **Onside kicks** (gap 11). The kicking side tries an onside kick where real teams do, by
+   the score and the time left, and the kick is drawn from real onside kicks or from the
+   others.
+3. **Penalties** (gap 4). As many flags as real games have, season by season, and crews whose
+   flag rates differ as real crews' do.
+4. **The last minutes, and plays a game** (gaps 1 and 2).
+   - Defences call their late timeouts as real ones do, and a defence two scores down stops
+     the clock where real ones do (the rule waiting on gap 1).
+   - Each season plays at its own pace: 2025 and 2026 share one pool now, and 2025 runs 2.1
+     plays a game over.
+5. **Strength from real scoring** (gap 5; phase 8 step 4).
+   - The line sets which team is stronger and by how much, and real scoring sets the level.
+     So offences play at real completion, yards-a-pass and interception rates, not
+     handicapped down to the lines' points.
+   - Teams whose lines imply 16 points or fewer are held to them.
+6. **Slates from the plays** (gap 13). A slate's points are its games' plays.
+   - ETR's projections go in through each player's share of the ball, as now, and each
+     team's total stays the engine's.
+   - The team draw is sized again with the engine's own passing days (phase 8 step 2).
+7. **The verdict again** (phase 8 step 5). With steps 2 to 6 in, run `check`, `teams` and
+   `players`, then the walk-forward on every week from 2023 on and on ETR's weeks, and the
+   contest replays. Phase 7's rule (`ffsim verdict`) says whether the usual run changes, and
+   `WEEK_ENGINES["usual"]` changes with it.
 
 ## Data
 
