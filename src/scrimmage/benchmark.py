@@ -16,6 +16,14 @@ from .log import RUNNING, SCRIMMAGE, SNAPS, drives
 RUSH_OR_PASS = ["pass", "sack", "scramble", "run"]
 
 
+def play_yards(log: pd.DataFrame) -> pd.Series:
+    """Each event's own yards, as the official play-by-play counts them: a real log's `yards`,
+    and a simulated snap's `own_yards` (its `yards` run on through a flag after the play)."""
+    if "own_yards" not in log:
+        return log["yards"]
+    return log["own_yards"].where(log["own_yards"].notna(), log["yards"])
+
+
 def team_points(log: pd.DataFrame) -> pd.DataFrame:
     """Points scored by the home and away team in each game, by half."""
     e = log
@@ -42,6 +50,7 @@ def game_features(log: pd.DataFrame) -> pd.DataFrame:
     e = log
     g = e.groupby("game")
     scrim = e[e["event"].isin(RUSH_OR_PASS)]
+    scrim = scrim.assign(yards=play_yards(scrim))
     sg = scrim.groupby("game")
     pts = team_points(e)
     dr = drives(e)
@@ -96,8 +105,19 @@ def drive_features(log: pd.DataFrame) -> pd.DataFrame:
 
 def play_features(log: pd.DataFrame) -> pd.DataFrame:
     """One row per scrimmage play, indexed by its game: the situation, the call, what
-    happened, the clock."""
-    e = log[log["event"].isin(SCRIMMAGE + ["punt", "field_goal"])].copy()
+    happened, the clock, and the play before it in the drive (its kind, yards and whether it
+    moved the chains; none at a drive's first play)."""
+    e = log[log["event"].isin(SCRIMMAGE + ["punt", "field_goal"])]
+    e = (e.sort_values(["game", "seq"], kind="stable") if "seq" in e else e).copy()
+    e["yards"] = play_yards(e)
+    prev = e.groupby("game", sort=False).shift(1)
+    half = np.minimum((e["qtr"].to_numpy(float) + 1) // 2, 3)
+    same = ((prev["home_off"].to_numpy(float) == e["home_off"].to_numpy(float))
+            & (np.minimum((prev["qtr"].to_numpy(float) + 1) // 2, 3) == half)
+            & prev["event"].isin(SCRIMMAGE).to_numpy() & (prev["touchdown"].to_numpy(float) != 1))
+    kind = np.select([prev["event"] == "run", (prev["event"] == "pass") & (prev["complete"] == 1),
+                      prev["event"] == "pass", prev["event"] == "sack", prev["event"] == "scramble"],
+                     [0, 1, 2, 3, 4], 5).astype(float)
     out = pd.DataFrame({
         "qtr": e["qtr"], "half_sec": e["half_sec"], "down": e["down"], "togo": e["togo"], "yl": e["yl"],
         "score_diff": e["off_score"] - e["def_score"], "off_to": e["off_to"], "def_to": e["def_to"],
@@ -107,6 +127,9 @@ def play_features(log: pd.DataFrame) -> pd.DataFrame:
     })
     for ev in ("pass", "sack", "scramble", "run", "kneel", "spike", "punt", "field_goal"):
         out[f"is_{ev}"] = (e["event"] == ev).astype(int).to_numpy()
+    out["prev_kind"] = np.where(same, kind, np.nan)
+    out["prev_yards"] = np.where(same, prev["yards"].to_numpy(float), np.nan)
+    out["prev_first_down"] = np.where(same, prev["first_down"].to_numpy(float), np.nan)
     out.index = pd.Index(e["game"].to_numpy(), name="game")
     return out
 

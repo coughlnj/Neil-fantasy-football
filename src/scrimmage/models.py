@@ -1199,7 +1199,7 @@ class GameModel:
     penalties: Pool              # flags that wipe out the snap
     penalty_rate: float
     punts: Pool                  # by field position of the punt
-    kickoffs: dict               # arrays: start (receiving team's yards to goal), return_td, recovered, seconds
+    kickoffs: dict  # arrays: start (yards to goal), return_td, recovered, seconds, penalty, pen_yards, source, onside
     xp_rate: float
     two_point_rate: float
     two_point: object            # boosted: go for two after a touchdown
@@ -1823,6 +1823,7 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     punts = build_pool(zone, 5, {"next_yl": punted["next_yl"].fillna(75).to_numpy(float), "return_td": returned.to_numpy(),
                                  "seconds": punted["elapsed"].fillna(9).clip(0, 25).to_numpy(float),
                                  "penalty": punted["penalty"].to_numpy(np.int8),
+                                 "pen_yards": punted["pen_yards"].fillna(0).to_numpy(np.int16),
                                  "source": punted.index.to_numpy(np.int64)})
 
     # Kickoffs under the current rules: where the receiving team starts.
@@ -1831,9 +1832,11 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     kept = (ko["next_home_off"] != ko["home_off"]) & ~rec_td        # the kicking team has the ball next
     ok = rec_td | (ko["next_yl"].notna() & ko["next_play"].isin(SNAPPED))     # not one that ended a half
     ko, rec_td, kept = ko[ok], rec_td[ok], kept[ok]
+    onside = ko["onside"].fillna(0) if "onside" in ko else pd.Series(0, index=ko.index)
     kickoffs = {"start": ko["next_yl"].fillna(65).to_numpy(float), "return_td": rec_td.to_numpy(),
                 "recovered": kept.to_numpy(), "seconds": ko["elapsed"].fillna(0).clip(0, 15).to_numpy(float),
-                "penalty": ko["penalty"].to_numpy(np.int8), "source": ko.index.to_numpy(np.int64)}
+                "penalty": ko["penalty"].to_numpy(np.int8), "pen_yards": ko["pen_yards"].fillna(0).to_numpy(np.int16),
+                "source": ko.index.to_numpy(np.int64), "onside": onside.to_numpy(np.int8)}
 
     # Tries after touchdowns.
     pats = e[e["event"].isin(["extra_point", "two_point"]) & e["season"].isin(recent_seasons)]

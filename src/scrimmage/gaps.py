@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from . import models as M
-from .benchmark import RUSH_OR_PASS, team_points
+from .benchmark import RUSH_OR_PASS, play_yards, team_points
 from .log import RESTART, RUNNING, SCRIMMAGE, STOPPED, drives
 
 DROPBACKS = ["pass", "sack", "scramble"]
@@ -26,7 +26,7 @@ def _prep(log: pd.DataFrame) -> pd.DataFrame:
     e["next_off"] = nxt["home_off"].where(same_q)
     e["after"] = nxt["clock_before"].where(same_q)       # how the clock stood going into the next event
     e["last_in_q"] = ~same_q
-    e["ends_at"] = e["clock"] - M.play_duration(e["event"], e["yards"], e["complete"])
+    e["ends_at"] = e["clock"] - M.play_duration(e["event"], play_yards(e), e["complete"])
     e["window"] = M.tempo_window(e["qtr"], e["half_sec"] - (e["clock"] - e["ends_at"]),
                                  e["game_sec"] - (e["clock"] - e["ends_at"]) * (e["qtr"] <= 4))
     return e
@@ -120,7 +120,7 @@ def offence(e: pd.DataFrame) -> pd.Series:
     out["completion rate (Q1-Q3, within 8)"] = passes["complete"].mean()
     out["interceptions per attempt"] = passes["interception"].mean()
     out["sacks per dropback"] = (neutral["event"] == "sack").mean()
-    out["yards per attempt"] = passes["yards"].mean()
+    out["yards per attempt"] = play_yards(passes).mean()
     deep = e[e["event"].isin(RUSH_OR_PASS) & (e["yl"] >= 95)]
     out["inside own 5: sacks per snap"] = (deep["event"] == "sack").mean() if len(deep) else np.nan
     out["inside own 5: safeties per snap"] = deep["safety"].mean() if len(deep) else np.nan
@@ -180,9 +180,67 @@ def endings(e: pd.DataFrame) -> pd.Series:
     return pd.Series(out)
 
 
+def _season(e: pd.DataFrame) -> pd.Series:
+    """Each event's season: the log's own, or the one its game's id starts with (replayed games
+    are named '<game id>#<rep>'); NaN where neither says (`simulate` numbers its games)."""
+    if "season" in e and e["season"].notna().all():
+        return e["season"].astype(int)
+    year = e["game"].astype(str).str.extract(r"^((?:19|20)\d\d)_", expand=False)
+    return pd.to_numeric(year, errors="coerce")
+
+
+def kickoffs(e: pd.DataFrame) -> pd.Series:
+    """Per game: kickoffs and onside kicks, when onside kicks come (by the quarter, the clock and
+    the kicking side's score), and how often the kicking side keeps the ball. A kickoff's offence
+    is the side receiving it."""
+    n = _games(e)
+    k = e[e["event"] == "kickoff"]
+    onside = k["onside"] == 1 if "onside" in k else pd.Series(False, index=k.index)
+    o = k[onside]
+    lead = o["def_score"] - o["off_score"]
+    out = {"kickoffs": len(k) / n, "onside kicks": len(o) / n}
+    some = len(o) > 0
+    out["  share in Q1-Q3"] = (o["qtr"] <= 3).mean() if some else np.nan
+    out["  share from a side ahead or tied"] = (lead >= 0).mean() if some else np.nan
+    out["  share in the last 5:00 of Q4"] = ((o["qtr"] == 4) & (o["game_sec"] <= 300)).mean() if some else np.nan
+    out["  share the kicking side kept"] = (o["next_off"].notna() & (o["next_off"] != o["home_off"])).mean() \
+        if some else np.nan
+    behind = (k["qtr"] == 4) & (k["game_sec"] <= 300) & (k["def_score"] < k["off_score"])
+    out["kickoffs in the last 5:00 of Q4 from a side behind: onside share"] = (
+        onside[behind].mean() if behind.any() else np.nan)
+    return pd.Series(out)
+
+
+def flags(e: pd.DataFrame) -> pd.Series:
+    """Per game: flags (rows with a penalty), by kind, by the side flagged and by season, and how
+    the two teams' flags in a game go together (as a crew's own rate would move both). A flag that wipes
+    out a kick is a real row of its own ('other'); a kickoff's offence is the receiving side."""
+    n = _games(e)
+    f = e[e["penalty"] == 1]
+    wiped = f["event"] == "penalty"
+    out = {"flags": len(f) / n,
+           "  wiping out a scrimmage snap": wiped.sum() / n,
+           "    of those, before the snap": (wiped & (f["pre_snap"] == 1)).sum() / n if "pre_snap" in f else np.nan,
+           "  on a scrimmage play that counts": f["event"].isin(SCRIMMAGE).sum() / n,
+           "  on kicks and tries, or wiping one out": (~f["event"].isin(SCRIMMAGE + ["penalty"])).sum() / n,
+           "  against the offence": (f["pen_yards"] < 0).sum() / n,
+           "  against the defence": (f["pen_yards"] > 0).sum() / n}
+    season = _season(e)
+    for s in sorted(season.dropna().unique()):
+        out[f"  in {int(s)}"] = (season.loc[f.index] == s).sum() / max(e.loc[season == s, "game"].nunique(), 1)
+    sided = f[f["pen_yards"] != 0]
+    on_home = (sided["pen_yards"] < 0) == (sided["home_off"] == 1)
+    per = pd.DataFrame({"home": on_home.astype(int), "away": (~on_home).astype(int)}).groupby(sided["game"]).sum()
+    per = per.reindex(e["game"].unique(), fill_value=0)
+    out["the two teams' flags in a game: correlation"] = (
+        np.corrcoef(per["home"], per["away"])[0, 1] if len(per) > 2 else np.nan)
+    out["flags against both teams in a game: sd"] = (per["home"] + per["away"]).std()
+    return pd.Series(out)
+
+
 SECTIONS = (("plays and the clock", plays_and_clock), ("timeouts", timeouts),
             ("late in halves", late_game), ("offence and final scores", offence), ("looks", looks),
-            ("how dropbacks end", endings))
+            ("how dropbacks end", endings), ("kickoffs", kickoffs), ("flags", flags))
 
 
 def report(real: pd.DataFrame, sim: pd.DataFrame) -> dict[str, pd.DataFrame]:

@@ -119,12 +119,16 @@ def events_from_pbp(p: pd.DataFrame) -> pd.DataFrame:
         "fumble_lost": p["fumble_lost"].fillna(0), "touchdown": scored_by_off.astype(int),
         "def_td": ((p["touchdown"] == 1) & (p["td_team"] == p["defteam"])).astype(int),
         "safety": p["safety"].fillna(0), "oob": p["out_of_bounds"].fillna(0), "first_down": p["first_down"].fillna(0),
-        "penalty": p["penalty"].fillna(0), "pen_yards": np.where(p["penalty"] == 1, pen_signed, 0),
+        # Every no-play row is a flag: nflverse leaves offsetting and declined ones unmarked.
+        "penalty": np.where(event == "penalty", 1, p["penalty"].fillna(0)),
+        "pen_yards": np.where(p["penalty"] == 1, pen_signed, 0),
         "fg_made": (p["field_goal_result"] == "made").astype(int), "kick_distance": p["kick_distance"],
         "xp_good": (p["extra_point_result"] == "good").astype(int),
         "two_pt_good": (p["two_point_conv_result"] == "success").astype(int),
         "no_huddle": p["no_huddle"].fillna(0), "shotgun": p["shotgun"].fillna(0), "air_yards": p["air_yards"],
         "touchback": p["touchback"].fillna(0),
+        "onside": ((event == "kickoff")
+                   & p["desc"].str.contains("onside", case=False).fillna(False).to_numpy()).astype(int),
         "target": ((event == "pass") & p["receiver_player_id"].notna().to_numpy()).astype(int),
         "pre_snap": ((event == "penalty") & p["desc"].str.match(PRE_SNAP).fillna(False).to_numpy()).astype(int),
     })

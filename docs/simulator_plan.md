@@ -24,7 +24,10 @@ its own.
 
 ```
 pip install -e ".[dev,sim]"
-python -m scrimmage check                    # fit, replay 2025-26, report (several minutes)
+python -m scrimmage check                    # each half of 2025-26 played by a fit without it,
+                                             # then the report (about 12 minutes; phase 9)
+python -m scrimmage check --in-sample        # as before phase 9: one fit on every season
+                                             # (about 6 minutes)
 python -m scrimmage teams                    # team habits, real against simulated (about 3 minutes)
 python -m scrimmage players                  # players by role (about 4 minutes)
 python -m scrimmage players --seed 0 1 2 3   # the same over four seeds, with how players' points
@@ -196,12 +199,14 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | The engine as phase 8 found it (phase 8 step 1) | 0.574 / 0.579 | 0.574 / 0.579 | 0.599 / 0.604 |
 | Each game moves how each offence's dropbacks end (phase 8 step 2) | 0.608 / 0.576 | 0.575 / 0.568 | 0.603 / 0.600 |
 | Plays take as long as real ones, with their spread (phase 8 step 3) | 0.588 / 0.601 | 0.570 / 0.580 | 0.579 / 0.593 |
+| Each half-season played by a fit without it; the play classifier sees the play before; both logs count flags, the clock after a flag and a snap's yards alike (phase 9 step 1) | 0.586 / 0.594 | 0.565 / 0.573 | 0.569 / 0.576 |
 
 Phases 4, 6 and 7 didn't change how games play. From phase 5 on each row gives seeds 0
 and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays, and the two
-seeds of one engine have differed by up to 0.05 for games. Every row so far fits on
-2021–26, the seasons it replays included, and takes each team's habits from the season
-it replays (phase 9 step 1 changes that).
+seeds of one engine have differed by up to 0.05 for games. The rows before phase 9 fit
+on 2021–26, the seasons they replay included, and take each team's habits from the season
+they replay. From phase 9 step 1 on, each half of a season is replayed by a fit on every
+other game, with each team's habits from the season's other half.
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 930 real team-games:
@@ -921,7 +926,12 @@ play-by-play files of the 2025–26 replays (`describe`).
    scrimmage plays the two teams' flag counts in a game correlate +0.10 in real games
    and +0.05 in the engine. Officiating crews' flag rates differ by about 10% (sd),
    which would explain most of that. Step 7 measured this but added no crew factor: it
-   moves flags, not scoring.
+   moves flags, not scoring. Since phase 9 step 1 both logs count offsetting and declined
+   flags, and `check`'s known-gaps report counts flags by kind, side and season: 13.35 a game
+   in 2025–26 against 12.2 and 12.1 (seeds 0 and 1), 12.9 in 2025 and 13.9 in 2026 against
+   about 12.2 in each, and 2.33 on kicks and tries or on rows that wipe one out against 1.7.
+   Counting every flag, the two teams' in a game correlate +0.18 in real games and −0.01 and
+   +0.05 in the engine. Phase 9 step 3.
 5. **Lines beyond the engine's reach.** An edge is the chance of keeping the better (or
    the worse) of two plays, so edges are clipped at ±0.95, and since phase 2 step 9 a unit
    of edge is worth about 6.7 points. On average the engine cannot hold a team much below
@@ -1069,14 +1079,21 @@ play-by-play files of the 2025–26 replays (`describe`).
 10. **The engine's own conventions** (phase 5 step 5). Written as play-by-play files and read
     back as real games are, simulated games show where the engine's log keeps a convention of
     its own:
-    - **The clock after a flag.** The engine logs the next snap as stopped, since its flag has
-      already run the clock to that snap. Real games' rule (`log.clock_after`) has it restart
-      where the clock ran into the flag and it isn't late in a half: 2.8% of the replays'
-      events. The engine's choices at that snap, a timeout to stop a running clock or a spike,
-      see a stopped clock. At a late window's edge (0.07% of events) the engine counts a play
-      as late by where it ended, and the reader by where it started.
+    - **The clock after a flag.** The engine's flag has already run the clock to the next
+      snap, so the engine plays that snap on a stopped clock: its choices there, a timeout to
+      stop a running clock or a spike, see a stopped clock. Real games' rule
+      (`log.clock_after`) has the clock restart where it ran into the flag and it isn't late
+      in a half: 2.8% of the replays' events. Since phase 9 step 1 the engine logs the snap as
+      that rule reads it, in the whole seconds the log keeps. At a late window's edge (0.07%
+      of events) the engine counts a play as late by where it ended, and the reader by where
+      it started. Late in the first or third quarter the offence snaps again after such a flag
+      whatever its chance of letting the clock run out, where a real offence may let the
+      restarted clock run out: with that chance at nothing, 0.1 such snaps a game
+      (`test_quarter_ends`). Phase 9 step 3.
     - **A snap's yards.** `yards` runs on to the next snap, a flag after the play included.
-      Real logs have the play's own (`own_yards`, which the engine logs beside it).
+      Real logs have the play's own (`own_yards`, which the engine logs beside it). Since
+      phase 9 step 1 `check`'s measures read a simulated snap's own yards
+      (`benchmark.play_yards`), as `together` does.
     - **Spikes are logged as huddled.** The engine logs a spike with `no_huddle` 0, where
       every real one is no-huddle (150 of 150 in 2024–25). The text takes a real spike's
       "(No Huddle)", so a simulated file's spike is no-huddle in its description and not in
@@ -1087,19 +1104,23 @@ play-by-play files of the 2025–26 replays (`describe`).
       at + 18 (real 84.8%). The text reads each field goal a yard shorter than the official
       text would.
 
-    The play classifier on the engine's log, as `check` runs it, counts the first two: 0.595
-    and 0.604 on the log against 0.582 and 0.591 on the files read back (two seeds; the clock
-    after a flag about 0.012 of it). Logging and playing the snap after a flag as the real rule
-    has it, or having `check` read simulated games from their files as `describe` does, would
-    take them out. Pricing field goals at the spot + 18 changes how games play: about 0.1
-    points a game.
+    The play classifier on the engine's log, as `check` ran it before phase 9, counted the
+    first two: 0.595 and 0.604 on the log against 0.582 and 0.591 on the files read back (two
+    seeds; the clock after a flag about 0.012 of it). Since phase 9 step 1 `check` reads both
+    as the files do; playing the snap after a flag as the real rule has it is left. Pricing
+    field goals at the spot + 18 changes how games play: about 0.1 points a game.
 11. **Onside kicks at any time** (found on 21 December, when the work so far was read
     back against the goal). Every kickoff is drawn from one pool of the newest seasons'
     kicks, whatever the score or the clock (`engine.py`, `do_kickoffs`). In a simulated 2025
     season (544 games, phase 5 step 5's files), 66 of the 95 onside kicks came in the first
     three quarters and 72 from a side ahead or tied. All 52 of real 2025's came in the
     fourth quarter from the side behind, 41 of them in the last five minutes. So a game
-    late and close has no onside kick of its own to draw on (gap 2). Phase 9 step 2.
+    late and close has no onside kick of its own to draw on (gap 2). Since phase 9 step 1
+    `check`'s known-gaps report counts them: on 2025–26, 0.19 onside kicks a game real and
+    0.19 and 0.16 simulated (seeds 0 and 1), 76% and 74% of the simulated ones in the first
+    three quarters and 77% and 79% from a side ahead or tied, against none of the real ones.
+    Kicking off in the last five minutes from behind, real teams kicked onside 49% of the
+    time, the engine 2% and 0.3%. Phase 9 step 2.
 12. **A relief quarterback throws the starter's plays** (phase 3 step 5). When a player
     leaves, the game plays on as it would have: real teams' other passers gain 6.4 yards a
     pass against their usual quarterback's 7.1.
@@ -9546,13 +9567,109 @@ rule is taken again at step 7 and says only whether the usual run changes. The p
 seven steps, fixed now; phase 8's steps 4 and 5 are its steps 5 and 7. What the measure shows
 beyond them goes to the known gaps.
 
-1. **The measure.** `check` out of sample, its known-gaps report with kickoffs and flags, the
-   play classifier with the play before, and the baseline on seeds 0 and 1.
+1. **The measure.** Done. `check` plays each half of each test season out of sample, its
+   known-gaps report counts kickoffs and flags, and the play classifier sees the play before.
+   The measure also found three places where the two logs put the same moment differently,
+   and both now put them alike. None changes how games play: one seed replayed with the code
+   before and after this step gives the same 66,938 events and the same points, and only those
+   labels differ. The baseline below, on seeds 0 and 1, is the bar for steps 2 to 6. `teams`,
+   `players` and `describe` read nothing this step changed, so they weren't run again.
+   - **Out of sample** (`python -m scrimmage check`; `--in-sample` runs it as before).
+     - Each half of 2025 and of 2026 (its even or odd weeks) is played by a model fitted on
+       every other game of 2021–26, with a QualityMap of its own. The teams' habits come from
+       the season's other half, and each head coach's fourth-down and two-point habits from
+       all of the coach's other games with the team, as `teams` replays.
+     - The four fits and replays take 9 minutes, against 3½ for the one before (about 12 and
+       6 minutes in all, on one core).
+     - It moves the classifiers less than noise. On seed 0, with the play before seen and the
+       logs as before: 0.588, 0.570 and 0.597 in sample (games, drives, plays), and 0.594,
+       0.563 and 0.598 out of sample. Seed 1 out of sample: 0.603, 0.571 and 0.603. So the
+       fit's sight of the seasons it replays (2025–26 are 30% of 2021–26's games and plays)
+       hid little the classifiers can see.
+     - It moves scoring: 45.0 and 44.7 points a game out of sample, against 45.7 in sample
+       and 46.1 real, and points are among the games' top tells. Played by models that haven't
+       seen the season, the strength the lines imply falls short of real scoring (gap 5,
+       step 5).
+   - **The play before.** The play classifier sees the play before each one in the drive
+     (same offence and half, not after a touchdown; flags and timeouts between are passed
+     over): its kind (run, completion, other pass, sack, scramble), its yards and whether it
+     moved the chains. In sample on seed 0 the classifier read 0.597 with it, against phase 8
+     step 3's 0.579 without it; the clock a play started on was its second tell and the play
+     before's yards its third. Most of that was two conventions of the engine's log (gap 10)
+     that the play before shows up, the clock after a flag and a snap's yards: with both read
+     alike, the classifier reads 0.569 and 0.576 with the play before, below the 0.579.
+   - **What the two logs now put alike.**
+     - **The clock after a flag** (gap 10). The engine logged the snap after a flag as on a
+       stopped clock, since its flag has already run the clock to that snap. Real logs read it
+       as restarted where the clock ran into the flag and it isn't late in a half
+       (`log.clock_after`). The engine now logs that snap, and a timeout before it, by that
+       rule, in the whole seconds the log keeps; it still plays the snap on a stopped clock.
+       Where no flag came between, a play after a run or a completion already started on the
+       same clock as real ones (within 0.2 points of share). Snaps on a restarted clock
+       outside the late windows now come 6,772 a replay against 6,791 real, with the same
+       seconds to the next snap (median 31, 10th and 90th percentiles 6 and 42 against 6 and
+       41), where they came 4,590 with a median of 36. The restart pool's buckets for after a
+       flag (`models.fit`) have gone unused since the engine came to run a flag's seconds to
+       the next snap: nothing sets the engine's `after_flag`.
+     - **A snap's yards** (gap 10). A simulated snap's `yards` runs on through a flag after the
+       play. `check`'s game and play features and its gaps report now read a simulated snap's
+       own yards (`benchmark.play_yards`), as a real log's `yards` is and as `together` reads
+       them. Explosive plays now read 7.02 and 6.87 a game against 7.02 real, where they read
+       7.32 and 7.18. On one 2025 log the play classifier read 0.574 on the logged yards and
+       0.569 on the plays' own.
+     - **Flags.** nflverse leaves offsetting and declined flags on rows that wipe out a snap
+       unmarked (96 in 2025–26, 0.20 a game), so the real log didn't count them, while the
+       engine, drawing those rows, logged each as a flag. Every such row is now a flag in the
+       real log too. A simulated kickoff's or punt's flag carried no yards (1.07 and 0.62 a
+       game for neither side, against 0.31 and 0.00 in real games); it now carries its real
+       play's.
+   - **Kickoffs** (gap 11; real 2025–26 against seeds 0 and 1):
+
+     | A game | Real | Simulated |
+     |-|-:|-:|
+     | Kickoffs | 10.35 | 10.21 / 10.16 |
+     | Onside kicks | 0.190 | 0.194 / 0.157 |
+     | – share in the first three quarters | 0 | 0.76 / 0.74 |
+     | – share from a side ahead or tied | 0 | 0.77 / 0.79 |
+     | – share in the last 5:00 | 0.80 | 0.08 / 0.12 |
+     | – share the kicking side kept | 0.088 | 0.113 / 0.113 |
+     | Kickoffs in the last 5:00 from a side behind: onside share | 0.49 | 0.02 / 0.003 |
+
+   - **Flags** (gap 4; offsetting and declined ones counted):
+
+     | A game | Real | Simulated |
+     |-|-:|-:|
+     | Flags | 13.35 | 12.22 / 12.13 |
+     | – wiping out a scrimmage snap | 9.20 | 8.65 / 8.67 |
+     | – – of those, before the snap | 3.59 | 3.23 / 3.30 |
+     | – on a scrimmage play that counts | 1.81 | 1.89 / 1.74 |
+     | – on kicks and tries, or wiping one out | 2.33 | 1.68 / 1.72 |
+     | – against the offence | 7.46 | 6.92 / 6.83 |
+     | – against the defence | 5.32 | 4.72 / 4.72 |
+     | In 2025 | 12.93 | 12.17 / 12.20 |
+     | In 2026 | 13.89 | 12.28 / 12.05 |
+     | The two teams' flags in a game: correlation | 0.18 | −0.01 / 0.05 |
+     | Flags against both teams in a game: sd | 4.31 | 3.46 / 3.50 |
+
+     The engine draws its flags from 2021–26 as a whole, so it has as many in 2025 as in
+     2026, where real games had 12.9 and 13.9. Nothing ties the two teams' flags in a game
+     together, where real games' go together, as an officiating crew's own rate would make
+     them (step 3).
+   - **The baseline** (seeds 0 and 1):
+     - Games 0.586 and 0.594. What gives them away: plays (122.4 and 123.0 a game against
+       121.3), points (45.0 and 44.7 against 46.1), timeouts in the last two minutes of a half
+       (3.97 against 4.44), snaps in the last two minutes, flags, and yards a play (5.36 and
+       5.29 against 5.43).
+     - Drives 0.565 and 0.573: first downs, yards, seconds and flags.
+     - Plays 0.569 and 0.576: a play's seconds (0.056 and 0.064), well ahead of the field
+       position, the time left in the half, the distance and the play before's yards (0.007 to
+       0.017 each).
 2. **Onside kicks** (gap 11). The kicking side tries an onside kick where real teams do, by
    the score and the time left, and the kick is drawn from real onside kicks or from the
    others.
 3. **Penalties** (gap 4). As many flags as real games have, season by season, and crews whose
-   flag rates differ as real crews' do.
+   flag rates differ as real crews' do. The snap after a flag is played on the clock the real
+   rule gives it, as step 1 now logs it (gap 10).
 4. **The last minutes, and plays a game** (gaps 1 and 2).
    - Defences call their late timeouts as real ones do, and a defence two scores down stops
      the clock where real ones do (the rule waiting on gap 1).

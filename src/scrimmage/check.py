@@ -29,8 +29,15 @@ from .realdata import load_events, read_pbp
 
 
 def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, recent_seasons=None, reps: int = 2,
-        seed: int = 0, log=print) -> dict:
-    """Returns a dict of report tables; prints progress with `log`."""
+        seed: int = 0, log=print, in_sample: bool = False) -> dict:
+    """Returns a dict of report tables; prints progress with `log`.
+
+    Out of sample (the default, from phase 9): each half of each test season (its even or odd
+    weeks) is played by a model fitted on every other game of `fit_seasons`, with the teams'
+    habits measured on the season's other half and each head coach's fourth-down and two-point
+    habits on all of the coach's other games with the team, as `teams` replays. With
+    `in_sample`, as before phase 9: one model fitted on every season, the test seasons
+    included, and each team's habits measured on the season it replays."""
     test_seasons = list(test_seasons or [2025, 2026])
     fit_seasons = list(fit_seasons or range(min(test_seasons) - 4, max(test_seasons) + 1))
     recent_seasons = list(recent_seasons or test_seasons)
@@ -38,20 +45,38 @@ def run(pbp_dir: str = "data/raw/pbp", fit_seasons=None, test_seasons=None, rece
     events, games = load_events(pbp_dir, sorted(set(fit_seasons) | set(test_seasons)))
     events = events[events["season_type"] == "REG"].reset_index(drop=True)
     games = games[games["season_type"] == "REG"]
-    fit_events = events[events["season"].isin(fit_seasons)].reset_index(drop=True)
-    model = M.fit(T.with_line_offsets(fit_events, games), recent_seasons=recent_seasons)
-    log(f"fitted on {len(fit_seasons)} seasons in {time.time() - t:.0f}s")
     real = events[events["season"].isin(test_seasons)]
-    named = T.with_teams(real, games)
-    # Each head coach's fourth-down and two-point habits with a team, from all their games together.
-    history = T.with_teams(events[events["season"].isin(fit_seasons)], games)
-    qmap = T.QualityMap(model, seed=seed)
     logs = []
-    for season in test_seasons:
-        part = named[named["season"] == season]
-        style = T.team_style(part, model, history=history, games=games, qmap=qmap)
-        _, sim = T.replay(model, games[games["season"] == season], style, reps=reps, seed=seed + season, qmap=qmap)
-        logs.append(sim)
+    if in_sample:
+        fit_events = events[events["season"].isin(fit_seasons)].reset_index(drop=True)
+        model = M.fit(T.with_line_offsets(fit_events, games), recent_seasons=recent_seasons)
+        log(f"fitted on {len(fit_seasons)} seasons in {time.time() - t:.0f}s")
+        named = T.with_teams(real, games)
+        # Each head coach's fourth-down and two-point habits with a team, from all their games together.
+        history = T.with_teams(events[events["season"].isin(fit_seasons)], games)
+        qmap = T.QualityMap(model, seed=seed)
+        for season in test_seasons:
+            part = named[named["season"] == season]
+            style = T.team_style(part, model, history=history, games=games, qmap=qmap)
+            _, sim = T.replay(model, games[games["season"] == season], style, reps=reps, seed=seed + season,
+                              qmap=qmap)
+            logs.append(sim)
+    else:
+        named = H.name_teams(events, games)
+        for season in test_seasons:
+            for half in (0, 1):
+                this = ((events["season"] == season) & (events["week"] % 2 == half)).to_numpy()
+                fit_events = events[events["season"].isin(fit_seasons).to_numpy() & ~this].reset_index(drop=True)
+                model = M.fit(T.with_line_offsets(fit_events, games), recent_seasons=recent_seasons)
+                qmap = T.QualityMap(model, seed=seed)
+                part = games[(games["season"] == season) & (games["week"] % 2 == half)]
+                coaches = T.head_coaches(part) if "home_coach" in part else None
+                other = named[(named["season"] == season).to_numpy() & ~this]
+                style = T.team_style(other, model, history=named[~this], coaches=coaches, games=games, qmap=qmap)
+                _, sim = T.replay(model, part, style, reps=reps, seed=seed * 10000 + season * 2 + half, qmap=qmap)
+                logs.append(sim)
+                log(f"{season}, {'even' if half == 0 else 'odd'} weeks: fitted without them and replayed "
+                    f"({time.time() - t:.0f}s)")
     sim = pd.concat(logs, ignore_index=True)
     log(f"replayed {sim['game'].nunique()} games ({reps} per real game) in {time.time() - t:.0f}s")
 
@@ -218,6 +243,9 @@ def main(argv=None):
     check.add_argument("--test-seasons", type=int, nargs="*", default=[2025, 2026])
     check.add_argument("--reps", type=int, default=2)
     check.add_argument("--seed", type=int, default=0)
+    check.add_argument("--in-sample", action="store_true",
+                       help="fit on every season, the test seasons included, and take each team's habits from the "
+                            "season replayed (as before phase 9)")
     teams = sub.add_parser("teams", help="team habits, real against simulated")
     teams.add_argument("--pbp-dir", default="data/raw/pbp")
     teams.add_argument("--seasons", type=int, nargs="*", default=list(range(2021, 2027)))
@@ -308,7 +336,8 @@ def main(argv=None):
         print("\n== how the two teams in a game move together (correlation)")
         print(out["pairs"].round(3).to_string())
         return
-    out = run(args.pbp_dir, args.fit_seasons, args.test_seasons, reps=args.reps, seed=args.seed)
+    out = run(args.pbp_dir, args.fit_seasons, args.test_seasons, reps=args.reps, seed=args.seed,
+              in_sample=args.in_sample)
     for level in ("game", "drive", "play"):
         test = out[f"{level}_test"]
         print(f"\n== {level}s: a classifier tells real from simulated with AUC {test['auc']:.3f} "
