@@ -6,11 +6,14 @@ A projections file's slate is played as the walk-forward test plays a real one
 - its week is the regular-season week whose games hold the slate's (slate_week);
 - each player is matched to their NFL player ID on the week's roster, each defence by its team
   (slate_ids); a player the rosters don't have yet plays as one with no games behind them;
-- Scrimmage plays the slate's games from games before the week (scrimmage.slates.Season): each
-  player's shares fitted to their projection, their points centred on it and each team's drawn
-  together, in batches on every core. Each game is played PLAYS times at most and its plays dealt
-  out into the slates (scrimmage.slates.deal): on 13 December's slate, 50,000 slates dealt from
-  25,000 plays graded lineups as 50,000 slates of their own did, in three fifths of the time;
+- Scrimmage plays the slate's games from games before the week (scrimmage.slates.Season), in
+  batches on every core. Each player's share of the ball is fitted to their projection, and their
+  points are what the games' plays give them: each team's total stays where the games put it
+  (the Scrimmage plan, phase 9 step 6). The slate lists who plays: a back, receiver or tight end
+  it leaves off is out, whatever the week's roster says. Each game is played PLAYS times at most
+  and its plays dealt out into the slates (scrimmage.slates.deal): on 13 December's slate, 50,000
+  slates dealt from 25,000 plays graded lineups as 50,000 slates of their own did, in three
+  fifths of the time;
 - a season readied once is kept for the process's later runs (season_for), and with it each
   slate's share fit (by its fit seed): the weekly run's second run reuses both;
 - a player the projections put at 0 is out: left out of the games, scoring 0;
@@ -119,7 +122,7 @@ def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed:
     """Play the slate's games n_sims times with Scrimmage (see the module's docstring). Returns
     each player's DraftKings points in each (players by n_sims, in the players' order), a
     report (simulation_report.csv: each player's projection, simulated mean and range, Scrimmage's
-    own averages before the share fit and before centring, and what drew them) and the games
+    own average before the share fit, and what drew them) and the games
     (each game's line, simulated points and chance of a home win beside the moneyline's).
     `season_sim`, a scrimmage.slates.Season for the week's season, is used instead of the
     process's (season_for). Each game is played `plays` times (by default PLAYS), or n_sims if
@@ -143,7 +146,7 @@ def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed:
     sim = season_sim if season_sim is not None else season_for(season, pbp_dir, nflverse_dir, seed, log)
     scores, games = sim.play(wk, slate, n_sims, seed=seed, log=log, workers=workers or os.cpu_count() or 1,
                              batch=batch or BATCH, out=set(slate.loc[out, "gsis_id"]),
-                             plays=PLAYS if plays is None else plays, fit_seed=fit_seed)
+                             plays=PLAYS if plays is None else plays, fit_seed=fit_seed, listed=True)
     scores[out] = 0.0
     unplaced = sim.unplaced & ~out
     drawn_by = np.where(out, "out (projected 0)", "scrimmage")
@@ -160,6 +163,5 @@ def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed:
     if sim.report is not None:
         own = sim.report.set_index(slate.index)
         report["scrimmage_start"] = own["start"].where(drawn_by == "scrimmage")
-        report["scrimmage_own"] = own["own"].where(drawn_by == "scrimmage")
     report["drawn_by"] = drawn_by
     return scores, report.round(2), games

@@ -205,12 +205,12 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Late timeouts at the recent seasons' rate, a defence concedes only three scores down, each season's own pace; flags by down and distance, with a first down only where their kind gives one (phase 9 step 4) | 0.544 / 0.580 | 0.524 / 0.509 | 0.564 / 0.572 |
 | Every line played at the recent seasons' real scoring; edges to ±1.95, a third play weighed beyond 1 (phase 9 step 5) | 0.548 / 0.543 | 0.517 / 0.506 | 0.564 / 0.565 |
 
-Phases 4, 6 and 7 didn't change how games play. From phase 5 on each row gives seeds 0
-and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays, and the two
-seeds of one engine have differed by up to 0.05 for games. The rows before phase 9 fit
-on 2021–26, the seasons they replay included, and take each team's habits from the season
-they replay. From phase 9 step 1 on, each half of a season is replayed by a fit on every
-other game, with each team's habits from the season's other half.
+Phases 4, 6 and 7, and phase 9 step 6, didn't change how games play. From phase 5 on each
+row gives seeds 0 and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays,
+and the two seeds of one engine have differed by up to 0.05 for games. The rows before phase
+9 fit on 2021–26, the seasons they replay included, and take each team's habits from the
+season they replay. From phase 9 step 1 on, each half of a season is replayed by a fit on
+every other game, with each team's habits from the season's other half.
 
 Box scores against the current play-by-play simulator (`ffsim.pbp`). The same
 2025–26 games were each replayed four times; 930 real team-games:
@@ -641,15 +641,13 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   quarterback who has not played gets nothing: he only takes over). Where a position is short
   of what the team has given it (a regular out), 60% of the shortfall goes to its players, as in
   the players measure. Lifts come from the plays before the week, and the starter's own sack
-  and scramble rates move his team's habits as in the measure. A slate with projections
-  centres each player on theirs (step 2): four rounds of 500 plays of each game first move
-  each back's, receiver's and tight end's targets and designed carries until their share of
-  their team's points is their projection's (the starting quarterback's designed runs move
-  too), each team's points left on its line; after the week is played, each player's points
-  are scaled to their projection, and a defence's moved to it. Then each team's quarterback,
-  backs, receivers and tight ends share a draw in each simulated game (lognormal, sd 0.10;
-  step 3), each player's average kept: part of a projection's miss is its team's. Each
-  player's spread is the engine's own.
+  and scramble rates move his team's habits as in the measure. A slate with projections fits
+  each player's share to theirs (step 2): four rounds of 500 plays of each game move each
+  back's, receiver's and tight end's targets and designed carries until their share of their
+  team's points is their projection's (the starting quarterback's designed runs move too),
+  each team's points left on its line. A slate's points are then its games' plays (phase 9
+  step 6): nothing scales or draws them after the games. A real slate lists who plays: on a
+  team it has, a back, receiver or tight end it leaves off, or projects at 0, doesn't play.
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
   defensive score on the first possession wins.
@@ -1043,7 +1041,10 @@ play-by-play files of the 2025–26 replays (`describe`).
      real sides in nine lies beyond two standard errors (lines of 26 to 28 scored 1.49 over ±
      0.57), and the level moves from season to season (2021–22 −0.21, 2023–24 +0.51, 2025–26
      +0.63). A fit plays its two latest seasons' level, so `players` and `teams`, which replay
-     2021–26 on one fit, play 2021–24 above their real level.
+     2021–26 on one fit, play 2021–24 above their real level. Since phase 9 step 6 the level
+     shows in slates' points: 2023's, at 2021–22's level, average 6.5% under real points, and
+     16.7% of their stacks land above their 90th percentile (2025's, at their own level, 0.8%
+     over and 9.6%).
    - Teams at 16 points or fewer score 10 or fewer in 31.8% of their games (`players`, four
      seeds) against real ones' 41.3% ± 3.9: about their lines on average, but with less of a
      tail below.
@@ -1229,7 +1230,17 @@ play-by-play files of the 2025–26 replays (`describe`).
       4). Phase 4 step 4 found that keeping each team's total as the engine plays it scores
       as well on ETR's weeks (power 0: CRPS 2.862 against 2.861).
 
-    Phase 9 step 6.
+    Phase 9 step 6 closed it. A slate's points are now its games' plays: each player's shares
+    are fitted to ETR's projections, and each team's total is the engine's. A real slate lists
+    who plays, and every size of team draw scored worse than none. On the walk-forward players'
+    CRPS went from 3.328 to 3.283 and stacks' from 10.18 to 9.93. On ETR's weeks players' went
+    from 2.867 to 2.862, and the 99th percentile's quantile score from 0.235 to 0.225. What's
+    left:
+    - A team's quarterback and defence are the games'. On 20 December the median quarterback
+      averaged 0.96 of their projection, and the median defence 0.91.
+    - On ETR's weeks real games gave 0.16% of the ball to players ETR doesn't list. The
+      engine now gives it to the players ETR does list.
+    - Each season's slates play their fit's level (gap 5).
 
 ## Plan
 
@@ -10468,10 +10479,166 @@ beyond them goes to the known gaps.
      - The game, drive and play classifiers on the files read 0.545, 0.502 and 0.561 (0.513,
        0.516 and 0.557), as on the logs. With 480 games a side, the games' sd over folds is
        0.06 (0.03); `check`'s out-of-sample games, two seeds, read 0.548 and 0.543.
-6. **Slates from the plays** (gap 13). A slate's points are its games' plays.
-   - ETR's projections go in through each player's share of the ball, as now, and each
-     team's total stays the engine's.
-   - The team draw is sized again with the engine's own passing days (phase 8 step 2).
+6. **Slates from the plays** (gap 13). Done. A slate's points are now its games' plays. ETR's
+   projections still go in through each player's share of the ball (`Season.fit`, as before),
+   and each team's total stays where the engine's games put it. Nothing moves a player's points
+   after the games: centring (`centre_points`) and the team draw (`team_draw`, `TEAM_SD`) are
+   gone. A real slate is also the later word on who plays: on a team it has, a back, receiver
+   or tight end it leaves off, or projects at 0, doesn't play. On the walk-forward players'
+   CRPS falls from 3.328 to 3.283 and stacks' from 10.18 to 9.93. On ETR's weeks players' falls
+   from 2.867 to 2.862, and the 99th percentile's quantile score from 0.235 to 0.225.
+   - **What the slates did.**
+     - On 20 December's slate (the usual run, phase 8 step 3's engine), ETR's projections for
+       skill players totalled 7.3% more than the engine's own averages. Centring scaled 46% of
+       them by more than 10%.
+     - Most of that gap was ball the engine gave to players ETR doesn't list: 8.3% of the slate
+       teams' targets and carries to backs, receivers and tight ends. For Tampa Bay it was
+       41.7% (its lead back alone took 21.0 carries and 3.8 targets a game), for Miami 31.3%,
+       Cleveland 27.7% and Green Bay 18.1%. The week's roster had these players active, and its
+       injury report didn't list them out. Centring then scaled the players ETR does list up to
+       their projections: Tampa Bay's by 1.37.
+     - On ETR's weeks 10 to 14, the engine gave 0.32% of the slate teams' ball to players off
+       ETR's lists, where real games gave them 0.16%. On rebuilt slates (2025's weeks 5 to 9)
+       it gave them 1.96%, where real games gave them 2.03%. A rebuilt slate leaves off players
+       projected under 1.5 points and those beyond a team's first four backs, six receivers and
+       three tight ends, and those players do play.
+   - **The engine** (`scrimmage.slates`).
+     - `Season.play` returns the plays. With projections, each player's shares are fitted to
+       them as before (`fit_shares`, which was `centre`). The report keeps each player's
+       average before the fit (`start`) and as played (`own`). `scale` and `move` are gone, and
+       so is the weekly report's `scrimmage_own`, now the same as the simulated mean.
+     - `listed` (`Season.play`, `Season.players`): on a team the slate has, a back, receiver or
+       tight end it leaves off, or projects at 0, is out. Their usual ball goes to the players
+       it lists, as an absent regular's does (`_fill_in`), and the fit then shares it. A
+       quarterback it leaves off stays, to take over. The weekly run, `ffsim simulate` and
+       `ffsim replay` (`simulate_scrimmage`) play real slates this way, and so does the
+       walk-forward on projections files. Rebuilt slates don't.
+     - The team draw is gone. With the plays as they are, every size of it scored worse (below).
+   - **20 December again** (3,000 slates, seed 11; the usual run's in brackets).
+     - Skill players' projections total 0.998 of the engine's averages (1.073). The median
+       player's average is on their projection (1.00; 1.06), and 28% are more than 10% off it
+       (46%): 36% of those projected 3 points or less, 13% of those projected over 15.
+     - ETR's projections for each team's backs, receivers and tight ends, over the engine's
+       averages, run from 0.85 (Indianapolis) to 1.08 (Atlanta and Baltimore). They ran from
+       0.92 to 1.41. Tampa Bay's is 1.05, Green Bay's 1.01, and Cleveland's and Miami's 1.03.
+     - The median quarterback averages 0.96 of their projection, and the median defence 0.91.
+       The passing and the defences are the games', and the shares don't move them.
+   - **The measure.** Scrimmage's points for every week of step 5's walk-forward and of ETR's
+     weeks were saved as played, with step 5's engine, seeds and share fit. Centred again with
+     the team draw, they give step 5's walk-forward to the last digit. ETR's weeks were played
+     again with the slate's list of who plays. Step 6's code gives a rebuilt week's saved
+     points to the last digit. A standard error is that of a paired difference, from how it
+     varies across players or stacks.
+   - **The team draw**, sized again on the plays as they are (the CRPS columns over no draw):
+
+     | The team draw | 0 | 0.05 | 0.10 | 0.15 |
+     |-|-:|-:|-:|-:|
+     | 2023–26: players' CRPS | 3.283 | +0.0001 ± 0.0001 | +0.0005 ± 0.0002 | +0.0016 ± 0.0004 |
+     | – stacks' CRPS | 9.930 | −0.0000 ± 0.0003 | +0.0034 ± 0.0011 | +0.0178 ± 0.0024 |
+     | – stacks above the 90th / 99th | 13.5% / 1.74% | 13.3% / 1.64% | 12.7% / 1.26% | 11.7% / 0.81% |
+     | – pairs from real (more than 2 se off) | 0.022 (3) | 0.020 (3) | 0.019 (3) | 0.026 (5) |
+     | ETR's weeks: players' CRPS | 2.862 | +0.0003 ± 0.0002 | +0.0010 ± 0.0008 | +0.0026 ± 0.0017 |
+     | – stacks' CRPS | 9.445 | +0.0015 ± 0.0016 | +0.0079 ± 0.0056 | +0.0279 ± 0.0117 |
+     | – stacks above the 90th / 99th | 11.4% / 0.72% | 11.3% / 0.72% | 10.8% / 0.40% | 10.1% / 0.16% |
+
+     - Every draw scores worse than none, on both sets.
+     - On 2023–26 a draw does bring in the stacks' top. But the excess comes from each
+       season's fit's level, not from the plays:
+       - 2023's slates play at 2021–22's level. Their players average 6.5% under their real
+         points, and 16.7% of 2023's stacks land above their 90th percentile.
+       - 2025's fit plays 2025's own level. Its plays average 0.8% over real points, and its
+         stacks land above their 90th percentile 9.6% of the time, above their 99th 1.1% and
+         below their 10th 11.2%.
+   - **The walk-forward** (step 5's weeks: each season of 2023–26, 2026 to its week 14, at
+     3,000 simulations a week; 68 weeks, 21,241 player-games and 24,216 stack-games). The games
+     are step 5's, so the moneyline's Brier score (0.211) and the teams' points over their
+     lines stay.
+
+     | The walk-forward, 2023–26 | Step 6 | Step 5 |
+     |-|-:|-:|
+     | Players: CRPS | 3.283 | 3.328 |
+     | – below the 10th percentile | 8.7% | 8.8% |
+     | – above the 90th | 11.3% | 11.1% |
+     | – above the 99th | 1.22% | 1.35% |
+     | – quantile score, 99th percentile | 0.234 | 0.258 |
+     | Quarterbacks: CRPS | 4.417 | 4.566 |
+     | – below the 10th | 12.0% | 12.1% |
+     | – above the 90th | 11.4% | 12.5% |
+     | Pairs: from real, on average | 0.022 | 0.021 |
+     | – more than 2 se off | 3 | 3 |
+     | Stacks: CRPS | 9.930 | 10.184 |
+     | – below the 10th percentile | 9.1% | 9.2% |
+     | – above the 90th | 13.5% | 12.3% |
+     | – above the 99th | 1.74% | 1.79% |
+     | – with a bring-back: above the 90th | 12.9% | 11.4% |
+
+     - Players' CRPS is 0.045 lower player by player (± 0.005), and stacks' 0.253 lower
+       (± 0.019).
+     - By position: quarterbacks 0.148 lower (± 0.031), backs 0.057 (± 0.010), wide receivers
+       0.034 (± 0.008), defences 0.024 (± 0.007) and tight ends 0.009 (± 0.008).
+     - Phase 4 step 2 found the same, before the share fit: the walk-forward's projections miss
+       each team's total by more than the games, which are played to the line (3.260 on the
+       engine's own averages, against 3.328 centred).
+     - The plays average 0.967 of real points; centred, they averaged 0.989, the projections'.
+       Backs, receivers and tight ends are 4.3% to 4.8% under, quarterbacks 0.7% under and
+       defences 2.5% over.
+     - By season, the plays average 0.935, 0.956, 1.008 and 0.972 of real points.
+     - The same three pairs miss: the quarterback with the second wide receiver (+0.262; real
+       +0.328 ± 0.041) and with the same team's defence (−0.056; real −0.109 ± 0.045), and the
+       first wide receiver with the other side's defence (−0.119; real −0.164 ± 0.044).
+   - **ETR's weeks** (the weeks of step 5's `ffsim walkforward --seasons 2026 --weeks 10 14
+     --engines default hybrid scrimmage --projections data/raw/projections --qb-links
+     --team-spread`, 3,000 simulations a week). The default and the hybrid are that run's.
+
+     | ETR's weeks (1,259 player-games, 52 games) | Step 6 | Step 5 | Default | Hybrid |
+     |-|-:|-:|-:|-:|
+     | Players: CRPS | 2.862 | 2.867 | 2.868 | 2.872 |
+     | – below the 10th percentile | 6.1% | 6.0% | 9.6% | 8.5% |
+     | – above the 90th | 12.3% | 11.8% | 12.3% | 12.9% |
+     | – above the 99th | 1.99% | 2.14% | 4.85% | 3.18% |
+     | Quantile score, 99th percentile | 0.225 | 0.235 | 0.314 | 0.278 |
+     | Stacks (1,249): CRPS | 9.445 | 9.472 | 9.441 | 9.458 |
+     | – below the 10th percentile | 8.6% | 7.0% | 7.3% | 8.3% |
+     | – above the 90th | 11.4% | 10.9% | 12.0% | 11.8% |
+     | – above the 99th | 0.72% | 0.80% | 1.84% | 1.52% |
+     | Pairs: from real (more than 2 se off) | 0.066 (1) | 0.058 (1) | | |
+
+     - Players' CRPS is 0.005 lower player by player (± 0.009). The 99th percentile's
+       quantile score is 0.010 lower (± 0.006).
+     - Scrimmage's players now score 0.006 (± 0.010) better than the default's and 0.010
+       (± 0.010) better than the hybrid's, and its 99th percentiles 0.089 (± 0.019) and 0.054
+       (± 0.014) better.
+     - Tight ends are 0.020 worse (± 0.011) and defences 0.053 better (± 0.047).
+     - The pair off is the first backs across the game, as before (−0.084; real +0.121 ±
+       0.196).
+     - The slate's list of who plays doesn't change the games, only who gets the ball:
+       defences score as they did without it to the last digit. Played without it, the
+       players score 0.005 (± 0.003) better (2.857). On these weeks the list moves 0.3% of
+       the ball; on 20 December it moved 8.3%.
+   - **Tests**:
+     - `test_a_real_slate_lists_who_plays` (new, `tests/test_slates.py`): a listed slate's team
+       plays without the back and receiver it leaves off or projects at 0, and their ball goes
+       to the players it lists. The quarterback it leaves off still throws, and a team it
+       doesn't have is as it was.
+     - `test_shares_fitted_to_projections` now projects one team's backs, receivers and tight
+       ends for half as much again as its games give them. Together they stay within 0.15 (in
+       logs) of what the games give them. A slate played with projections comes out as the
+       games' plays with the fitted shares, to the last digit, and the report holds `start`
+       and `own`.
+     - `test_scrimmage_engine_keeps_the_books` (`tests/test_replay.py`) checks that the weekly
+       run plays its slate as a real one (`listed`).
+     - `test_points_centred_on_the_projection` and `test_a_teams_players_drawn_together` went
+       with what they tested.
+
+     The full suite passes (330 tests).
+   - **What's left** (into gaps 5 and 13).
+     - Each season's slates play their fit's level (gap 5). On slates the level now shows in
+       the points: 2023's average 6.5% under real ones.
+     - A team's quarterback and defence are the games'. On 20 December the median
+       quarterback averaged 0.96 of ETR's projection, and the median defence 0.91. Where ETR
+       projects a team's passing above the games', its quarterback stays below the projection.
+     - On ETR's weeks real games gave 0.16% of the ball to players ETR doesn't list, which the
+       engine now gives to the players it does.
 7. **The verdict again** (phase 8 step 5). With steps 2 to 6 in, run `check`, `teams` and
    `players`, then the walk-forward on every week from 2023 on and on ETR's weeks, and the
    contest replays. Phase 7's rule (`ffsim verdict`) says whether the usual run changes, and

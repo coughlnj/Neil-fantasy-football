@@ -182,11 +182,12 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
     teams showed (teamspread.py), fitted on seasons before the one simulated. The scrimmage
     engine plays each week's games snap by snap (scrimmage.slates), with a game model fitted on
     the seasons before and habits and shares from earlier games, each player's shares fitted to
-    their projection and their points centred on it; it also writes games.csv, each game's
+    their projection and their points the games' plays; it also writes games.csv, each game's
     simulated points and chance of a home win beside the moneyline's, and fit.csv, each slate
     player's projection beside Scrimmage's averages before (`start`) and after (`own`) the fit.
     With projections, a folder of real projections files (projection_files), each week with one
-    is played as its slate (real_slate) instead of rebuilt, and weeks without one are skipped."""
+    is played as its slate (real_slate) instead of rebuilt, and weeks without one are skipped; a
+    real slate lists who plays (Season.play's `listed`)."""
     from .pbp.data import load_pbp
     from .pbp.models import fit_game_model
     from .pbp.slate import simulate_slate_pbp
@@ -241,7 +242,8 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
                 scores, _ = simulate_slate_pbp(slate, before, settings, n_sims, seed=seed + week, model=model)
                 results["pbp"] = scores
             if season_sim is not None:
-                results["scrimmage"], games = season_sim.play(week, slate, n_sims, seed=seed + week)
+                results["scrimmage"], games = season_sim.play(week, slate, n_sims, seed=seed + week,
+                                                              listed=files is not None)
                 path = os.path.join(out_dir, "games.csv")
                 games.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
                 if season_sim.report is not None:

@@ -28,6 +28,13 @@ schedule) and returns each slate player's DraftKings points in each game (an arr
 by n: the players of one game share its draws) and one row per game with each side's simulated
 points and the home side's chance of winning, beside the moneyline's. Since the games are played
 independently, fewer plays of each can be dealt out into the n slates (`plays`; deal).
+
+A slate's points are its games' plays (phase 9 step 6). Its projections go in through each
+player's share of the ball (Season.fit): a team's ball moves between its players as their
+projections ask, and each team's total stays where the engine's games put it. A real slate
+(`listed`: a projections file, which lists everyone who plays) is the later word on who plays: a
+back, receiver or tight end it leaves off or projects at 0 doesn't play, whatever the rosters and
+injury reports say (for a week not yet played, they can still list players who are out).
 """
 from __future__ import annotations
 
@@ -58,8 +65,6 @@ FIT_POWER = 0.7          # a round moves a player's shares by their gap to this 
 QB_POWER = 0.3           # the starting quarterback's share is only his designed runs
 FIT_CLIP = 5.0           # the most a round moves a player's shares, either way
 SEED_SHARE = 0.25        # of their position's usual, for a slate player the games give no ball
-DST_FLOOR = -4.0         # the fewest DraftKings points a defence can score
-TEAM_SD = 0.10           # each team's shared draw on its players' centred points (phase 4 step 3; team_draw)
 BATCH = 2500             # plays of each game at once when a week is played in batches (play's batch)
 DEAL_PARTS = 10          # runs of slates dealt from plays of their own (deal)
 
@@ -78,24 +83,6 @@ def no_vig(home_ml, away_ml) -> np.ndarray:
             return np.where(ml < 0, -ml / (100.0 - ml), 100.0 / (ml + 100.0))
     home, away = implied(home_ml), implied(away_ml)
     return home / (home + away)
-
-
-def team_draw(points: np.ndarray, teams, positions, rng: np.random.Generator, sd: float = TEAM_SD) -> np.ndarray:
-    """points (players by simulated games) with each team's quarterbacks, backs, receivers and tight
-    ends times one draw a game that they share (lognormal with sd `sd`, mean 1), each player's then
-    scaled back onto their average. Part of a projection's miss is its team's, all its players over
-    or under together, which a game's randomness doesn't hold once points are centred on
-    projections; defences are left as they are."""
-    if sd <= 0:
-        return points
-    teams = np.asarray(teams)
-    skill = np.isin(np.asarray(positions), SKILL)
-    out = points.astype(np.float64)
-    for team in np.unique(teams[skill]):
-        out[skill & (teams == team)] *= np.exp(sd * rng.standard_normal(points.shape[1]) - sd * sd / 2)
-    before, after = points.mean(axis=1, dtype=np.float64), out.mean(axis=1)
-    out *= np.where(after > 0, before / np.where(after > 0, after, 1.0), 1.0)[:, None]
-    return out.astype(points.dtype)
 
 
 def recent_usage(history: pd.DataFrame, t: int, half_life: float = HALF_LIFE) -> pd.DataFrame:
@@ -240,7 +227,6 @@ class Season:
                  model: M.GameModel | None = None, qmap: T.QualityMap | None = None, seed: int = 0,
                  fit_seasons: int = FIT_SEASONS, log=lambda msg: None):
         self.fit_rounds, self.fit_sims = FIT_ROUNDS, FIT_SIMS          # the share fit's (fit)
-        self.team_sd = TEAM_SD                                          # the team draw's (team_draw)
         self.batch, self.pool, self.unplaced = None, None, None          # play's
         self.fits: dict = {}            # share fits kept for later runs of the same slate (play)
         started = time.time()
@@ -333,11 +319,12 @@ class Season:
                             qmap=self.qmap)
 
     def players(self, week: int, slate: pd.DataFrame | None = None, games: pd.DataFrame | None = None,
-                out=()) -> pd.DataFrame:
+                out=(), listed: bool = False) -> pd.DataFrame:
         """The players of the week's games (see the module's docstring): one row per game, team and
         player, as roles.situational_lifts takes them (lifts adds theirs), with their chance of
         playing (`plays`). Players in `out` (NFL player IDs) are left out, as those listed Out or
-        Doubtful are unless the slate has them."""
+        Doubtful are unless the slate has them. With `listed`, so are the backs, receivers and
+        tight ends the slate doesn't have, or projects at 0 (its `mean`)."""
         t = self.season * 100 + week
         games = self.week_games(week) if games is None else games
         sides = pd.concat([games[["game", "home_team"]].set_axis(["game", "team"], axis=1),
@@ -359,6 +346,13 @@ class Season:
             if "mean" in qbs:       # a real slate lists backups too: a team's starter is its highest projected
                 qbs = qbs.sort_values("mean", ascending=False, kind="stable").drop_duplicates("team")
             starters = set(qbs["gsis_id"])
+            if listed and "mean" in s:
+                # A real slate lists who plays: on a team it has, a back, receiver or tight end it
+                # leaves off, or projects at 0, is out (the week's roster and injury report can lag it).
+                kept = set(s.loc[s["mean"].fillna(0.0) > 0, "gsis_id"])
+                ball = people["position"].replace({"FB": "RB", "HB": "RB"}).isin(("RB", "WR", "TE")).to_numpy()
+                listed_team = canon(people["team"]).isin(set(canon(slate["team"]))).to_numpy()
+                people = people[~(ball & listed_team) | people["player"].isin(kept).to_numpy()]
         people["key"] = canon(people["team"]).to_numpy()
         people = people.merge(sides[["game", "key", "team"]].rename(columns={"team": "code"}), on="key")
         usage = recent_usage(self.history, t)
@@ -461,22 +455,25 @@ class Season:
 
     # ------------------------------------------------------------------------------- playing
     def play(self, week: int, slate: pd.DataFrame, n: int, seed: int = 0, log=lambda msg: None,
-             centre: bool | None = None, workers: int = 1, batch: int | None = None, out=(),
-             plays: int | None = None, fit_seed: int | None = None):
+             fit_shares: bool | None = None, workers: int = 1, batch: int | None = None, out=(),
+             plays: int | None = None, fit_seed: int | None = None, listed: bool = False):
         """Each slate player's DraftKings points in n plays of each of the slate's games
-        (len(slate) by n), and one row per game (see the module's docstring). With centre (by
-        default, when the slate has projections: a `mean` column), each slate player's shares are
-        first fitted to their projection (fit), their points then centred on it (centre_points)
-        and each team's drawn together (team_draw, with self.team_sd); self.report then holds each
-        player's projection and simulated averages. With `batch`, the games are played that many
-        times at once (bounding memory), each batch with a seed of its own; with `workers` above 1,
-        in as many worker processes (play_pool). Players in `out` (NFL player IDs) don't play.
-        self.unplaced marks the slate players the week's games don't have (left at 0).
+        (len(slate) by n), and one row per game (see the module's docstring): a slate's points are
+        its games' plays. With fit_shares (by default, when the slate has projections: a `mean`
+        column), each slate player's shares are first fitted to their projection (fit), each
+        team's total left where its games put it; self.report then holds each player's projection
+        and their simulated averages before the fit (`start`) and as played (`own`). With
+        `listed` (a real slate, which lists everyone who plays), the backs, receivers and tight
+        ends it leaves off or projects at 0 don't play (players). With `batch`, the games are
+        played that many times at once (bounding memory), each batch with a seed of its own; with
+        `workers` above 1, in as many worker processes (play_pool). Players in `out` (NFL player
+        IDs) don't play. self.unplaced marks the slate players the week's games don't have (left
+        at 0).
 
         With `plays` below n, each game is played only that many times and its plays are dealt
-        out to the n slates (deal), before the centring and the team draw, which every slate
-        draws afresh. The share fit is seeded by fit_seed (by default the run's seed) and kept
-        (self.fits): a later run of the same slate with the same fit seed uses it again."""
+        out to the n slates (deal). The share fit is seeded by fit_seed (by default the run's
+        seed) and kept (self.fits): a later run of the same slate with the same fit seed uses it
+        again."""
         started = time.time()
         self.batch = batch
         k = n if not plays or plays >= n else int(plays)
@@ -484,14 +481,14 @@ class Season:
         try:
             games = self.week_games(week, slate)
             style = self.style(week, games)
-            frame = self.lifts(week, self.players(week, slate, games, out=out))
+            frame = self.lifts(week, self.players(week, slate, games, out=out, listed=listed))
             shifts = self.shifts(week, games, frame)
             log(f"{self.season} week {week}: habits, players and lifts ({time.time() - started:.0f}s)")
-            centre = "mean" in slate if centre is None else centre
+            fit_shares = "mean" in slate if fit_shares is None else fit_shares
             self.report = None
-            if centre:
+            if fit_shares:
                 fit_seed = seed if fit_seed is None else int(fit_seed)
-                key = (week, slate_key(slate, out), self.fit_rounds, self.fit_sims, fit_seed)
+                key = (week, slate_key(slate, out), listed, self.fit_rounds, self.fit_sims, fit_seed)
                 if key in self.fits:
                     log(f"{self.season} week {week}: shares as fitted for an earlier run (fit seed {fit_seed})")
                 else:
@@ -507,10 +504,8 @@ class Season:
             self.pool = None
         if k < n:
             scores = deal(scores, game_rows(slate, games), n, np.random.default_rng([seed, self.season, week, 4]))
-        if centre:
-            scores = self.centre_points(scores, slate)
-            scores = team_draw(scores, canon(slate["team"]).to_numpy(), slate["position"].to_numpy(),
-                               np.random.default_rng([seed, self.season, week, 3]), self.team_sd)
+        if fit_shares:
+            self.report["own"] = scores.mean(axis=1, dtype=np.float64)
         dealt = f", dealt into {n} slates" if k < n else ""
         log(f"{self.season} week {week}: {len(games)} games played {k} times{dealt} ({time.time() - started:.0f}s)")
         return scores, rows
@@ -523,9 +518,10 @@ class Season:
         over their team's (its backs', receivers' and tight ends' projections over their simulated
         points), to the power FIT_POWER, so a team's points stay where its line puts them and only
         its ball moves between its players; the starting quarterback's designed runs move by
-        QB_POWER. What the shares can't close is left to centre_points. A slate player the games
-        give no ball starts from SEED_SHARE of their position's usual. Also returns a report: each
-        slate player's projection and simulated average before the rounds (`start`)."""
+        QB_POWER. What the shares can't close stays (each team's total, the passer's throws and
+        the defences are the games'). A slate player the games give no ball starts from SEED_SHARE
+        of their position's usual. Also returns a report: each slate player's projection and
+        simulated average before the rounds (`start`)."""
         f = frame.reset_index(drop=True).copy()
         s = slate.reset_index(drop=True)
         fkey = pd.MultiIndex.from_arrays([canon(f["team"]).to_numpy(), f["player"].to_numpy()])
@@ -559,24 +555,6 @@ class Season:
         report = s[[c for c in ("gsis_id", "name", "position", "team", "mean") if c in s]].copy()
         report["start"] = start if start is not None else np.nan
         return f, report
-
-    def centre_points(self, scores: np.ndarray, slate: pd.DataFrame) -> np.ndarray:
-        """Each slate player's points centred on their projection (slate["mean"]): a player's
-        scaled by their projection over their simulated average; a defence's, which can be
-        negative, moved by the difference (and held at DST_FLOOR). A player the games give less
-        than a quarter of their projection is scaled by 4 at most. Adds each player's simulated
-        average (`own`) and the scale or move to self.report."""
-        proj = slate["mean"].to_numpy(float)
-        own = scores.mean(axis=1).astype(float)
-        dst = (slate["position"] == "DST").to_numpy()
-        scale = np.where(dst, 1.0, np.where(own > 0, proj / np.maximum(own, 1e-9), 1.0))
-        scale = np.clip(scale, 0.0, 4.0)
-        move = np.where(dst, proj - own, 0.0)
-        out = scores * scale[:, None].astype(np.float32) + move[:, None].astype(np.float32)
-        out[dst] = np.maximum(out[dst], DST_FLOOR)
-        if self.report is not None:
-            self.report["own"], self.report["scale"], self.report["move"] = own, scale, move
-        return out
 
     def _play(self, week: int, slate: pd.DataFrame, games: pd.DataFrame, style: pd.DataFrame, frame: pd.DataFrame,
               shifts: dict, n: int, seed: int, log=lambda msg: None):

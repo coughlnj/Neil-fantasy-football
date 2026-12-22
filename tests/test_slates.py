@@ -206,42 +206,6 @@ def test_a_week_played_with_its_slate(season):
     assert abs((games["sim_home_pts"] - implied).mean()) < 1.5
 
 
-def test_points_centred_on_the_projection():
-    sea = S.Season.__new__(S.Season)
-    sea.report = None
-    rng = np.random.default_rng(0)
-    slate = pd.DataFrame({"position": ["WR", "RB", "DST", "TE"], "mean": [12.0, 3.0, 9.0, 8.0]})
-    scores = np.vstack([rng.gamma(2.0, 4.0, 5000), rng.gamma(1.0, 1.0, 5000),
-                        rng.normal(6.0, 5.0, 5000), rng.gamma(1.0, 1.0, 5000)]).astype(np.float32)
-    out = sea.centre_points(scores, slate)
-    assert out[0].mean() == pytest.approx(12.0, rel=1e-4) and out[1].mean() == pytest.approx(3.0, rel=1e-4)
-    assert out[0].std() / out[0].mean() == pytest.approx(scores[0].std() / scores[0].mean(), rel=1e-4)
-    # A defence moves by the difference, its spread kept, and never below DraftKings' least.
-    assert out[2].min() >= S.DST_FLOOR
-    assert np.median(out[2] - scores[2]) == pytest.approx(9.0 - scores[2].mean(), abs=1e-3)
-    # A player the games barely use is scaled by 4 at most.
-    assert out[3].mean() == pytest.approx(4.0 * scores[3].mean(), rel=1e-4)
-
-
-def test_a_teams_players_drawn_together():
-    n = 20000
-    rng = np.random.default_rng(1)
-    teams = np.array(["A", "A", "A", "B", "B"])
-    positions = np.array(["QB", "WR", "DST", "QB", "RB"])
-    points = np.vstack([np.full(n, 20.0), np.full(n, 10.0), rng.normal(6.0, 5.0, n), np.full(n, 18.0),
-                        rng.gamma(2.0, 4.0, n)]).astype(np.float32)
-    out = S.team_draw(points, teams, positions, np.random.default_rng(2), sd=0.1)
-    # Each player keeps their average; a team's players share one draw of the size asked, its
-    # defence none, and another team's draw is its own.
-    assert np.allclose(out.mean(axis=1), points.mean(axis=1), rtol=1e-5)
-    assert np.allclose(out[0] / 20.0, out[1] / 10.0, rtol=1e-5)
-    assert np.log(out[0]).std() == pytest.approx(0.1, rel=0.05)
-    assert np.array_equal(out[2], points[2])
-    assert abs(np.corrcoef(out[0], out[3])[0, 1]) < 0.05
-    assert np.corrcoef(out[3], out[4])[0, 1] > 0.05
-    assert np.array_equal(S.team_draw(points, teams, positions, np.random.default_rng(2), sd=0.0), points)
-
-
 @needs_data
 def test_shares_fitted_to_projections(season):
     frame = season.players(WEEK)
@@ -256,34 +220,45 @@ def test_shares_fitted_to_projections(season):
     n = 200
     own, _ = season._play(WEEK, slate, games, style, frame, shifts, n, seed=5)
     own = own.mean(axis=1)
-    # Each team's first two wide receivers swap projections: the second is projected for the first's points.
+    # Each team's first two wide receivers swap projections: the second is projected for the first's
+    # points. One team is projected for half as much again as its games give it.
     proj = pd.Series(own, index=slate.index)
     for team, part in slate.groupby("team"):
         wr = part.index[part["role"].isin(["WR1", "WR2"])]
         if len(wr) == 2:
             proj[wr] = proj[wr[::-1]].to_numpy()
+    ball = slate["position"].isin(["RB", "WR", "TE"]).to_numpy()
+    rich = slate.loc[ball & slate["role"].isin(["WR1", "WR2"]).to_numpy(), "team"].value_counts().index[0]
+    richer = ball & (slate["team"] == rich).to_numpy()
+    proj[richer] *= 1.5
     slate = slate.assign(mean=proj.to_numpy())
     fitted, report = season.fit(WEEK, slate, games, style, frame, shifts, rounds=3, n=n, seed=5)
     after, rows = season._play(WEEK, slate, games, style, fitted, shifts, n, seed=6)
     after = after.mean(axis=1)
-    wr = slate.index[slate["role"].isin(["WR1", "WR2"])]
+    wr = slate.index[slate["role"].isin(["WR1", "WR2"]) & ~richer]
     miss = np.abs(np.log(slate.loc[wr, "mean"] / np.maximum(own[wr], 0.05)))
     left = np.abs(np.log(slate.loc[wr, "mean"] / np.maximum(after[wr], 0.05)))
     assert left.mean() < 0.5 * miss.mean()
     assert np.allclose(report["start"], own, rtol=0.25, atol=1.5)
-    # The ball moves between a team's players; its points stay on the line.
+    # The ball moves between a team's players; its points stay on the line, and the team projected
+    # for half as much again keeps what its games give it.
     implied = rows["total_line"] / 2 + rows["spread_line"] / 2
     assert abs((rows["sim_home_pts"] - implied).mean()) < 1.5
-    # Played with its projections, each player's points are centred on them.
+    assert abs(np.log(after[richer].sum() / own[richer].sum())) < 0.15
+    # Played with its projections, a slate's points are its games' plays with the fitted shares:
+    # nothing after the plays moves them. The report holds each player's average before the fit
+    # and as played.
     rounds, sims = season.fit_rounds, season.fit_sims
     season.fit_rounds, season.fit_sims = 1, 100
     try:
         scores, _ = season.play(WEEK, slate, 100, seed=7)
     finally:
         season.fit_rounds, season.fit_sims = rounds, sims
-    skill = (slate["position"] != "DST").to_numpy() & (season.report["scale"] < 4).to_numpy()
-    assert np.allclose(scores[skill].mean(axis=1), slate.loc[skill, "mean"], rtol=1e-3)
-    assert {"start", "own", "scale", "move"} <= set(season.report.columns)
+    fitted, _ = season.fit(WEEK, slate, games, style, frame, shifts, rounds=1, n=100, seed=7)
+    plays, _ = season._play(WEEK, slate, games, style, fitted, shifts, 100, seed=7)
+    np.testing.assert_array_equal(scores, plays)
+    np.testing.assert_allclose(season.report["own"], plays.mean(axis=1, dtype=np.float64))
+    assert {"start", "own"} <= set(season.report.columns) and "scale" not in season.report
 
 
 @needs_data
@@ -374,7 +349,7 @@ def test_share_fit_kept_for_a_later_run(season, monkeypatch):
     fresh, _ = season.play(WEEK, slate, 40, seed=8, fit_seed=7)
     assert seeds == [7, 9, 7]
     np.testing.assert_array_equal(fresh, again)
-    assert {"start", "own", "scale", "move"} <= set(season.report.columns)
+    assert {"start", "own"} <= set(season.report.columns)
 
 
 @needs_data
@@ -393,3 +368,32 @@ def test_out_players_sit_but_the_slates_injured_play(season):
     assert wr1["player"] in set(injured["player"])
     assert wr1["player"] not in set(benched["player"])
     assert wr1["player"] not in set(season.players(WEEK, out={wr1["player"]})["player"])
+
+
+@needs_data
+def test_a_real_slate_lists_who_plays(season):
+    """A real slate (listed) is the later word on who plays: on a team it has, a back, receiver or
+    tight end it leaves off, or projects at 0, doesn't play, and their ball goes to the players it
+    lists; a quarterback it leaves off still plays, and a team it doesn't have is as it was."""
+    frame = season.players(WEEK)
+    wr1 = frame[frame["role"] == "WR1"].sort_values("targets").iloc[-1]       # the busiest
+    side = frame[(frame["game"] == wr1["game"]) & (frame["team"] == wr1["team"])]
+    rb1 = side[side["role"] == "RB1"].iloc[0]
+    ball = side[side["position"].isin(["RB", "WR", "TE"]) & (side["player"] != wr1["player"])]
+    slate = pd.DataFrame({"gsis_id": ball["player"].to_numpy(), "position": ball["position"].to_numpy(),
+                          "team": wr1["team"], "mean": np.where(ball["player"] == rb1["player"], 0.0, 6.0)})
+    loose, strict = season.players(WEEK, slate), season.players(WEEK, slate, listed=True)
+
+    def on(f, same=True):
+        here = (f["game"] == wr1["game"]) & (f["team"] == wr1["team"])
+        return f[here if same else ~here].set_index(["game", "team", "player"])
+
+    a, b = on(loose), on(strict)
+    players = set(b.index.get_level_values("player"))
+    assert {wr1["player"], rb1["player"]} <= set(a.index.get_level_values("player"))
+    assert wr1["player"] not in players and rb1["player"] not in players
+    assert list(b.index[b["passer"]]) == list(a.index[a["passer"]])
+    wrs = b.index[b["position"] == "WR"]
+    assert len(wrs) and (b.loc[wrs, "targets"] > a.loc[wrs, "targets"]).all()
+    cols = ["position", "targets", "carries", "plays"]
+    pd.testing.assert_frame_equal(on(loose, False)[cols], on(strict, False)[cols])

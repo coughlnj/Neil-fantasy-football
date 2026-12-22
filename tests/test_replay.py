@@ -52,9 +52,10 @@ class StubSeason:
     def __init__(self, also: int):
         self.also = also
 
-    def play(self, week, slate, n, seed=0, log=None, workers=1, batch=None, out=(), plays=None, fit_seed=None):
+    def play(self, week, slate, n, seed=0, log=None, workers=1, batch=None, out=(), plays=None, fit_seed=None,
+             listed=False):
         self.seen = {"week": week, "ids": list(slate["gsis_id"]), "out": set(out), "n": n, "seed": seed,
-                     "plays": plays, "fit_seed": fit_seed}
+                     "plays": plays, "fit_seed": fit_seed, "listed": listed}
         self.unplaced = (slate["team"] == "H02").to_numpy() | (np.arange(len(slate)) == self.also)
         scores = np.full((len(slate), n), 7.0, dtype=np.float32)
         scores[self.unplaced] = 0.0
@@ -78,6 +79,7 @@ def test_scrimmage_engine_keeps_the_books(tmp_path, monkeypatch):
                                              plays=20, fit_seed=5, log=logs.append)
     assert stub.seen["week"] == 14 and stub.seen["n"] == 40 and stub.seen["seed"] == 3
     assert stub.seen["plays"] == 20 and stub.seen["fit_seed"] == 5
+    assert stub.seen["listed"] is True                  # a projections file lists who plays
     assert stub.seen["ids"][new] == f"slate:{new}"
     assert stub.seen["out"] == {f"id{out}"}
     assert (scores[out] == 0).all() and report.loc[out, "drawn_by"] == "out (projected 0)"
