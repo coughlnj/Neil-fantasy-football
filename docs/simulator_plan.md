@@ -203,6 +203,7 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | The kicking side tries an onside kick where real sides do (phase 9 step 2) | 0.635 / 0.594 | 0.579 / 0.579 | 0.572 / 0.577 |
 | Flags at each season's rate and each game's own, on kicks and before tries; the clock after a flag played by the real rule (phase 9 step 3) | 0.610 / 0.569 | 0.578 / 0.561 | 0.574 / 0.576 |
 | Late timeouts at the recent seasons' rate, a defence concedes only three scores down, each season's own pace; flags by down and distance, with a first down only where their kind gives one (phase 9 step 4) | 0.544 / 0.580 | 0.524 / 0.509 | 0.564 / 0.572 |
+| Every line played at the recent seasons' real scoring; edges to ±1.95, a third play weighed beyond 1 (phase 9 step 5) | 0.548 / 0.543 | 0.517 / 0.506 | 0.564 / 0.565 |
 
 Phases 4, 6 and 7 didn't change how games play. From phase 5 on each row gives seeds 0
 and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays, and the two
@@ -494,10 +495,15 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   from the league's. Both teams' edges are solved for together (step 7). The map's games
   draw each habit a little wider than teams are replayed with it (1.2 times its root mean
   square over 2021–26 games), so that it is fitted where real teams play (phase 2 step 15).
-  A unit of edge is worth about 6.7 points a game (8.4 before phase 2 step 9). Edges are
-  clipped at ±0.95, so lines below about 16 points or above about 31 call for more than the
-  engine can play (about 17 and 30.5 without the part of each line that how dropbacks end
-  carries since phase 2 step 10).
+  The map aims each side at its line plus the recent seasons' real scoring over their lines
+  (`models.line_level`, +0.63 points a side on 2025–26): the line sets which team is the
+  stronger and by how much, and real scoring the level (phase 9 step 5). Up to 1 either way
+  a unit of edge is worth about 7 points a game (8.4 before phase 2 step 9). Beyond 1, a third
+  play is drawn and weighed against the one kept, with the chance of what is beyond 1, up to
+  ±1.95 (`engine.QUALITY_MAX`), at about 4.7 points a unit. Against an average offence the
+  engine holds a team to 11.4 points at −1.95 and takes it to 34.3 at +1.95 (at ±0.95, the
+  clip until phase 9 step 5, 17.6 and 28.5). A quarter of the map's offences have edges over
+  the whole reach, and its curve has cubic terms in both edges.
 - **Team habits.** Each team plays its own habits, measured on its real games (the
   season replayed in `check`, the other half of it in `teams`) and shrunk toward the
   league by how much those games show:
@@ -1025,7 +1031,22 @@ play-by-play files of the 2025–26 replays (`describe`).
    0.183 away), its underdogs scoring 0.2 to 0.4 points over their implied totals; real
    underdogs in those 207 games won as often as the engine's. In phase 8 step 1's tables (four
    seeds) those at 16 points or fewer scored 1.7 over (± 0.3), and since step 2 1.1 over (±
-   0.3). Phase 8 step 4 takes up the bottom of the reach.
+   0.3). Phase 8 step 4 moved the bottom of the reach to phase 9 step 5.
+
+   Since phase 9 step 5 an edge goes to ±1.95: beyond 1, a third play is weighed against the
+   one kept. The map plays every line at the recent seasons' real scoring (+0.63 a side on
+   2025–26), and its curve reaches every line from 12 to 34 points within 0.7. Replaying every
+   2021–26 game at the lines' own level (two seeds of the map), those at 16 or fewer scored 0.07
+   and 0.47 over (real 0.16 under ± 0.65), those at 28 to 31 0.59 and 0.10 over (real 0.04 under
+   ± 0.71) and those above 31 0.35 and 0.33 under (real 0.49 under ± 2.11). What's left:
+   - The level is one number for every line and season. Around 2021–26's (+0.30), one band of
+     real sides in nine lies beyond two standard errors (lines of 26 to 28 scored 1.49 over ±
+     0.57), and the level moves from season to season (2021–22 −0.21, 2023–24 +0.51, 2025–26
+     +0.63). A fit plays its two latest seasons' level, so `players` and `teams`, which replay
+     2021–26 on one fit, play 2021–24 above their real level.
+   - Teams at 16 points or fewer score 10 or fewer in 31.8% of their games (`players`, four
+     seeds) against real ones' 41.3% ± 3.9: about their lines on average, but with less of a
+     tail below.
 6. **A team's passing.** Replaying every 2021–26 game with its players, real teams' targets
    spread more from game to game than the engine's: sd 7.9 a game against 7.0, at about the
    same mean. Real teams' yards a pass also swing more from game to game beyond what chance
@@ -1068,7 +1089,10 @@ play-by-play files of the 2025–26 replays (`describe`).
      against 70.9; 2.2 to 2.6 in replays of 2021–23, whose kickoffs come from 2025–26's plays),
      so replays of older seasons reach their lines' points on fewer yards. And yards a pass are
      0.19 to 0.30 short in every season from 2022 on, with less of a swing in yards after the
-     catch (0.50 beyond chance against 0.61).
+     catch (0.50 beyond chance against 0.61). Since phase 9 step 5 plays every line at real
+     scoring's level they are 0.06 short over 2021–26 (7.05 against 7.11 ± 0.05), but swing
+     more beyond chance within a team's season than real ones do (0.68 against 0.44 ± 0.12;
+     0.56 before).
 7. **Kicks the engine doesn't play** (phase 5 step 2). A punt the kicking side
    recovers after a muff: 0.77% of 2025–26's punts, about once in 18 games. The punt pool
    keeps only punts after which the other side had the ball or scored, so the engine always
@@ -9571,12 +9595,12 @@ measure shows beyond them goes to the known gaps.
      2 inside the rule's 10. With the long tail, 2 of its 878 plays took longer than that and
      left less than 10 seconds, so in that test each play takes its average
      (`DURATION_LOG_SD` 0). The full suite passes (311 tests).
-4. **The weakest offences.** Moved to phase 9 (its step 5). An edge is clipped at ±0.95, so
-   the engine can't hold a team much below 16 points: teams whose lines imply 16 or fewer score
-   1.5 points over them in replays (real ones 0.2 under, ± 0.7), and the defences facing them
-   score less than real ones for it (gap 5). The options, from gap 5: a strength that shows in
-   more of how plays turn out, so that a unit of edge is worth more; or a third play drawn for
-   edges beyond the clip.
+4. **The weakest offences.** Moved to phase 9, and done there (its step 5). An edge is clipped
+   at ±0.95, so the engine can't hold a team much below 16 points: teams whose lines imply 16
+   or fewer score 1.5 points over them in replays (real ones 0.2 under, ± 0.7), and the
+   defences facing them score less than real ones for it (gap 5). The options, from gap 5: a
+   strength that shows in more of how plays turn out, so that a unit of edge is worth more; or
+   a third play drawn for edges beyond the clip.
 5. **The verdict again.** Moved to phase 9 (its step 7). With steps 2 to 4 in, the
    walk-forward on ETR's weeks (10 to the last played) and the contest replays are played
    again with the new engine, and phase 7's rule (`ffsim verdict`) says whether the usual run
@@ -10154,11 +10178,296 @@ beyond them goes to the known gaps.
      −0.469 ± 0.021).
    - Not run: `players`, whose shares and points the step leaves alone beyond plays a game,
      and the walk-forward, which step 7 runs.
-5. **Strength from real scoring** (gap 5; phase 8 step 4).
-   - The line sets which team is stronger and by how much, and real scoring sets the level.
-     So offences play at real completion, yards-a-pass and interception rates, not
-     handicapped down to the lines' points.
-   - Teams whose lines imply 16 points or fewer are held to them.
+5. **Strength from real scoring** (gap 5; phase 8 step 4). Done. The QualityMap now plays every
+   line at real scoring's level. It aims each side at its line plus how far the fit's two
+   latest seasons' real teams scored over theirs (`models.line_level`; +0.63 points a side on
+   2025–26). The line sets which team is the stronger and by how much, and real scoring the
+   level. So offences play at real completion, yards-a-pass and interception rates. An edge now
+   goes to ±1.95, where it stopped at ±0.95: beyond 1, a third play is drawn and weighed against
+   the one kept. Against an average offence the engine can now hold a team to about 11 points or
+   take it to 34, where it could not go below about 17.6 or above 28.5. Teams whose lines imply
+   16 points or fewer now score about what they imply.
+   - **What real games do.**
+     - **The level.** Real teams scored 0.63 points a side over their lines' implied points in
+       2025–26 (0.57 in 2025, 0.72 in 2026), 0.51 over in 2023–24 and 0.21 under in 2021–22.
+       Over 2016–26 the miss hardly moves with the line: 0.03 ± 0.03 points for each point of
+       line (0.12 ± 0.07 in 2025–26). So the lines tell teams apart about right, and their level
+       is what moves from season to season. The engine played each line at its own level. At
+       step 4 its sides scored 0.25 and 0.32 under their lines in `check` (seeds 0 and 1), 44.4
+       and 44.2 points a game against 46.1. They passed for 7.00 and 6.97 yards a pass against
+       7.12, and threw a touchdown on 4.3% and 4.4% of passes against 4.7%.
+     - **The reach.** An edge kept the better (or worse) of two plays, so at ±0.95 the engine
+       could not hold a team much below 17.6 points against an average offence, nor take it
+       above 28.5. The map asked for more than the engine could play. Aimed at lines of 12, 14
+       and 16 points against 22.4, its sides scored 5.9, 3.8 and 1.6 over them, and at 31 and 34
+       2.5 and 5.6 under. Replaying every 2021–26 game (two replays, at the lines' own level):
+       - the 172 sides whose lines implied 16 or fewer scored 0.90 over them (real 0.16 under
+         ± 0.65);
+       - the 181 at 28 to 31, 1.15 over (real 0.04 under ± 0.71);
+       - the 22 above 31, 1.83 under (real 0.49 under ± 2.11).
+   - **The engine.**
+     - **The level** (`models.line_level`, `GameModel.line_level`). The fit's recent seasons'
+       real points a side (touchdowns, field goals, tries and the defence's scores) over each
+       side's implied points, from the `implied` column that `teams.with_line_offsets` now adds.
+       The QualityMap aims each side at its line plus the level. A model fitted on a log without
+       lines has 0, the lines' own level. Each season's fit takes its own level, so the
+       walk-forward's 2023 slates play at 2021–22's (−0.21) and its 2026 slates at 2024–25's
+       (+0.65).
+     - **The reach** (`engine.QUALITY_MAX`, 1.95). Up to 1 either way, an edge is the chance of
+       keeping the better (or worse) of two plays, as before. Beyond 1, a third play of the same
+       look and ending is drawn and weighed against the one kept, with the chance of what is
+       beyond 1. The same rules hold for it:
+       - a play that ends differently replaces the kept one only part of the time (0.3 for a
+         completion, 0.2 for a turnover, 0.4 for keeping the series on schedule);
+       - an offence that needs the clock stopped takes it only where both plays leave the clock
+         alike.
+
+       Runs, the day's form and the late situations' part of the edge are held to ±1.95 too.
+     - **What a unit of edge is worth.** Against an average offence (4,000 games each; the fit on
+       all of 2021–26; the league's habits):
+
+       | The edge | −1.95 | −1 | 0 | +1 | +1.95 |
+       |-|-:|-:|-:|-:|-:|
+       | Points | 11.4 | 16.0 | 22.9 | 29.9 | 34.3 |
+       | Completions | 56.1% | 59.7% | 64.5% | 69.7% | 73.5% |
+       | Yards a pass | 4.81 | 5.76 | 7.18 | 8.55 | 9.48 |
+       | Interceptions a pass | 3.1% | 2.7% | 2.3% | 1.9% | 1.5% |
+
+       So a unit is worth about 7 points up to 1 either way, and about 4.7 beyond.
+     - **The map** (`teams.QualityMap`).
+       - Its curve has cubic terms in both edges (`POWERS`): its own cubed, the opponent's
+         cubed, its own squared times the opponent's, and its own times the opponent's squared.
+       - A quarter of its league's offences have edges drawn over all of ±1.95 (`WIDE_SHARE`).
+         The rest are drawn over ±0.8, as before.
+       - Both sides' edges are solved for together by Newton's method, from the linear solve.
+       - Aimed at lines against 22.4 with the league's habits, it comes within 0.7 of every line
+         from 12 to 34 points (12: 0.49 over; 16: 0.69 under; 22.4: 0.13 under; 31: 0.20 over;
+         34: 0.15 under). Game plans' pairs of lines come within 0.5.
+       - Without the cubic terms the curve missed the ends by 1.1 and 0.9. Quartic terms,
+         hinges at ±1 or terms in the edge's size fitted held-out games no better (an rms miss
+         of 9.14 points for each).
+   - **Points against the lines, a side** (`check`, real 2025–26 against seeds 0 and 1):
+
+     | | Real | Step 4 | Step 5 |
+     |-|-:|-:|-:|
+     | All | +0.63 | −0.25 / −0.32 | +0.48 / +0.76 |
+     | 2025 | +0.57 | −0.15 / −0.22 | +0.35 / +0.78 |
+     | 2026 | +0.72 | −0.38 / −0.45 | +0.64 / +0.73 |
+     | Lines of 16 or fewer (56 sides) | −1.23 ± 1.19 | +0.12 / +0.63 | −0.45 / −0.10 |
+     | Lines of 28 to 31 (60 sides) | +1.38 ± 1.11 | −1.40 / −0.14 | −0.44 / 0.00 |
+
+     Replaying every 2021–26 game in sample (two replays at the lines' own level, two seeds of
+     the map; step 4's in brackets; real 2021–26 sides with their standard errors):
+     - the sides at 16 or fewer scored 0.07 and 0.47 over (0.90 over; real 0.16 under ± 0.65);
+     - those at 28 to 31, 0.59 and 0.10 over (1.15 over; real 0.04 under ± 0.71);
+     - those above 31, 0.35 and 0.33 under (1.83 under; real 0.49 under ± 2.11);
+     - all sides together, 0.02 and 0.15 under (0.00).
+   - **How offences pass** (`check`):
+
+     | | Real | Step 4 | Step 5 |
+     |-|-:|-:|-:|
+     | Completions | 64.4% | 64.3% / 64.0% | 64.8% / 64.7% |
+     | Yards a pass | 7.12 | 7.00 / 6.97 | 7.14 / 7.22 |
+     | Interceptions a pass | 2.24% | 2.25% / 2.40% | 2.35% / 2.34% |
+     | Touchdowns a pass | 4.66% | 4.31% / 4.38% | 4.77% / 4.67% |
+     | Yards a pass, lines of 16 or fewer | 5.80 | 5.86 / 5.96 | 5.82 / 5.72 |
+     | – 20 to 24.5 | 7.15 | 6.99 / 6.92 | 7.21 / 7.20 |
+     | – over 28 | 8.31 | 7.85 / 8.19 | 8.31 / 8.32 |
+     | Completions, lines over 28 | 69.6% | 66.9% / 67.3% | 68.5% / 67.9% |
+
+     Sacks came on 6.35% and 6.34% of dropbacks against 6.53%. Runs gained 4.26 and 4.28 yards
+     against 4.19, and fumbles were lost on 0.76% of plays in both seeds against 0.69%.
+   - **Games** (`check`, seeds 0 and 1; step 4's in brackets).
+     - Points 45.8 and 46.4 a game against 46.1 (44.4 and 44.2). Touchdowns 4.84 and 4.85
+       against 4.76 (4.59 and 4.55), field goal tries 3.74 and 3.90 against 4.10 (3.87 and
+       3.91), and yards a play 5.46 and 5.51 against 5.43 (5.39 and 5.36).
+     - Series from 1st and 10 were kept alive 69.6% of the time in both seeds against 69.7%
+       (68.8% and 68.5%). Third downs converted on 39.6% and 39.2% of plays against 39.8% (38.4%
+       and 38.1%).
+     - Drives came to 21.50 and 21.49 a game against 20.96 (21.52 and 21.81), three-and-outs to
+       4.49 and 4.39 against 4.26 (4.58 and 4.73), and punts to 7.60 and 7.52 against 7.28
+       (7.86 and 8.04).
+     - The game's total spreads as real ones do (sd 13.6 and 14.2 against 14.1), and so does
+       the margin (13.9 and 14.1 against 14.0).
+     - By season: 2025's points 45.6 and 46.4 against 46.0 (44.6 and 44.4), and 2026's 46.1 and
+       46.3 against 46.3 (44.1 and 43.9). 2025's drives 21.36 and 21.30 against 20.60 (21.54
+       and 21.69), and 2026's 21.70 and 21.73 against 21.42 (21.50 and 21.97).
+   - **The classifiers** (`check`).
+     - Games 0.548 and 0.543, drives 0.517 and 0.506, plays 0.564 and 0.565.
+     - Step 4: 0.544 and 0.580, 0.524 and 0.509, 0.564 and 0.572. Step 1: 0.586 and 0.594,
+       0.565 and 0.573, 0.569 and 0.576.
+     - Every level reads nearer real than at step 1 in both seeds. On the two seeds' mean,
+       every level reads nearer real than at step 4: games 0.546 against 0.562, drives 0.512
+       against 0.517, plays 0.565 against 0.568. Seed 0's games read 0.548 against step 4's
+       0.544, inside the 0.036 that step 4's two seeds differ by. So the step goes in.
+     - What gives games away now: timeouts, snaps in the fourth quarter's last two minutes,
+       drives and the pass rate (seed 0). In seed 1: drives, seconds a play in neutral
+       situations, snaps in the last two minutes, kneel-downs and timeouts in the last two
+       minutes.
+     - Drives are given away by where they start, their seconds and their yards. Plays: a
+       play's seconds (0.062 and 0.054), then the yard line, the time left in the half and
+       yards.
+   - **What's left** (into gaps 1, 2 and 5).
+     - Drives stay 0.5 a game over (21.50 and 21.49 against 20.96), though series are now kept
+       alive at the real rate. Over by season: 2025 by 0.7, 2026 by 0.3. The engine's games have
+       55.1 and 55.2 series against 54.3.
+     - Field goal tries: 3.74 and 3.90 a game against 4.10. 6.23% and 6.52% of the series from
+       1st and 10 end in one against 6.98%, and 5.11% in both seeds end in a touchdown against
+       4.95%.
+     - Fourth downs: 51.2% and 51.3% convert against 54.7% (step 4 50.6% and 51.1%), from 4.1
+       yards to go against 3.8.
+     - Close games late: 47.2% and 48.0% of games are within 8 points with 2:00 left against
+       50.8%. That was 51.2% and 50.3% at step 4, and 46.7% to 51.2% over the engine's runs
+       since step 1. Defences call 0.88 and 0.90 timeouts a game in the fourth quarter's last
+       two minutes against 1.03 (0.92 and 0.96). Both halves' last two minutes have 4.21 and
+       4.18 timeouts a game against 4.44 (4.24 and 4.38).
+     - The level is one number for every line. Around 2021–26's (+0.30), one band of real sides
+       in nine lies beyond two standard errors: lines of 26 to 28 scored 1.49 over (± 0.57). The
+       others are within 1.1. The level also moves by season (2021–22 −0.21, 2023–24 +0.51,
+       2025–26 +0.63). So a fit's level is its two latest seasons', not the next one's.
+   - **Tests** (new):
+     - `test_quality_map_plays_each_line_at_the_level`;
+     - `test_line_level_is_real_scoring_over_the_lines`;
+     - `test_an_edge_beyond_one_weighs_a_third_play`;
+     - `test_the_weakest_and_strongest_lines_are_within_reach` (lines of 14 and 32 played
+       through the map; on four seeds of the map the four sides came within 1.5 points).
+
+     `test_quality_map_solves_both_sides_together` and
+     `test_team_runs_are_read_back_from_simulated_games` hand their maps the ten quality terms.
+     `test_each_season_plays_at_its_own_pace` (phase 9 step 4) plays 6,400 games a run, where it
+     played 800:
+     - On its seed, the plain games' fourth-down calls read 0.139 over the model's, beyond the
+       0.1 it allows.
+     - At 800 games that reading has an sd of 0.05 to 0.06 with or without the step. It was
+       beyond 0.1 on 2 of 24 seeds before the step and on 1 of 24 after (means −0.013 and
+       +0.023, ± 0.011).
+     - With the edge held at 0.95, the step's code plays the same games as before, draw for
+       draw. The third play's draws change the stream of every game in a batch where any one
+       goes past 1.
+     - At 6,400 games every check holds on seeds 25 to 32 with the same bounds (at 2,400,
+       3,200 and 4,800 one seed of the eight missed the slow games' upper bound).
+
+     The full suite passes (331 tests).
+   - **Team habits** (`teams`, seed 0; step 4's in brackets).
+     - Run strength's league mean is now 0.006 (−0.020, real 0.005), and teams differ in it by
+       0.082 (0.064, real 0.134 ± 0.011).
+     - Plays a drive 6.08 (6.03, real 6.20).
+     - In a game, the two teams' points correlate 0.003 (−0.033, real −0.025 ± 0.028), and their
+       first downs −0.162 (−0.199, real −0.152 ± 0.027). Their yards a play correlate 0.113
+       (0.089, real 0.062 ± 0.025), and their pass shares −0.381 (−0.360, real −0.315 ± 0.023).
+     - The other habits moved within noise.
+   - **Players** (`players`, seeds 0 to 3; the engine before the step in brackets).
+     - DraftKings points a game, real 2021–26 against simulated: quarterbacks 17.33 against
+       17.32 (16.88), first running backs 14.52 against 14.71 (14.18), first wide receivers
+       14.45 against 14.58 (14.26), second 9.29 against 9.51 (9.17), first tight ends 8.73
+       against 8.70 (8.69), and defences 6.12 against 6.32 (6.37). The quarterback's points
+       spread with an sd of 8.27 against 8.52 (8.16), and reach 30 or more in 7.6% of games
+       against 7.6% (7.0%).
+     - Phase 8's tables: 33 of their 146 figures are more than two standard errors from real
+       (40), at 1.44 standard errors from real on average (1.55). The same code moves the count
+       by about 4 between sets of seeds (phase 8 step 3).
+     - Now inside:
+       - the quarterback's points (mean and 90th percentile);
+       - yards a pass (7.05 against 7.11 ± 0.05; 6.91), with the chance part of its swing;
+       - the completion rate (64.5% against 64.8%; 63.9%);
+       - passing yards a game (232.0 against 234.6 ± 2.0; 228.9) and their spread within a
+         team's season;
+       - 2025–26's plays a game;
+       - the two quarterbacks (+0.126 against +0.181 ± 0.028; +0.114), and the quarterback with
+         the other side's first running back;
+       - the quarterback and the first tight end with their own team's points;
+       - the 25 to 28 band's points over its lines, and the defences facing the 22 to 25 band.
+     - Now outside, each by 2.0 to 2.5 standard errors:
+       - yards a pass's swing beyond chance within a team's season (0.68 against 0.44 ± 0.12;
+         0.56);
+       - sacks a game (2.32 against 2.41 ± 0.05; 2.35);
+       - 2021–24's plays (61.29 a team against 61.58 ± 0.12; 61.42), and the spread of
+         2025–26's plays a game;
+       - the two first wide receivers (+0.034 against +0.090 ± 0.026; +0.056);
+       - the quarterback with the other side's dropbacks (+0.110 against +0.160 ± 0.020;
+         +0.128);
+       - the defences facing offences at 19 to 22 points.
+     - `players` replays 2021–26 on one fit, so every season plays at 2025–26's level (+0.63; real
+       2021–26 +0.30). Its sides score 0.44 to 0.76 over their lines in each band from 16 to 31
+       points (−0.27 to +0.29), and the defences facing them score less. Those at 16 or fewer
+       now score with the rest (0.68 over, where before they stood out at 0.81). But they still
+       score 10 or fewer less often than real ones: 31.8% of their games against 41.3% ± 3.9
+       (31.7%).
+   - **The walk-forward** (`ffsim walkforward --seasons Y --engines scrimmage`, each season of
+     2023–26, 2026 to its week 14; 3,000 simulations a week), against phase 8 step 3's, the last
+     run, on the 68 weeks both played. The difference therefore takes in phase 9 steps 2 to 4
+     as well.
+
+     | The walk-forward, 2023–26 | Step 5 | Phase 8 step 3 |
+     |-|-:|-:|
+     | Players: CRPS | 3.328 | 3.328 |
+     | – below the 10th percentile | 8.8% | 8.7% |
+     | – above the 90th | 11.1% | 11.0% |
+     | – above the 99th | 1.35% | 1.31% |
+     | Quarterbacks: below the 10th | 12.1% | 11.6% |
+     | – above the 90th | 12.5% | 12.5% |
+     | Pairs: from real, on average | 0.021 | 0.022 |
+     | – more than 2 se off | 3 | 3 |
+     | Stacks: CRPS | 10.184 | 10.186 |
+     | – below the 10th percentile | 9.2% | 9.1% |
+     | – above the 90th | 12.3% | 12.2% |
+     | – above the 99th | 1.79% | 1.76% |
+     | – with a bring-back: above the 90th | 11.4% | 11.4% |
+     | Moneyline: Brier score (the market's 0.211) | 0.211 | 0.211 |
+     | Teams over their lines, home / away (real +0.83 / +0.32) | +0.22 / +0.20 | −0.05 / −0.01 |
+
+     - Players' CRPS is 0.0005 lower player by player (± 0.0004), and stacks' 0.0027 lower (±
+       0.0009). Quarterbacks fell below their 10th percentiles in 10 more of their 1,978 games;
+       the other shares moved by less.
+     - The same three pairs miss: the quarterback with the second wide receiver (+0.277; real
+       +0.326 ± 0.041) and with the same team's defence (−0.052; real −0.103 ± 0.045), and the
+       first wide receiver with the other side's defence (−0.117; real −0.165 ± 0.044).
+     - By line: the 112 sides at 16 or fewer scored 0.39 over their lines (1.01 at phase 8 step
+       3; real 0.15 under ± 0.81). The 324 at 25 to 28 scored 0.30 over (0.03; real 1.66 ±
+       0.52), and the 96 at 28 to 31 0.68 over (0.06 under; real 1.84 ± 0.94).
+     - Each season's slates play their fit's two latest seasons' level. In 2025 and 2026 it
+       matches the season's own: the sides scored 0.56 and 0.68 over their lines a side (phase
+       8 step 3 0.13 under and 0.03 over), real ones 0.56 and 0.66. In 2023 it is 2021–22's
+       −0.21, and the sides scored 0.30 under where real ones scored 0.29 over (0.00 before).
+       In 2024 it is 2022–23's +0.12: 0.02 over, against 0.82 real (0.00).
+   - **ETR's weeks** (`ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid
+     scrimmage --projections data/raw/projections --qb-links --team-spread`, 3,000 simulations a
+     week), against phase 7 step 4's run, the last on these weeks. The difference therefore
+     takes in phase 8 steps 2 and 3 and phase 9 steps 2 to 4 as well. The default and the hybrid
+     score as they did to the last digit, so their columns below are both runs'.
+
+     | ETR's weeks (1,259 player-games, 52 games) | Scrimmage | Phase 7 step 4 | Default | Hybrid |
+     |-|-:|-:|-:|-:|
+     | Players: CRPS | 2.867 | 2.867 | 2.868 | 2.872 |
+     | – below the 10th percentile | 6.0% | 6.1% | 9.6% | 8.5% |
+     | – above the 90th | 11.8% | 12.3% | 12.3% | 12.9% |
+     | – above the 99th | 2.14% | 2.07% | 4.85% | 3.18% |
+     | Quantile score, 99th percentile | 0.235 | 0.238 | 0.314 | 0.278 |
+     | Stacks (1,249): CRPS | 9.472 | 9.470 | 9.441 | 9.458 |
+     | – above the 90th | 10.9% | 11.1% | 12.0% | 11.8% |
+     | – above the 99th | 0.80% | 0.48% | 1.84% | 1.52% |
+     | Moneyline: Brier score (the market's 0.172) | 0.175 | 0.180 | | |
+     | Teams over their lines, home / away | +0.64 / +0.52 | −0.10 / −0.16 | | |
+
+     - Players' CRPS doesn't move (+0.0001 ± 0.0013, player by player). Scrimmage's ranges stay
+       ahead of the hybrid's by 0.005 (± 0.005) and of the default's by 0.001 (± 0.004).
+     - Its 99th percentiles still score best of the three, a little better than before.
+     - These 52 games' real teams scored 2.60 and 1.84 points over their lines, home and away.
+       So the level brings the engine's sides nearer them, as it does in the moneyline's Brier
+       score.
+   - **The text** (`describe`, seed 0, fitted in sample; step 4's in brackets).
+     - The text classifier (B) reads:
+       - passes 0.533 (0.537), runs 0.579 (0.578), sacks and scrambles 0.548 (0.562);
+       - punts 0.563 (0.550), kickoffs 0.541 (0.554), kicks and tries 0.525 (0.540);
+       - flags 0.552 (0.559), timeouts 0.543 (0.542), whole drives 0.563 (0.574).
+     - With names taken out: kicks and tries 0.536 (0.546), punts 0.528 (0.523), kickoffs 0.504
+       (0.497), whole drives 0.552 (0.559).
+     - The files still read back as their logs: `touchback` in every cell, `kick_formation` in
+       all but one, the clock before the snap in 99.99% of cells and `pre_snap` in all but 13
+       (7).
+     - The game, drive and play classifiers on the files read 0.545, 0.502 and 0.561 (0.513,
+       0.516 and 0.557), as on the logs. With 480 games a side, the games' sd over folds is
+       0.06 (0.03); `check`'s out-of-sample games, two seeds, read 0.548 and 0.543.
 6. **Slates from the plays** (gap 13). A slate's points are its games' plays.
    - ETR's projections go in through each player's share of the ball, as now, and each
      team's total stays the engine's.

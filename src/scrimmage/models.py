@@ -1480,6 +1480,11 @@ class GameModel:
     # penalties pool by flag_bucket. None: penalty_rate on every snap, and the pool by the
     # clock alone (models fitted before phase 9 step 4).
     penalty_rates: np.ndarray | None = None
+    # How many points a side the recent seasons' real teams scored over what their betting
+    # lines implied (line_level). The QualityMap plays every line this much higher: the line
+    # sets which team is the stronger and by how much, and real scoring the level (phase 9
+    # step 5). 0: the lines' own level (models fitted on a log without lines).
+    line_level: float = 0.0
 
 
 # A flag before the snap: nothing comes before PENALTY in the text but what can come ahead of a
@@ -1838,6 +1843,28 @@ def run_strength(model, log: pd.DataFrame) -> np.ndarray:
     return out
 
 
+def line_level(log: pd.DataFrame) -> float:
+    """How many points a side real teams scored over what their betting lines implied, on
+    average over the games of `log` with a line (its `implied` column, the points the line
+    expected of each row's offence: teams.with_line_offsets); 0 without one."""
+    if "implied" not in log:
+        return 0.0
+    e = log
+    off_pts = (6 * e["touchdown"] + 3 * ((e["event"] == "field_goal") & (e["fg_made"] == 1))
+               + ((e["event"] == "extra_point") & (e["xp_good"] == 1))
+               + 2 * ((e["event"] == "two_point") & (e["two_pt_good"] == 1)))
+    def_pts = 6 * e["def_td"] + 2 * e["safety"]
+    home = (e["home_off"] == 1).to_numpy()
+    sides = pd.DataFrame({"game": e["game"].to_numpy(), "home": np.where(home, off_pts, def_pts),
+                          "away": np.where(home, def_pts, off_pts), "home_line": e["implied"].where(home),
+                          "away_line": e["implied"].where(~home)})
+    g = sides.groupby("game").agg(home=("home", "sum"), away=("away", "sum"), home_line=("home_line", "first"),
+                                  away_line=("away_line", "first")).dropna()
+    if g.empty:
+        return 0.0
+    return float((g["home"] - g["home_line"] + g["away"] - g["away_line"]).mean() / 2)
+
+
 def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=None, recent_seasons=None,
         seed: int = 0, log_fn=lambda m: None) -> GameModel:
     """Fit everything from an event log of real games (realdata.load_events).
@@ -1848,7 +1875,9 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
     average offence's log-odds of a dropback in the engine (teams.pass_offsets), and the pass
     model's shifts by state are fitted over it (NaN counts as 0). A `hurry_offset` column is
     the same for going to the line without a huddle (teams.hurry_offsets, where the engine adds
-    it: outside the late windows, downs 1-3), for the choice model's shifts by state."""
+    it: outside the late windows, downs 1-3), for the choice model's shifts by state. An
+    `implied` column (the points each row's offence was expected to score) gives the recent
+    seasons' line_level."""
     log = log.reset_index(drop=True)
     seasons = sorted(log["season"].unique())
     recent_seasons = recent_seasons or seasons[-2:]
@@ -2371,4 +2400,4 @@ def fit(log: pd.DataFrame, pbp_desc: pd.Series | None = None, outcome_seasons=No
                      flag_game_sd=FLAG_GAME_SD, kick_flags=kick_flags, kick_flag_rate=kick_flag_rate,
                      try_flags=try_flags, try_flag_rate=try_flag_rate, marks=marks, mark_rate=mark_rate,
                      punt_flagged=punt_flagged, punt_flag_share=punt_flag_share, timeout_def_shift=timeout_def_shift,
-                     penalty_rates=penalty_rates)
+                     penalty_rates=penalty_rates, line_level=line_level(e[e["season"].isin(recent_seasons)]))

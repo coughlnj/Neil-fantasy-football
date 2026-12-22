@@ -51,6 +51,12 @@ STATS = ["points", "plays", "dropbacks", "pass_att", "completions", "pass_yards"
 # plays that left the clock running (2021-24; 66% in 2025-26), those down 17 or more after 6%
 # (1%). Phase 9 step 4 took it from 8 points (a defence two scores down conceded) to 16.
 CONCEDE = 16
+# Each offence's edge goes up to this either way. Up to 1 it is the chance of keeping the
+# better (or worse) of two plays, and beyond that the chance of keeping the better of that
+# one and a third, so that the lines at the ends of the league's are within reach (phase 9
+# step 5: at 0.95, the edge of two plays, the engine could not hold a team under about 17.6
+# points against an average one).
+QUALITY_MAX = 1.95
 
 
 def reaches_two_minutes(before, after) -> np.ndarray:
@@ -131,11 +137,13 @@ def simulate(model: M.GameModel, n: int, rng: np.random.Generator, quality=0.0, 
              log_games: int = 0, on_play=None, on_try=None, max_steps: int = 700, threads: int | None = 1):
     """Simulate one matchup n times.
 
-    quality: each offence's edge, -1 to 1 (a second real play of the same look and ending is
-      drawn and the better, or worse, one kept with this probability; one that ended
-      differently, complete rather than incomplete or kept rather than turned over, only
-      part of the time: model.swap_complete, model.swap_turnover; and one that succeeded
-      where the first had too, models.play_success, only model.swap_success of the time).
+    quality: each offence's edge, from -QUALITY_MAX to QUALITY_MAX (a second real play of the
+      same look and ending is drawn and the better, or worse, one kept with this probability;
+      one that ended differently, complete rather than incomplete or kept rather than turned
+      over, only part of the time: model.swap_complete, model.swap_turnover; and one that
+      succeeded where the first had too, models.play_success, only model.swap_success of the
+      time. Beyond 1 either way, a third is drawn and weighed against the one kept, as the
+      second was, with the chance of what is beyond 1).
       One value per team, or shape (2, n). Each game adds its own draws around it:
       model.team_sd for each offence, model.game_sd for both. Each offence's pass habit
       moves by its own draw too (model.plan_sd), outside the late windows.
@@ -225,7 +233,7 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     if model.team_sd > 0 or model.game_sd > 0:
         # What the line doesn't know: each offence's form on the day, and conditions both share.
         quality = quality + model.team_sd * rng.standard_normal((2, n)) + model.game_sd * rng.standard_normal(n)
-    quality = np.clip(quality, -0.95, 0.95)
+    quality = np.clip(quality, -QUALITY_MAX, QUALITY_MAX)
     pace, hurry_pace = (_per_game(style[k], n) for k in ("pace", "hurry_pace"))
     # Each offence's pass habit in each of the situations of models.PASS_SITUATIONS, with its
     # game plan on the day outside the late windows (early downs, red zone, third down).
@@ -272,9 +280,9 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
     run_q = quality * run_quality + _per_game(style["run_edge"], n) - _per_game(style["run_stop"], n)[::-1]
     if run_day is not None:
         run_q = run_q + run_day
-    run_q = np.clip(run_q, -0.95, 0.95)
+    run_q = np.clip(run_q, -QUALITY_MAX, QUALITY_MAX)
     if pass_day is not None:
-        quality = np.clip(quality + pass_day, -0.95, 0.95)
+        quality = np.clip(quality + pass_day, -QUALITY_MAX, QUALITY_MAX)
     # Look habits: shape (2 teams, n games, 2 kinds of play (dropback, run), look features).
     look_habit = np.zeros((2, n, 2, M.LOOK_FEATURES.shape[1]))
     for name, value in style["looks"].items():
@@ -990,8 +998,10 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
         if model.late_quality is not None:
             # Late plays come from real offences already better (ahead) or worse (behind)
             # than at other times: that much of the offence's own quality is taken off.
-            q = np.clip(q - model.late_quality[is_run, late], -0.95, 0.95)
+            q = np.clip(q - model.late_quality[is_run, late], -QUALITY_MAX, QUALITY_MAX)
         compare = (q != 0).any()
+        third = compare and bool((np.abs(q) > 1).any())
+        n_more = int(compare) + int(third)
         if tilted:
             # The look first, from the mix among the real plays drawn from, tilted by the
             # league's shift in this situation and the offence's habits; then how a dropback
@@ -1010,8 +1020,8 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
             else:
                 ending_tilt = None
             rows = model.plays.draw_looks(bucket, rng.random(len(k)), yl[k], togo[k], shift @ M.LOOK_FEATURES.T,
-                                          more=(rng.random(len(k)),) if compare else (), ending_tilt=ending_tilt,
-                                          cells=urgent_on)
+                                          more=tuple(rng.random(len(k)) for _ in range(n_more)),
+                                          ending_tilt=ending_tilt, cells=urgent_on)
             if urgent_on:
                 rows, cells = rows
                 clock_sel = (urgent > 0) & (is_run == 0) & ~hail
@@ -1020,35 +1030,43 @@ def _simulate(model, n, rng, quality, run_quality, style, season_type, log_games
                         keep_clock(r, cells, clock_sel, urgent, k)
                 else:
                     clock_sel = None
-            row, other = rows[0], rows[-1]
+            row, others = rows[0], rows[1:]
         else:
             draw = (lambda u: model.plays.draw_near(bucket, u, yl[k], togo[k])) if model.plays.key is not None \
                 else (lambda u: model.plays.draw(bucket, u))
             row = draw(rng.random(len(k)))
-            other = draw(rng.random(len(k))) if compare else row
+            others = [draw(rng.random(len(k))) for _ in range(n_more)]
             clock_sel = None
         if compare:
             value = lambda r: M.play_value(col["gain"][r], col["td"][r], (col["interception"][r] + col["fumble_lost"][r]) > 0)
-            swap = (rng.random(len(k)) < np.abs(q)) & (np.sign(q) * (value(other) - value(row)) > 0)
-            if partial_swap:
-                # A second play that ends differently from the first (complete rather than
-                # incomplete, kept rather than turned over) replaces it only part of the time.
-                a, b = ends[row], ends[other]
-                share = np.where(a == b, 1.0, np.where((a == M.TURNOVER) | (b == M.TURNOVER), model.swap_turnover,
-                                                       model.swap_complete))
-                if success_swap:
-                    # So does one that succeeded where the first had too (a longer gain).
-                    both = np.ones(len(k), dtype=bool)
-                    for r in (row, other):
-                        both &= M.play_success(col["gain"][r], col["td"][r], pool_lost[r], pool_first[r], down[k],
-                                               togo[k], yl[k])
-                    share = np.where(both, share * model.swap_success, share)
-                swap &= rng.random(len(k)) < share
-            if clock_sel is not None:
-                # An offence that needs the clock stopped weighs it above the yards: of two
-                # plays that leave it differently, it keeps the first (as drawn, tilted).
-                swap &= ~clock_sel | (clock_of(row, k) == clock_of(other, k))
-            row = np.where(swap, other, row)
+
+            def weigh(row, other, chance):
+                swap = (rng.random(len(k)) < chance) & (np.sign(q) * (value(other) - value(row)) > 0)
+                if partial_swap:
+                    # A second play that ends differently from the first (complete rather than
+                    # incomplete, kept rather than turned over) replaces it only part of the time.
+                    a, b = ends[row], ends[other]
+                    share = np.where(a == b, 1.0, np.where((a == M.TURNOVER) | (b == M.TURNOVER), model.swap_turnover,
+                                                           model.swap_complete))
+                    if success_swap:
+                        # So does one that succeeded where the first had too (a longer gain).
+                        both = np.ones(len(k), dtype=bool)
+                        for r in (row, other):
+                            both &= M.play_success(col["gain"][r], col["td"][r], pool_lost[r], pool_first[r], down[k],
+                                                   togo[k], yl[k])
+                        share = np.where(both, share * model.swap_success, share)
+                    swap &= rng.random(len(k)) < share
+                if clock_sel is not None:
+                    # An offence that needs the clock stopped weighs it above the yards: of two
+                    # plays that leave it differently, it keeps the first (as drawn, tilted).
+                    swap &= ~clock_sel | (clock_of(row, k) == clock_of(other, k))
+                return np.where(swap, other, row)
+
+            # The second play with the chance of the edge up to 1; a third, against the one
+            # kept, with the chance of what is beyond (QUALITY_MAX).
+            row = weigh(row, others[0], np.minimum(np.abs(q), 1.0))
+            if third:
+                row = weigh(row, others[1], np.abs(q) - 1.0)
 
         hail_rows = model.hail.draw(np.zeros(int(hail.sum()), int), rng.random(int(hail.sum())))
 

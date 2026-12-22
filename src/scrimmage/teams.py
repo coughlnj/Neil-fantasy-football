@@ -57,7 +57,7 @@ import numpy as np
 import pandas as pd
 
 from . import models as M
-from .engine import simulate
+from .engine import QUALITY_MAX, simulate
 from .log import RUNNING, late_window
 
 TEAM_ALIASES = {"LA": "LAR", "WSH": "WAS", "JAC": "JAX", "OAK": "LV", "SD": "LAC", "STL": "LAR"}
@@ -639,7 +639,9 @@ class QualityMap:
     offences score more together than their separate edges add up to) and when a style is
     far from the league's (very fast and very slow teams both run more plays than a
     straight line says). Each game's two qualities are then solved for together, by
-    Newton's method."""
+    Newton's method, for each side's line plus the model's line_level: the line sets which
+    team is the stronger and by how much, and the recent seasons' real scoring the level
+    (phase 9 step 5)."""
 
     # A little wider than real teams' habits as `replay` plays them: 1.2 times the root mean
     # square of each over 2021-26 games, with each season's team styles (`team_style`) and
@@ -658,13 +660,26 @@ class QualityMap:
                 "pers_other_run": 1.6, "behind": 0.22, "deep": 0.16, "sack": 0.25, "scramble": 0.6, "behind_long": 0.19,
                 "deep_long": 0.21, "sack_long": 0.092, "scramble_long": 0.032, "run_edge": 0.063, "run_stop": 0.062}
     QUALITY_TERMS = ("base", "own quality", "opponent's quality", "own x opponent's", "own squared",
-                     "opponent's squared")
+                     "opponent's squared", "own cubed", "opponent's cubed", "own squared x opponent's",
+                     "own x opponent's squared")
+    # The powers of the side's own quality and its opponent's in each of QUALITY_TERMS. Since
+    # phase 9 step 5 an edge reaches beyond the better of two plays (engine.QUALITY_MAX), where
+    # each unit of it is worth less, so the curve bends the other way at its ends: cubed terms.
+    POWERS = ((0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2), (3, 0), (0, 3), (2, 1), (1, 2))
+    # The simulated games' qualities: from -CORE to CORE, where most lines put teams, but for
+    # WIDE_SHARE of offences, from anywhere the engine plays, so that the curve holds at its ends.
+    CORE, WIDE_SHARE = 0.8, 0.25
+    # Added to every side's line (the model's line_level; a map made without a model, none).
+    level = 0.0
 
     def __init__(self, model: M.GameModel, n: int = 40000, seed: int = 0, run_quality: float = M.RUN_QUALITY):
         rng = np.random.default_rng(seed)
         self.names = tuple(self.STYLE_SD)
         self.run_quality = run_quality
-        q = rng.uniform(-0.8, 0.8, (2, n))
+        self.level = float(model.line_level)
+        q = rng.uniform(-self.CORE, self.CORE, (2, n))
+        wide = rng.random((2, n)) < self.WIDE_SHARE
+        q[wide] = rng.uniform(-QUALITY_MAX, QUALITY_MAX, int(wide.sum()))
         style = {k: sd * rng.standard_normal((2, n)) for k, sd in self.STYLE_SD.items()}
         stats, _ = simulate(model, n, rng, quality=q, run_quality=run_quality, **engine_style(style))
         x = np.vstack([_terms(q, style, self.names, 0), _terms(q, style, self.names, 1)])
@@ -678,36 +693,50 @@ class QualityMap:
         return [*self.QUALITY_TERMS] + [f"{side} {k}{power}" for k in self.names for power in ("", " squared")
                                         for side in ("own", "opponent's")]
 
+    def curve(self, own, opp) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """What a side's own quality and its opponent's give its points, beyond the base, and
+        how that moves with each of them."""
+        own, opp = np.asarray(own, float), np.asarray(opp, float)
+        f, d_own, d_opp = np.zeros_like(own), np.zeros_like(own), np.zeros_like(own)
+        for c, (a, b) in zip(self.coef[1:len(self.POWERS)], self.POWERS[1:]):
+            f = f + c * own ** a * opp ** b
+            if a:
+                d_own = d_own + c * a * own ** (a - 1) * opp ** b
+            if b:
+                d_opp = d_opp + c * b * own ** a * opp ** (b - 1)
+        return f, d_own, d_opp
+
     def __call__(self, implied_home, implied_away, style: dict | None = None) -> np.ndarray:
-        """Shape (2, len) array of qualities for home (row 0) and away (row 1). style: each
-        team's habits by name, each of shape (2, len); a habit left out is the league's."""
-        i = np.vstack([np.asarray(implied_home, float), np.asarray(implied_away, float)])
-        c = self.coef
+        """Shape (2, len) array of qualities for home (row 0) and away (row 1), each side's for
+        its line plus `level`. style: each team's habits by name, each of shape (2, len); a
+        habit left out is the league's."""
+        i = np.vstack([np.asarray(implied_home, float), np.asarray(implied_away, float)]) + self.level
+        c, n_q = self.coef, len(self.POWERS)
         # What each side needs from quality: its line, less what both teams' styles give it.
         given = np.full_like(i, c[0])
         for j, k in enumerate(self.names):
             v = np.zeros_like(i) if style is None or k not in style else np.asarray(style[k], float)
-            own, opp, own2, opp2 = c[6 + 4 * j: 10 + 4 * j]
+            own, opp, own2, opp2 = c[n_q + 4 * j: n_q + 4 + 4 * j]
             given += own * v + opp * v[::-1] + own2 * v ** 2 + opp2 * v[::-1] ** 2
         r = i - given
         det = self.a * self.a - self.b * self.b
-        q = np.vstack([self.a * r[0] - self.b * r[1], self.a * r[1] - self.b * r[0]]) / det
-        for _ in range(8):
-            q0, q1 = q
-            f0 = c[1] * q0 + c[2] * q1 + c[3] * q0 * q1 + c[4] * q0 ** 2 + c[5] * q1 ** 2 - r[0]
-            f1 = c[1] * q1 + c[2] * q0 + c[3] * q0 * q1 + c[4] * q1 ** 2 + c[5] * q0 ** 2 - r[1]
-            d00, d01 = c[1] + c[3] * q1 + 2 * c[4] * q0, c[2] + c[3] * q0 + 2 * c[5] * q1
-            d10, d11 = c[2] + c[3] * q1 + 2 * c[5] * q0, c[1] + c[3] * q0 + 2 * c[4] * q1
+        q = np.clip(np.vstack([self.a * r[0] - self.b * r[1], self.a * r[1] - self.b * r[0]]) / det,
+                    -QUALITY_MAX, QUALITY_MAX)
+        for _ in range(12):
+            f0, d00, d01 = self.curve(q[0], q[1])
+            f1, d11, d10 = self.curve(q[1], q[0])
+            f0, f1 = f0 - r[0], f1 - r[1]
             det = d00 * d11 - d01 * d10
-            q = np.clip(q - np.vstack([d11 * f0 - d01 * f1, d00 * f1 - d10 * f0]) / det, -0.95, 0.95)
+            q = np.clip(q - np.vstack([d11 * f0 - d01 * f1, d00 * f1 - d10 * f0]) / det, -QUALITY_MAX, QUALITY_MAX)
         return q
 
 
 def _terms(q, style: dict, names, side) -> np.ndarray:
-    """The QualityMap's regression terms for one side of each game (shape (n, 6 + 4 * habits)):
-    the quality terms, then for each habit its own and the opponent's value and their squares."""
+    """The QualityMap's regression terms for one side of each game (shape (n, 10 + 4 * habits)):
+    the quality terms (QualityMap.POWERS), then for each habit its own and the opponent's value
+    and their squares."""
     o, p = side, 1 - side
-    cols = [np.ones(q.shape[1]), q[o], q[p], q[o] * q[p], q[o] ** 2, q[p] ** 2]
+    cols = [q[o] ** a * q[p] ** b for a, b in QualityMap.POWERS]
     for k in names:
         v = style[k] if k in style else np.zeros_like(q)
         cols += [v[o], v[p], v[o] ** 2, v[p] ** 2]
@@ -784,9 +813,11 @@ def hurry_offsets(log: pd.DataFrame, games: pd.DataFrame, tempo_line: float = 1.
 
 
 def with_line_offsets(log: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
-    """`log` with the columns models.fit fits the league's shifts by state over: pass_offset
-    and hurry_offset."""
-    return log.assign(pass_offset=pass_offsets(log, games), hurry_offset=hurry_offsets(log, games))
+    """`log` with the columns models.fit fits the league's shifts by state over, pass_offset
+    and hurry_offset, and the one it reads the recent seasons' scoring against the lines
+    from: implied, the points each row's offence was expected to score (`own_implied`)."""
+    return log.assign(pass_offset=pass_offsets(log, games), hurry_offset=hurry_offsets(log, games),
+                      implied=own_implied(log, games))
 
 
 def implied_points(games: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:

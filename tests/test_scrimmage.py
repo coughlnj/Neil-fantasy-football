@@ -598,8 +598,12 @@ def test_each_season_plays_at_its_own_pace(fitted):
     style = pd.DataFrame({"go": 0.0}, index=sorted(set(events["offence"])))
     assert abs(pace) < 0.1 and abs(hurry_pace) < 0.3 and abs(T.season_go(events, model, style)) < 0.05
 
+    # 6,400 games a run: at 800, the plain games' go read beyond 0.1 on 2 of 24 seeds before
+    # phase 9 step 5 and on 1 of 24 after (sd 0.05 to 0.06), and the two runs' difference below
+    # ran 0.35 to 0.50. At 6,400 the plain games' go is within 0.03 on seeds 25 to 32, and the
+    # difference runs 0.45 to 0.52.
     def season(**habits):
-        _, log = simulate(model, 800, np.random.default_rng(25), quality=(0.0, 0.0), log_games=800, **habits)
+        _, log = simulate(model, 6400, np.random.default_rng(25), quality=(0.0, 0.0), log_games=6400, **habits)
         log["offence"] = np.where(log["home_off"] == 1, "H", "A")
         return log.assign(season=2025)
 
@@ -610,8 +614,8 @@ def test_each_season_plays_at_its_own_pace(fitted):
     assert 1.2 < T.season_pace(slow, model)[0] - base_pace < 1.6
     assert 0.3 < T.season_go(slow, model, two) - base_go < 0.55
     # A team's own habit is taken out first: the season's then is what's left of it, and on the
-    # same games the habit moves the season's by itself shrunk (0.45 at 800 games: the same over
-    # seeds, where the two sims' difference above runs 0.35 to 0.50).
+    # same games the habit moves the season's by itself shrunk (0.49 at 6,400 games: the same
+    # over seeds).
     own = T.season_go(slow, model, two.assign(go=0.5))
     assert abs(own) < 0.1 and 0.4 < T.season_go(slow, model, two) - own < 0.5
 
@@ -1062,6 +1066,45 @@ def test_quality_changes_how_a_play_ends_only_part_of_the_time(fitted):
     assert never[2] > plain[2] + 0.8
 
 
+@needs_data
+def test_an_edge_beyond_one_weighs_a_third_play(fitted):
+    """Up to 1 an edge is the chance of keeping the better (or worse) of two plays; beyond, of
+    keeping the better of that one and a third (engine.QUALITY_MAX). Each step of edge moves
+    points and yards a pass the same way, and beyond 1 a unit of edge is worth less than up to
+    it (phase 9 step 5: at -1.95, -1, 0, 1 and 1.95, about 12, 16, 23, 30 and 34 points against
+    a neutral offence, the steps beyond 1 4.1 to 4.7 points and those up to it 5.9 to 7.5, over
+    four seeds of 1,000 games)."""
+    import dataclasses
+    from scrimmage.engine import QUALITY_MAX
+    _, model = fitted
+    calm = dataclasses.replace(model, team_sd=0.0, game_sd=0.0, pass_day_sd=0.0, run_day_sd=0.0)
+    edges, n = [-QUALITY_MAX, -1.0, 0.0, 1.0, QUALITY_MAX], 1500
+    q = np.vstack([np.repeat(edges, n), np.zeros(len(edges) * n)])
+    stats, _ = simulate(calm, q.shape[1], np.random.default_rng(21), quality=q)
+    by_edge = {k: stats[k][0].reshape(len(edges), n).sum(axis=1) for k in ("points", "pass_yards", "pass_att")}
+    points, ypa = by_edge["points"] / n, by_edge["pass_yards"] / by_edge["pass_att"]
+    assert np.all(np.diff(points) > 2.0) and np.all(np.diff(ypa) > 0.3)
+    assert points[1] - points[0] < points[2] - points[1]
+    assert points[4] - points[3] < points[3] - points[2]
+
+
+@needs_data
+def test_the_weakest_and_strongest_lines_are_within_reach(fitted):
+    """Lines far from the league's are played at their points (phase 9 step 5): 14 points
+    against 24, and 32 against 20. With the edge stopped at the better of two plays (0.95), a
+    team could not be held under about 17.6 points against an average one, nor taken past
+    about 28.5. On four seeds of the map (8,000 games each) the four sides came within 1.5
+    points of their lines."""
+    from scrimmage import teams as T
+    _, model = fitted
+    qmap = T.QualityMap(model, n=8000, seed=0)
+    n = 1200
+    ih, ia = np.repeat([14.0, 32.0], n), np.repeat([24.0, 20.0], n)
+    stats, _ = simulate(model, 2 * n, np.random.default_rng(31), quality=qmap(ih, ia))
+    points = stats["points"].reshape(2, 2, n).mean(axis=2)
+    assert np.allclose(points, [[14.0, 32.0], [24.0, 20.0]], atol=2.0)
+
+
 def test_a_play_succeeds_by_down():
     """A play keeps its series on schedule with 40% of the yards to go on first down, 60% on
     second and all of them on third and fourth, or with a first down or a touchdown, and the
@@ -1103,6 +1146,49 @@ def test_strength_keeps_series_on_schedule_more_than_it_lengthens_gains(fitted):
     assert always[1] > never[1] + 0.35 and never[1] < plain[1] + 0.15
 
 
+def test_quality_map_plays_each_line_at_the_level():
+    """The map plays every side's line plus the model's line_level (the recent seasons' real
+    scoring over their lines), and reaches past the better of two plays where a line needs it
+    (phase 9 step 5): on a curve like the engine's, about 13 points against 27 and 31 against
+    17 take edges beyond 1."""
+    from scrimmage import teams as T
+    from scrimmage.engine import QUALITY_MAX
+    qmap = object.__new__(T.QualityMap)
+    qmap.names = ()
+    qmap.coef = np.array([23.09, 6.95, -1.067, 0.311, 0.006, 0.182, -0.345, -0.028, 0.042, 0.204])
+    qmap.base, qmap.a, qmap.b = 23.09, 6.95, -1.067
+    implied = np.array([[13.0, 31.0, 22.0], [27.0, 17.0, 22.0]])
+    at_lines = qmap(implied[0], implied[1])
+    qmap.level = 0.6
+    q = qmap(implied[0], implied[1])
+    for side in (0, 1):
+        x = T._terms(q, {}, (), side)
+        assert np.allclose(x @ qmap.coef, implied[side] + 0.6, atol=1e-6)
+    assert q[0, 0] < -1.0 and q[0, 1] > 1.0 and np.abs(q).max() < QUALITY_MAX
+    assert (q > at_lines).all()
+
+
+def test_line_level_is_real_scoring_over_the_lines():
+    """line_level: the points each side scored (its offence's, and its defence's touchdowns and
+    safeties) less what its line implied, on average over the games with a line."""
+    rows = [  # game, home_off, event, touchdown, fg_made, xp_good, two_pt_good, def_td, safety, implied
+        ("a", 1, "pass", 1, 0, 0, 0, 0, 0, 24.0),
+        ("a", 1, "extra_point", 0, 0, 1, 0, 0, 0, 24.0),     # home 7
+        ("a", 0, "field_goal", 0, 1, 0, 0, 0, 0, 20.0),      # away 3
+        ("a", 0, "run", 0, 0, 0, 0, 0, 1, 20.0),             # a safety: home 9
+        ("a", 1, "pass", 0, 0, 0, 0, 1, 0, 24.0),            # returned for a touchdown: away 9
+        ("b", 1, "run", 1, 0, 0, 0, 0, 0, np.nan),           # no line
+        ("b", 0, "run", 0, 0, 0, 0, 0, 0, np.nan),
+        ("c", 1, "field_goal", 0, 1, 0, 0, 0, 0, 17.0),      # home 3
+        ("c", 0, "run", 1, 0, 0, 0, 0, 0, 27.0),
+        ("c", 0, "two_point", 0, 0, 0, 1, 0, 0, 27.0),       # away 8
+    ]
+    log = pd.DataFrame(rows, columns=["game", "home_off", "event", "touchdown", "fg_made", "xp_good", "two_pt_good",
+                                      "def_td", "safety", "implied"])
+    assert M.line_level(log) == pytest.approx((9 - 24 + 9 - 20 + 3 - 17 + 8 - 27) / 4)
+    assert M.line_level(log.drop(columns="implied")) == 0.0
+
+
 def test_quality_map_league_draws_every_habit():
     """The map's league draws each habit a team's style gives the engine (the defence's
     pass_against goes into the offence's plan, game_plans), each a little wider than real
@@ -1117,7 +1203,8 @@ def test_quality_map_solves_both_sides_together():
     from scrimmage import teams as T
     qmap = object.__new__(T.QualityMap)
     qmap.names = ("lean", "pace")
-    qmap.coef = np.array([23.0, 20.3, -3.9, 1.3, 0.0, 2.2, 2.7, 1.6, 0.0, 0.0, -0.2, -0.17, 0.05, 0.04])
+    qmap.coef = np.array([23.0, 20.3, -3.9, 1.3, 0.0, 2.2, -0.6, 0.1, 0.2, -0.3, 2.7, 1.6, 0.0, 0.0, -0.2, -0.17,
+                          0.05, 0.04])
     qmap.base, qmap.a, qmap.b = 23.0, 20.3, -3.9
     implied = np.array([[28.0, 23.0, 23.0, 30.0], [17.0, 23.0, 23.0, 26.0]])
     style = {"lean": np.array([[0.0, 0.0, 0.3, 0.1], [0.0, 0.0, 0.0, -0.2]]),
@@ -1973,7 +2060,7 @@ def test_team_runs_are_read_back_from_simulated_games(fitted):
     _, model = fitted
     qmap = object.__new__(T.QualityMap)
     qmap.names, qmap.run_quality = (), M.RUN_QUALITY
-    qmap.coef = np.array([23.0, 15.8, -3.2, 0.0, 0.0, 0.0])
+    qmap.coef = np.array([23.0, 15.8, -3.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     qmap.base, qmap.a, qmap.b = 23.0, 15.8, -3.2
     rng = np.random.default_rng(11)
     # 2,400 games: the strength of single runs is noisy (sd 1.7 a run), and models.run_strength
