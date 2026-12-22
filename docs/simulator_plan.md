@@ -37,10 +37,10 @@ python -m scrimmage describe --out out/describe
                                              # (about 10 minutes; the files in out/describe/pbp)
 ffsim walkforward --seasons 2023 2025 --engines default hybrid scrimmage --out out/wf
                                              # slates on past weeks (phase 4; about 80 minutes a season)
-ffsim walkforward --seasons 2026 --weeks 10 14 --engines default hybrid scrimmage \
+ffsim walkforward --seasons 2026 --weeks 10 15 --engines default hybrid scrimmage \
     --projections data/raw/projections --qb-links --team-spread --out out/wf_etr
                                              # ETR's real slates, once played (phase 4 step 4;
-                                             # about 13 minutes)
+                                             # about 2½ minutes a week)
 ffsim field-check data/raw/contests/2026-12-06_198386147.csv
                                              # the opponent field against a real contest's
                                              # (phase 6; 15-20 minutes a week)
@@ -51,7 +51,7 @@ ffsim replay --out out/replay                # every simulator's grades against 
                                              # every played week with ETR's projections (phase 7;
                                              # 10-12 minutes a week)
 ffsim verdict                                # phase 7's rule on the replays and ETR's slates:
-                                             # whether Scrimmage stays in the usual weekly run
+                                             # which simulators the usual weekly run keeps
 pytest tests/test_scrimmage.py               # rules every simulated game must obey
 pytest tests/test_players.py                 # the player layer and the players measure
 pytest tests/test_slates.py                  # slates: the week's players, from earlier games only
@@ -153,8 +153,9 @@ drawn from the weekly run's field. It reports each simulator's top fifth and top
 they finished in the top 1%, and their ROI), the log score of its top-1% and cash chances
 against a constant chance, and where two simulators disagree (see phase 7). `ffsim verdict`
 takes phase 7's rule on the replays and the walk-forward on ETR's slates: it put Scrimmage in
-the usual weekly run. Neither sees how real the games look, and from phase 9 on they don't
-decide what goes into the engine.
+the usual weekly run, and taken again at phase 9 step 7 it took the default simulator out.
+Neither sees how real the games look, and from phase 9 on they don't decide what goes into the
+engine.
 
 The real and simulated play-by-play share one event format (`scrimmage/log.py`). It
 has one row per snap or timeout, with the clock recorded in whole seconds as the
@@ -205,8 +206,8 @@ Classifier AUC, real 2025–26 games against simulated ones (0.5 = cannot tell):
 | Late timeouts at the recent seasons' rate, a defence concedes only three scores down, each season's own pace; flags by down and distance, with a first down only where their kind gives one (phase 9 step 4) | 0.544 / 0.580 | 0.524 / 0.509 | 0.564 / 0.572 |
 | Every line played at the recent seasons' real scoring; edges to ±1.95, a third play weighed beyond 1 (phase 9 step 5) | 0.548 / 0.543 | 0.517 / 0.506 | 0.564 / 0.565 |
 
-Phases 4, 6 and 7, and phase 9 step 6, didn't change how games play. From phase 5 on each
-row gives seeds 0 and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays,
+Phases 4, 6 and 7, and phase 9 steps 6 and 7, didn't change how games play. From phase 5 on
+each row gives seeds 0 and 1; the folds' sd is about 0.02 for games and 0.01 for drives and plays,
 and the two seeds of one engine have differed by up to 0.05 for games. The rows before phase
 9 fit on 2021–26, the seasons they replay included, and take each team's habits from the
 season they replay. From phase 9 step 1 on, each half of a season is replayed by a fit on
@@ -8963,7 +8964,7 @@ The phase has four steps, fixed now. What the measure shows beyond them goes to 
        done are kept) and `ffsim replay` (weeks replayed are kept), then `ffsim verdict`.
      - If the rule changes the usual run, `WEEK_ENGINES["usual"]` changes with it.
 
-### Phase 8: how players' points move together
+### Phase 8: how players' points move together (done; steps 4 and 5 in phase 9)
 
 Phases 3 and 4 made each player's points spread around their projection, and phase 7 put
 Scrimmage in the weekly run. What a lineup still needs from it is how players' points move
@@ -9612,15 +9613,16 @@ measure shows beyond them goes to the known gaps.
    defences facing them score less than real ones for it (gap 5). The options, from gap 5: a
    strength that shows in more of how plays turn out, so that a unit of edge is worth more; or
    a third play drawn for edges beyond the clip.
-5. **The verdict again.** Moved to phase 9 (its step 7). With steps 2 to 4 in, the
-   walk-forward on ETR's weeks (10 to the last played) and the contest replays are played
-   again with the new engine, and phase 7's rule (`ffsim verdict`) says whether the usual run
-   changes. If it does, `WEEK_ENGINES["usual"]` changes with it.
+5. **The verdict again.** Moved to phase 9, and done there (its step 7): the default
+   simulator left the usual run. With steps 2 to 4 in, the walk-forward on ETR's weeks (10 to
+   the last played) and the contest replays are played again with the new engine, and phase
+   7's rule (`ffsim verdict`) says whether the usual run changes. If it does,
+   `WEEK_ENGINES["usual"]` changes with it.
 
 Phase 8 stops at step 3: on 21 December the work so far was read back against the goal, and
 what gives games away comes first (phase 9).
 
-### Phase 9: the gaps that give games away
+### Phase 9: the gaps that give games away (done)
 
 From phase 3 on, Scrimmage was judged more and more by lineups:
 - A miss got a step of its own only if it clearly changed players' DraftKings points (phases
@@ -10639,10 +10641,160 @@ beyond them goes to the known gaps.
        projects a team's passing above the games', its quarterback stays below the projection.
      - On ETR's weeks real games gave 0.16% of the ball to players ETR doesn't list, which the
        engine now gives to the players it does.
-7. **The verdict again** (phase 8 step 5). With steps 2 to 6 in, run `check`, `teams` and
-   `players`, then the walk-forward on every week from 2023 on and on ETR's weeks, and the
-   contest replays. Phase 7's rule (`ffsim verdict`) says whether the usual run changes, and
-   `WEEK_ENGINES["usual"]` changes with it.
+7. **The verdict again** (phase 8 step 5). Done: the default simulator leaves the usual run,
+   and the hybrid and Scrimmage stay. Taken again on six weeks, phase 7's rule finds
+   Scrimmage's top-1% log score 0.87 ± 0.27 (x1000) above the default's, 3.2 standard errors,
+   and 0.55 ± 0.38 above the hybrid's. Its 99th percentiles still score best on ETR's weeks.
+   `ffsim week` without `--engine` now runs the hybrid and Scrimmage. `check`, `teams` and
+   `players` give step 5's figures line for line, since step 6 changed no game.
+   - **The data.** The nflverse files were fetched again on 22 December, with 2026's week 15
+     (16 games, all scored; one a 13–13 tie). Weeks 1 to 14 are as before, less 14 player rows
+     nflverse dropped. FTN's charting has 15 of the week's 16 games, and 2026's participation
+     isn't published. The walk-forwards and the replays ran on these files. `check`, `teams`
+     and `players` ran on the files through week 14, which steps 1 to 5 were measured on.
+   - **Games** (`check`, seeds 0 and 1): games 0.548 and 0.543, drives 0.517 and 0.506, plays
+     0.564 and 0.565, as at step 5. Step 1's baseline was 0.586 and 0.594, 0.565 and 0.573,
+     and 0.569 and 0.576. On the two seeds' mean, games read 0.546 against 0.590, drives 0.512
+     against 0.569 and plays 0.565 against 0.573. What gives them away is as step 5 found.
+   - **Team habits and players** (`teams`, seed 0; `players`, seeds 0 to 3) are step 5's
+     tables line for line. 33 of phase 8's 146 figures lie more than two standard errors from
+     real, at 1.44 standard errors on average.
+   - **The walk-forward from 2023 on.** Each season of 2023–26 at 3,000 simulations a week,
+     2026 to its week 15: 69 weeks, 21,560 player-games and 24,572 stack-games. Step 6's 68
+     weeks give its figures to the last digit, so only week 15 was played. Against step 5's,
+     before slates were their games' plays:
+
+     | The walk-forward, 2023–26 | Step 7 (69 weeks) | Step 5 (68 weeks) |
+     |-|-:|-:|
+     | Players: CRPS | 3.283 | 3.328 |
+     | – below the 10th percentile | 8.7% | 8.8% |
+     | – above the 90th | 11.3% | 11.1% |
+     | – above the 99th | 1.21% | 1.35% |
+     | – quantile score, 99th percentile | 0.233 | 0.258 |
+     | Quarterbacks: CRPS | 4.424 | 4.566 |
+     | – below the 10th | 12.1% | 12.1% |
+     | – above the 90th | 11.5% | 12.5% |
+     | Pairs: from real, on average | 0.021 | 0.021 |
+     | – more than 2 se off | 3 | 3 |
+     | Stacks: CRPS | 9.909 | 10.184 |
+     | – below the 10th percentile | 9.1% | 9.2% |
+     | – above the 90th | 13.4% | 12.3% |
+     | – above the 99th | 1.71% | 1.79% |
+     | – with a bring-back: above the 90th | 12.9% | 11.4% |
+
+     - Week 15 alone (319 player-games): CRPS 3.258, the 99th percentile's quantile score
+       0.195, and stacks' CRPS 8.485.
+     - The plays average 0.967 of real points. Scrimmage's chance of a home win scores 0.2113
+       (Brier), against the moneyline's 0.2115.
+     - The same three pairs miss: the quarterback with the second wide receiver (+0.262; real
+       +0.328 ± 0.040) and with the same team's defence (−0.056; real −0.106 ± 0.044), and
+       the first wide receiver with the other side's defence (−0.119; real −0.166 ± 0.043).
+   - **ETR's weeks** (`ffsim walkforward --seasons 2026 --weeks 10 15 --engines default hybrid
+     scrimmage --projections data/raw/projections --qb-links --team-spread --out out/wf_etr`,
+     3,000 simulations a week). Weeks 10 to 14 give step 6's figures: Scrimmage's to the last
+     digit, and the default's and the hybrid's within 0.001 for every player. Week 15 is 20
+     December's slate on its last projections (`2026-12-20_v4.csv`), with 259 of its 309
+     players played.
+
+     | ETR's weeks 10–15 (1,518 player-games, 63 games) | Default | Hybrid | Scrimmage |
+     |-|-:|-:|-:|
+     | Players: CRPS | 2.861 | 2.864 | 2.847 |
+     | – below the 10th percentile | 10.3% | 9.3% | 6.3% |
+     | – above the 90th | 11.7% | 12.3% | 11.6% |
+     | – above the 99th | 4.41% | 2.90% | 1.78% |
+     | Quantile score, 99th percentile | 0.297 | 0.264 | 0.217 |
+     | – over Scrimmage's (± se) | +0.080 ± 0.015 | +0.047 ± 0.011 | |
+     | Quarterbacks: CRPS | 4.621 | 4.616 | 4.583 |
+     | Stacks (1,502): CRPS | 9.296 | 9.299 | 9.226 |
+     | – below the 10th percentile | 7.6% | 8.6% | 8.6% |
+     | – above the 90th | 11.2% | 11.0% | 10.4% |
+     | – above the 99th | 1.60% | 1.27% | 0.60% |
+     | – with a bring-back: above the 90th | 12.4% | 12.4% | 10.3% |
+     | Pairs: from real (more than 2 se off) | 0.085 (2) | 0.106 (2) | 0.074 (2) |
+
+     - Scrimmage's players score 0.014 (± 0.011) better than the default's and 0.017
+       (± 0.011) better than the hybrid's, and its stacks 0.070 (± 0.034) and 0.072
+       (± 0.035). By position it trails only on tight ends, by 0.012 and 0.015.
+     - Week 15 alone (259 player-games, 11 games): Scrimmage's CRPS is 2.773, against 2.826
+       for the default and 2.825 for the hybrid. Its 99th percentiles score 0.179, against
+       0.217 and 0.192.
+     - Scrimmage's two pairs off are the first back with the first wide receiver (−0.038;
+       real +0.142 ± 0.177) and the first backs across the game (−0.081; real +0.112 ±
+       0.178).
+     - Its chance of a home win scores 0.184 (Brier) against the moneyline's 0.183.
+   - **The replays** (`ffsim replay --out out/replay`, 20,000 slates for each simulator and
+     20,000 lineups of each set a week). The opponent field was refitted on 18 December
+     (after phase 7), which changed every simulator's drawn lineups and fields, so all three
+     simulators were replayed. Week 15 is 20 December's slate, with drawn lineups only. A
+     week took 16 to 20 minutes, beside the walk-forwards and `check`. The top-1% log score
+     (x1000, against a constant chance; higher is better), with phase 7's in brackets:
+
+     | Week | Default | Hybrid | Scrimmage |
+     |-|-:|-:|-:|
+     | 10 (15 November) | +1.12 (+0.76) | +2.00 (+1.31) | +1.75 (+1.46) |
+     | 11 (22 November) | −1.16 (−0.50) | −0.62 (−0.03) | −0.87 (−1.00) |
+     | 12 (29 November) | −1.02 (−1.07) | −1.55 (−1.55) | −0.06 (−1.06) |
+     | 13 (6 December): drawn, real, the week | −2.68, −2.17, −2.43 (−2.38) | −2.18, −1.55, −1.87 (−1.81) | −1.86, −1.29, −1.57 (−1.58) |
+     | 14 (13 December): drawn, real, the week | −0.70, +0.16, −0.27 (−0.05) | −0.31, +0.22, −0.04 (+0.10) | −0.13, +0.31, +0.09 (+0.22) |
+     | 15 (20 December) | +1.07 | +1.27 | +3.17 |
+     | Average | −0.45 (−0.65) | −0.14 (−0.39) | +0.42 (−0.39) |
+
+     - Scrimmage is ahead of the default in all six weeks and of the hybrid in four. The
+       hybrid is ahead of the default in five.
+     - On phase 7's five weeks alone, Scrimmage is 0.62 ± 0.13 above the default and 0.29 ±
+       0.32 above the hybrid (at phase 7, 0.26 ± 0.24 and 0.00 ± 0.25). Week 15 adds the
+       widest lead: +3.17 for Scrimmage, against +1.07 and +1.27.
+     - The default and hybrid simulators are as they were at phase 7. Their weeks moved by
+       −0.67 to +0.69, so that is what the refitted field and its new lineups move a week
+       by. Scrimmage's weeks moved by −0.13 to +0.99, most on week 12.
+     - Scrimmage's top fifth of the drawn lineups finished in the top 1% 1.25% of the time,
+       against 0.88% for the default's, 0.99% for the hybrid's and 1.04% for all. Of the real
+       lineups (two weeks), its top fifth finished there 1.27% of the time, against 0.96%,
+       1.14% and 1.05%.
+     - Where Scrimmage and the default disagreed, the drawn lineups that only Scrimmage rated
+       in its top fifth finished in the top 1% 1.39% of the time, against 0.71% for those only
+       the default did. On the real lineups it was 1.38% against 0.77%.
+   - **The verdict** (`ffsim verdict`: six weeks, a week replayed with both sets counted once).
+     - Scrimmage's log score is 0.55 ± 0.38 above the hybrid's, the better current
+       simulator's, so it is no more than one standard error below it. Its 99th percentiles
+       score best on ETR's weeks (0.217, against 0.264 for the hybrid and 0.297 for the
+       default). So Scrimmage stays in the usual run.
+     - It beats the default by 0.87 ± 0.27, 3.2 standard errors. That is more than two, so
+       the default leaves the usual run. It beats the hybrid by 1.5 standard errors, so the
+       hybrid stays. The hybrid is 0.31 ± 0.20 above the default.
+     - Read otherwise, the default still leaves, and the hybrid still stays:
+       - with each replay counted as a week of its own (eight), Scrimmage is 0.80 ± 0.21
+         above the default (3.8 standard errors) and 0.47 ± 0.28 above the hybrid (1.7);
+       - on drawn lineups alone, 0.90 ± 0.26 (3.5) and 0.57 ± 0.37 (1.5);
+       - without week 15, 0.62 ± 0.13 (4.8) and 0.29 ± 0.32 (0.9).
+     - Over the six weeks Scrimmage's top-1% chances beat a constant chance (+0.42 ± 0.71),
+       though not beyond noise. The hybrid's and the default's fall short (−0.14 ± 0.63 and
+       −0.45 ± 0.56).
+   - **The usual run.**
+     - `ffsim week` without `--engine` runs the hybrid and Scrimmage (`WEEK_ENGINES["usual"]`
+       in `cli.py`). It grades both sets on both simulators' fresh slates against one field.
+       Then it ranks the set that does better on average and fills the open entries with it,
+       as before. Without its data the run skips Scrimmage with a note.
+     - `--engine both` runs the default and hybrid simulators, the usual run before Scrimmage
+       joined it. `--engine all` runs all four, and `--engine classic` the default alone.
+     - The run hasn't been timed without the default yet. At phase 7 step 4 the default's
+       part took 13 of the 39 minutes, building its pick's field and the grading field. The
+       hybrid's part now builds the grading field.
+   - **Tests.** `test_the_usual_weekly_run_has_scrimmage` (`tests/test_ffsim.py`) now finds the
+     hybrid and Scrimmage in the usual run, and the hybrid alone when Scrimmage's data are
+     missing. `both` and `all` are as before. The full suite passes (330 tests).
+   - **What's left: taking it again.**
+     - 20 December's final standings add real lineups to week 15. Delete
+       `out/replay/2026-15.csv.gz` first, so that `ffsim replay` plays it again. November's
+       standings would add real lineups to weeks 10 to 12.
+     - Each week played: keep its projections at lock in `data/raw/projections` and refresh
+       the nflverse data. Then run the walk-forward with the new week (`--weeks 10 N`; weeks
+       done are kept), `ffsim replay` (weeks replayed are kept) and `ffsim verdict`.
+     - `ffsim verdict` still sets Scrimmage against both current simulators
+       (`replay.CURRENT`), so the default's line stays as a reference. If Scrimmage beats
+       the hybrid by more than two standard errors, the hybrid leaves too.
+     - `check`, `teams` and `players` now replay 2026's week 15 as well (its files are in
+       `data/raw`): 16 games more than steps 1 to 7 replayed.
 
 ## Data
 

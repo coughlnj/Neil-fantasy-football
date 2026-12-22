@@ -26,8 +26,9 @@ from .simulate import fit_report, load_simulation, save_simulation, simulate_sla
 HYBRID_PROFILE = "data/fitted/hybrid_profile.json"
 FIELD_CACHE = "out/.field_cache"     # opponent fields kept between commands on the same slate
 # The weekly run's simulators by --engine. Scrimmage joined the usual run by phase 7's rule (the
-# Scrimmage plan, step 4: `ffsim verdict`); `both` is the usual run before it.
-WEEK_ENGINES = {"usual": ["classic", "hybrid", "scrimmage"], "both": ["classic", "hybrid"],
+# Scrimmage plan, phase 7 step 4: `ffsim verdict`), and the default simulator left it when the rule
+# was taken again (phase 9 step 7); `both` is the usual run before Scrimmage joined it.
+WEEK_ENGINES = {"usual": ["hybrid", "scrimmage"], "both": ["classic", "hybrid"],
                 "all": ["classic", "hybrid", "pbp", "scrimmage"]}
 
 
@@ -1416,8 +1417,8 @@ def main(argv=None) -> None:
     p.add_argument("--entries", help="DraftKings entries export for the slate (salaries, player IDs, upload file)")
     p.add_argument("--my-lineups", action="append", help="a lineup file of yours to grade; repeatable")
     p.add_argument("--engine", choices=[*WEEK_ENGINES, "classic", "hybrid", "scrimmage", "pbp"], default="usual",
-                   help="usual (the default): the default and hybrid simulators and Scrimmage; both: the default and "
-                        "hybrid simulators alone; all: the usual three and the play-by-play one")
+                   help="usual (if none is given): the hybrid simulator and Scrimmage; both: the default and hybrid "
+                        "simulators; all: the default, hybrid and play-by-play simulators and Scrimmage")
     p.add_argument("--profile", default=HYBRID_PROFILE, help="fitted profile for the hybrid simulator")
     p.add_argument("--ownership", default="Large Field", help="ownership column to use when the file has it")
     p.add_argument("--exposure", action="append", metavar="NAME=SHARE", help="exposure limit for one player; repeatable")

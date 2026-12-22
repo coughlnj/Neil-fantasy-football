@@ -1084,8 +1084,9 @@ def test_weekly_run_with_every_simulator(tmp_path, monkeypatch):
 
 
 def test_the_usual_weekly_run_has_scrimmage(tmp_path, monkeypatch):
-    """Scrimmage joined the usual run by phase 7's rule (the Scrimmage plan, step 4); `--engine
-    both` is the usual run before it. A simulator whose data are missing is skipped with a note."""
+    """Scrimmage joined the usual run by phase 7's rule (the Scrimmage plan, phase 7 step 4), and the
+    default simulator left it when the rule was taken again (phase 9 step 7); `--engine both` is the
+    usual run before Scrimmage joined it. A simulator whose data are missing is skipped with a note."""
     from ffsim import cli
 
     profile = tmp_path / "profile.json"
@@ -1096,10 +1097,10 @@ def test_the_usual_weekly_run_has_scrimmage(tmp_path, monkeypatch):
               "--profile", str(profile)])
     args, notes = seen[0], []
     assert args.engine == "usual"
-    assert cli.week_engines(args, notes.append) == ["classic", "hybrid", "scrimmage"] and notes == []
+    assert cli.week_engines(args, notes.append) == ["hybrid", "scrimmage"] and notes == []
     args.nflverse_data = str(tmp_path / "missing")
-    assert cli.week_engines(args, notes.append) == ["classic", "hybrid"] and notes[0].startswith("Skipping Scrimmage")
-    assert cli.WEEK_ENGINES["usual"] == ["classic", "hybrid", "scrimmage"]        # skipping left the choices alone
+    assert cli.week_engines(args, notes.append) == ["hybrid"] and notes[0].startswith("Skipping Scrimmage")
+    assert cli.WEEK_ENGINES["usual"] == ["hybrid", "scrimmage"]        # skipping left the choices alone
     args.engine, args.nflverse_data, args.profile = "both", str(tmp_path), str(tmp_path / "missing.json")
     assert cli.week_engines(args, notes.append) == ["classic"] and notes[1].startswith("Skipping the hybrid")
     args.engine, args.profile = "all", str(profile)
