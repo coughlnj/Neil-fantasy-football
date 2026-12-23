@@ -964,7 +964,8 @@ def test_weekly_run_grades_both_sets_against_one_field(tmp_path):
     table = pd.read_csv(out / "same_field" / "comparison.csv", index_col="set")
     assert table.index.tolist() == ["default set", "hybrid set"]
     assert table.columns.tolist() == ["default simulator", "hybrid simulator", "average"]
-    assert np.allclose(table["average"], table.iloc[:, :2].mean(axis=1), atol=0.006)
+    # Every figure is rounded to two decimals: the two columns' mean and the average can each be 0.005 out.
+    assert np.allclose(table["average"], table.iloc[:, :2].mean(axis=1), atol=0.011)
     assert sum(line.lstrip().startswith(("default set", "hybrid set")) for line in summary.splitlines()) == 2
     sets = {"classic": "default", "hybrid": "hybrid"}
     for engine, label in sets.items():
@@ -994,7 +995,10 @@ def test_weekly_run_grades_both_sets_against_one_field(tmp_path):
 
     upload = pd.read_csv(out / "dk_upload_all_entries.csv", dtype=str)
     assert upload["Entry ID"].tolist() == ["101", "103", "104", "201", "202"]       # 102 already holds a lineup
-    assert (upload.iloc[:, 4:].to_numpy() == np.vstack([ids[:3], ids[:2]])).all()
+    # Each contest takes the lineups in upload order: the best first, the set's mix of game stacks kept.
+    first = ids[np.argsort(pd.to_numeric(ranked["upload_order"]).to_numpy())]
+    assert sorted(pd.to_numeric(ranked["upload_order"])) == list(range(1, len(ranked) + 1)) and (first[0] == ids[0]).all()
+    assert (upload.iloc[:, 4:].to_numpy() == np.vstack([first[:3], first[:2]])).all()
     assert "1 already holding a lineup left as it is" in summary and "Upload file for every open entry" in summary
     assert (out / "classic" / "dk_upload.csv").exists() and (out / "hybrid" / "dk_upload.csv").exists()
 

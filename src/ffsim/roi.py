@@ -248,10 +248,13 @@ def exposure_limits(n: int, max_exposure: float, n_players: int, overrides: dict
 
 
 def pick_portfolio(lineups: np.ndarray, roi: np.ndarray, n: int, max_exposure: float, max_overlap: int,
-                   overrides: dict | None = None) -> np.ndarray:
+                   overrides: dict | None = None, groups: list | None = None) -> np.ndarray:
     """Greedily take the best lineups while capping any player's share of the set and
-    the number of players two chosen lineups may share."""
+    the number of players two chosen lineups may share. `groups` caps kinds of lineup:
+    (which lineups, the most of them the set may hold, ...) each (shape.shape_groups)."""
     limit = exposure_limits(n, max_exposure, int(lineups.max()) + 1, overrides)
+    groups = list(groups or [])
+    held = [0] * len(groups)
     counts: dict[int, int] = {}
     chosen: list[int] = []
     for i in np.argsort(-roi):
@@ -259,11 +262,15 @@ def pick_portfolio(lineups: np.ndarray, roi: np.ndarray, n: int, max_exposure: f
             break
         if any(counts.get(p, 0) >= limit[p] for p in lineups[i]):
             continue
+        if any(g[0][i] and held[k] >= g[1] for k, g in enumerate(groups)):
+            continue
         if any(len(np.intersect1d(lineups[i], lineups[j])) > max_overlap for j in chosen):
             continue
         chosen.append(int(i))
         for p in lineups[i]:
             counts[p] = counts.get(p, 0) + 1
+        for k, g in enumerate(groups):
+            held[k] += bool(g[0][i])
     return np.array(chosen, dtype=int)
 
 
@@ -277,6 +284,7 @@ def pick_portfolio_for_growth(
     max_exposure: float,
     max_overlap: int,
     overrides: dict | None = None,
+    groups: list | None = None,
 ) -> np.ndarray:
     """Choose lineups as a set, to maximise the expected growth of a bankroll.
 
@@ -287,7 +295,8 @@ def pick_portfolio_for_growth(
     toward plain expected value.
 
     payouts: each lineup's prize in each simulated slate. They are rescaled so each
-    lineup's average matches roi_pct, the steadier estimate.
+    lineup's average matches roi_pct, the steadier estimate. `groups` caps kinds of lineup,
+    as in pick_portfolio.
     """
     raw = payouts.mean(axis=1)
     target = entry_fee * (1 + roi_pct / 100)
@@ -301,6 +310,11 @@ def pick_portfolio_for_growth(
     membership[np.arange(len(lineups))[:, None], lineups] = 1
     counts = np.zeros(membership.shape[1], dtype=int)
     eligible = np.ones(len(lineups), dtype=bool)
+    groups = list(groups or [])
+    held = [0] * len(groups)
+    for mask, most, *_ in groups:
+        if most <= 0:
+            eligible &= ~mask
 
     def gain(i) -> float:
         return float(np.log1p(prizes[i] / (base + winnings)).mean())
@@ -320,6 +334,10 @@ def pick_portfolio_for_growth(
         eligible[i] = False
         eligible &= (membership @ membership[i]) <= max_overlap
         eligible &= ~(membership[:, counts >= limit].any(axis=1))
+        for k, (mask, most, *_) in enumerate(groups):
+            held[k] += bool(mask[i])
+            if mask[i] and held[k] >= most:
+                eligible &= ~mask
     return np.array(chosen, dtype=int)
 
 

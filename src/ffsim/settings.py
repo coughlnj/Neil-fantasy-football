@@ -182,6 +182,19 @@ DEFAULTS: dict = {
         # three of his pass catchers, never a fifth teammate. None for no limit. Opponents' lineups
         # are left as the field builds them.
         "max_per_team": 4,
+        # How much of a portfolio may take one shape, as the largest share of its lineups
+        # (shape.LIMITS names them; None or 1 for no limit). The simulator's best lineups are
+        # mostly big game stacks, which win or lose together on a few games. Real top-1% lineups
+        # in three $5 Flea Flickers (22 November, 6 and 13 December 2026) took five or more
+        # players from one game 18% of the time and exactly four 33% (the whole field 10% and
+        # 28%); before these limits our portfolios took five or more 32-55% of the time. By the
+        # simulator's own grading the limits cost about a tenth of the portfolio's expected ROI
+        # (13 December). Set to None to let the simulator choose freely.
+        "shape_limits": {"five_from_game": 0.20, "four_from_game": 0.40},
+        # The largest share of a portfolio one quarterback may take (the general --max-exposure
+        # limit covers everyone else); a quarterback given his own --exposure keeps that. None
+        # for no separate limit.
+        "max_qb_exposure": 0.25,
         "blend_range": [0.25, 0.75],  # weight on a simulated slate vs the mean projection
         # The wide search: lineups are sampled around the players the optimizer favours,
         # screened on a few simulations against part of the field, then re-sampled

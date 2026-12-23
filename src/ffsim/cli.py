@@ -19,6 +19,8 @@ from .sample import sample_slate
 from .roi import (adjust_roi, calibrate, calibrated_roi, calibration_factor, calibration_lineups, describe_lineups,
                   evaluate, exposure_limits, pick_portfolio, pick_portfolio_for_growth, portfolio_summary)
 from .settings import load_settings
+from .shape import (exposure_table, format_report, free_of, game_kind, game_table, lineup_shapes, shape_groups, shape_report,
+                    spread_order)
 from .standings import read_standings, showdown_report, standings_report
 from .simulate import fit_report, load_simulation, save_simulation, simulate_slate
 
@@ -146,6 +148,12 @@ def cmd_lineups(args) -> None:
         if len(match) != 1 or not share:
             raise SystemExit(f"--exposure '{item}': expected NAME=SHARE with a player's exact name, e.g. \"Josh Allen=0.8\"")
         overrides[int(match[0])] = float(share)
+    # A quarterback takes at most max_qb_exposure of the set, unless given his own --exposure.
+    player_limits = dict(overrides)
+    qb_cap = settings["candidates"].get("max_qb_exposure")
+    if qb_cap is not None and qb_cap < args.max_exposure:
+        for q in np.flatnonzero(players["position"].to_numpy() == "QB"):
+            player_limits.setdefault(int(q), float(qb_cap))
     # The grading fields (one per ownership scenario) and the calibration lineups are built
     # in other processes while this one samples the main field and searches for lineups.
     pending = FieldScenarios(players, settings, field_size, args.seed, cache_dir=FIELD_CACHE, calibration=True)
@@ -185,8 +193,9 @@ def cmd_lineups(args) -> None:
     results = graded.iloc[: len(candidates)].reset_index(drop=True)
     factor = calibration_factor(None if calib is None else graded.iloc[len(candidates):], contest)
     report_calibration(factor, contest)
-    limits = (args.portfolio, args.max_exposure, args.max_overlap, overrides)
+    limits = (args.portfolio, args.max_exposure, args.max_overlap, player_limits)
     bankroll = args.bankroll if args.bankroll is not None else 20 * args.portfolio * contest.entry_fee
+    shape_limits = None if getattr(args, "no_shape_limits", False) else settings["candidates"].get("shape_limits")
 
     at_limit = np.array([], dtype=int)
     shortlisted = np.array([], dtype=int)      # candidate rows; rows only ever get appended, so these stay valid
@@ -203,6 +212,11 @@ def cmd_lineups(args) -> None:
         if len(at_limit):     # also the best lineups that avoid the players already at their limit
             free = order[~np.isin(candidates[order], at_limit).any(axis=1)]
             finalists = np.concatenate([finalists, free[: max(args.finalists, args.portfolio)]])
+        # With shape limits, also the best lineups no limit covers: the set needs enough of them.
+        every_group = shape_groups(lineup_shapes(candidates, players), shape_limits, args.portfolio)
+        if every_group:
+            free = order[free_of(every_group, len(candidates))[order]]
+            finalists = np.concatenate([finalists, free[: max(args.finalists, args.portfolio)]])
         # Keep every lineup shortlisted in earlier rounds, so a round can only add options.
         finalists = np.unique(np.concatenate([shortlisted, finalists]))
         if args.max_dupes is not None:      # heavily shared lineups split any big prize many ways
@@ -210,11 +224,12 @@ def cmd_lineups(args) -> None:
         finalists = finalists[np.argsort(-adjusted[finalists])]
         shortlisted = finalists
         _, payouts = evaluate(candidates[finalists], graders, grade, contest, keep_payouts=True)
-        simple = pick_portfolio(candidates[finalists], adjusted[finalists], *limits)
+        groups = [(mask[finalists], most, text) for mask, most, text in every_group]
+        simple = pick_portfolio(candidates[finalists], adjusted[finalists], *limits, groups=groups)
         if bankroll > 0:
             chosen = pick_portfolio_for_growth(
                 candidates[finalists], payouts, adjusted[finalists], contest.entry_fee, args.portfolio, bankroll,
-                args.max_exposure, args.max_overlap, overrides,
+                args.max_exposure, args.max_overlap, player_limits, groups=groups,
             )
         else:
             chosen = simple
@@ -223,7 +238,7 @@ def cmd_lineups(args) -> None:
         # Short of a full set: the strongest lineups lean on players already at their
         # exposure limit. Search again without those players and add what is found.
         used = np.bincount(candidates[finalists[chosen]].ravel(), minlength=len(players))
-        cap = exposure_limits(args.portfolio, args.max_exposure, len(players), overrides)
+        cap = exposure_limits(args.portfolio, args.max_exposure, len(players), player_limits)
         full = np.flatnonzero((used >= cap) & (cap > 0))       # held-out players are already excluded
         at_limit = np.union1d(at_limit, full)
         print(f"\nOnly {len(chosen)} lineups fit the exposure and overlap limits: the strongest lineups all use "
@@ -241,8 +256,8 @@ def cmd_lineups(args) -> None:
         candidates = np.vstack([candidates, extra])
         results = pd.concat([results, evaluate(extra, graders, grade, contest)], ignore_index=True)
     if len(chosen) < args.portfolio:
-        print(f"Note: only {len(chosen)} lineups fit the exposure and overlap limits. Raise --finalists, "
-              "--max-exposure or --max-overlap for a full set.")
+        print(f"Note: only {len(chosen)} lineups fit the exposure, overlap and shape limits. Raise --finalists, "
+              "--max-exposure or --max-overlap, or loosen candidates.shape_limits, for a full set.")
     # Reported ROI is calibrated so a typical lineup loses the rake; the picks above are unaffected.
     table["roi_pct"] = calibrated_roi(table["roi_pct"], factor).round(3)
     table["roi_se_pct"] = (table["roi_se_pct"] / factor).round(3)
@@ -270,12 +285,43 @@ def cmd_lineups(args) -> None:
     else:
         print("\nPortfolio (top lineups one by one):\n")
         print(compare.iloc[[1]].to_string())
+    report_portfolio(args, candidates[finalists[chosen]], field, players, realised, groups, chosen, qb_cap)
     if args.entries:
         write_dk_upload(args, players, contest, slots[finalists[chosen]], adjusted[finalists][chosen])
     if args.show:
         with pd.option_context("display.width", 250, "display.max_columns", None):
             print("\n" + picked.head(args.show).drop(columns=["in_portfolio"]).to_string(index=False))
     print(f"\nPortfolio saved to {args.portfolio_out}; all {len(table):,} graded lineups to {args.out}")
+
+
+def report_paths(portfolio_out: str) -> tuple[str, str]:
+    """Where a portfolio's build report and exposures are kept, beside the portfolio."""
+    stem = os.path.splitext(portfolio_out)[0]
+    return stem + "_report.csv", stem + "_exposures.csv"
+
+
+def report_portfolio(args, lineups, field, players, ownership, groups, chosen, qb_cap) -> None:
+    """How the portfolio is built beside the simulated field and real contests, the limits it
+    was held to, and the players it uses most with the field's ownership of each."""
+    table = shape_report({"this portfolio": lineups, "simulated field": field[:20000]}, players, ownership)
+    exposures = exposure_table(lineups, players, ownership, top=len(players))
+    report_out, exposures_out = report_paths(args.portfolio_out)
+    table.to_csv(report_out, index_label="measure")
+    exposures.to_csv(exposures_out, index=False)
+    print("\nHow the portfolio is built, beside the simulated field and three real $5 Flea Flickers "
+          "(22 November, 6 and 13 December 2026):\n")
+    print(format_report(table))
+    for mask, most, text in groups:
+        print(f"Limit: at most {most} lineups with {text}; the portfolio has {int(mask[chosen].sum())}.")
+    if qb_cap is not None and qb_cap < args.max_exposure:
+        print(f"Limit: no quarterback in more than {100 * qb_cap:.0f}% of the lineups (his own --exposure overrides it).")
+    with pd.option_context("display.width", 200):
+        print("\nMost used (share of our lineups, the field's projected ownership, and the difference):\n")
+        print(exposures.head(15).to_string(index=False))
+        games = game_table(lineups, players)
+        print("\nBy game (share of our quarterbacks; lineups with four or more of the game's players):\n")
+        print(games[games["players_per_lineup"] > 0].to_string())
+    print(f"\nBuild report saved to {report_out}; every player's exposure to {exposures_out}")
 
 
 def report_calibration(factor: float, contest) -> None:
@@ -286,7 +332,8 @@ def report_calibration(factor: float, contest) -> None:
 
 
 def write_dk_upload(args, players, contest, slots, value) -> None:
-    """Write the portfolio into a DraftKings upload file, best lineup first."""
+    """Write the portfolio into a DraftKings upload file: best lineup first, and with fewer
+    entries than lineups, the set's mix of game stacks kept (shape.spread_order)."""
     if "dk_id" not in players.columns:
         raise SystemExit("No DraftKings IDs in this simulation; rerun 'ffsim simulate' with --dk.")
     entries, _ = read_dk_entries(args.entries)
@@ -297,7 +344,9 @@ def write_dk_upload(args, players, contest, slots, value) -> None:
     if mine.empty:
         raise SystemExit("No entries for this contest in the entries file. Contests in it:\n" + entries.groupby(
             ["contest_id", "contest_name"]).size().rename("entries").reset_index().to_string(index=False))
-    ids = players["dk_id"].astype(str).to_numpy()[slots[np.argsort(-value)]]
+    order = np.argsort(-value, kind="stable")
+    order = order[spread_order(game_kind(lineup_shapes(slots, players))[order])]
+    ids = players["dk_id"].astype(str).to_numpy()[slots[order]]
     filled = write_upload(args.upload_out, mine, ids.tolist())
     print(f"\nDraftKings upload file: {filled} of {len(mine)} entries in '{mine['contest_name'].iloc[0]}' "
           f"filled, saved to {args.upload_out}")
@@ -784,6 +833,53 @@ def qb_stack_summary(picked: pd.DataFrame, players: pd.DataFrame) -> str:
             + ", ".join(f"{name} {int(r['sum'])} of {int(r['size'])}" for name, r in per_qb.iterrows()) + ".")
 
 
+def build_summary(report_path: str) -> str:
+    """Two lines on how a portfolio is built, from its build report (report_portfolio)."""
+    t = pd.read_csv(report_path, index_col="measure")
+    ours, field = t["this portfolio"], t["simulated field"]
+    game = [f"{ours[f'Most from one game: {k} (%)']:.0f}%" for k in ("1 or 2", "3", "4", "5 or more")]
+    real = [f"{t['real top 1%'][f'Most from one game: {k} (%)']:.0f}%" for k in ("1 or 2", "3", "4", "5 or more")]
+    return (f"  Most players from one game, 1-2 / 3 / 4 / 5 or more: {' / '.join(game)} of lineups "
+            f"(real top-1% lineups: {' / '.join(real)}).\n"
+            f"  Average projection {ours['Average projection']:.1f} (simulated field {field['Average projection']:.1f}); "
+            f"total ownership {ours['Average total ownership (%)']:.0f}% (field {field['Average total ownership (%)']:.0f}%); "
+            f"{ours['Different quarterbacks']:.0f} quarterbacks, the most used in "
+            f"{ours['Most-used quarterback (% of lineups)']:.0f}% of lineups. Detail: {report_path}")
+
+
+def cmd_shape(args) -> None:
+    """Lineup files side by side: how each set is built."""
+    settings = load_settings(args.config)
+    players, _ = load_simulation(args.simulation)
+    sets = {}
+    for item in args.lineups:
+        name, _, path = item.rpartition("=")
+        name = name or os.path.splitext(os.path.basename(path))[0]
+        found, problems = read_lineups(path, players)
+        if problems:
+            print(f"{path}: {len(problems)} rows skipped (first: {problems[0]})")
+        if not found:
+            raise SystemExit(f"{path}: no lineups found.")
+        sets[name] = np.array(found)
+    ownership = target_ownership(players, settings)
+    if args.field:
+        field, ownership = sample_field(players, settings, args.field, args.seed)
+        sets["simulated field"] = field
+    table = shape_report(sets, players, ownership)
+    print("How each set of lineups is built, beside three real $5 Flea Flickers (22 November, 6 and 13 December 2026):\n")
+    print(format_report(table))
+    with pd.option_context("display.width", 200):
+        for name, lineups in sets.items():
+            if name == "simulated field":
+                continue
+            print(f"\n{name}: most used (share of its lineups, the field's projected ownership, and the difference):\n")
+            print(exposure_table(lineups, players, ownership, top=12).to_string(index=False))
+    if args.out:
+        os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+        table.to_csv(args.out, index_label="measure")
+        print(f"\nSaved to {args.out}")
+
+
 GRADING_SEED = 2000     # a weekly run grades against the opponent field from this seed (plus --seed, if given)
 
 
@@ -826,6 +922,14 @@ def compare_week_sets(args, engines: list[str], names: dict, note, step) -> None
          f"{set_name[runner_up]}). Detail: {folder}/")
     players = result.players[engines[0]]
     ranked = rank_set(result, best)
+    # The order the lineups go into entries: best first, but a contest with room for only the
+    # first few still gets the set's mix of game stacks (the best-ranked are mostly the biggest).
+    labels = (players["dk_id"].astype(str) if "dk_id" in players.columns
+              else players["name"] + " (" + players["team"] + ")")
+    rows = dict(zip(labels, range(len(players))))
+    kinds = game_kind(lineup_shapes(ranked.iloc[:, :9].astype(str).apply(lambda column: column.map(rows)).to_numpy(), players))
+    entry_order = spread_order(kinds)
+    ranked["upload_order"] = np.argsort(entry_order) + 1
     ranked_path = os.path.join(args.out_dir, "ranked_set.csv")
     ranked.to_csv(ranked_path, index=False)
     note(f"  The {set_name[best]}'s {len(ranked)} lineups ranked by their average over the simulators "
@@ -833,15 +937,16 @@ def compare_week_sets(args, engines: list[str], names: dict, note, step) -> None
     if not args.entries or "dk_id" not in players.columns:
         return
     upload = os.path.join(args.out_dir, "dk_upload_all_entries.csv")
-    report = fill_open_entries(args.entries, ranked.iloc[:, :9].astype(str).values.tolist(), upload)
+    report = fill_open_entries(args.entries, ranked.iloc[entry_order, :9].astype(str).values.tolist(), upload)
     for row in report:
         held, unused = row["entries"] - row["open"], len(ranked) - row["filled"]
         note(f"  {row['contest']}: {row['filled']} of {row['open']} open entries filled"
              + (f"; {row['open'] - row['filled']} left open, with only {len(ranked)} lineups in the set"
                 if row["filled"] < row["open"] else "")
-             + (f"; the set's lowest-ranked {unused} not used" if 0 < unused < len(ranked) else "")
+             + (f"; {unused} of the set's lineups not used" if 0 < unused < len(ranked) else "")
              + (f"; {held} already holding a lineup left as {'they are' if held > 1 else 'it is'}" if held else ""))
-    note(f"  Upload file for every open entry, best lineups first: {upload}")
+    note(f"  Upload file for every open entry, best lineups first with the set's mix of game stacks kept in every "
+         f"contest (upload_order in {ranked_path}): {upload}")
 
 
 def week_engines(args, note) -> list:
@@ -931,6 +1036,8 @@ def cmd_week(args) -> None:
                     build += ["--" + flag.replace("_", "-"), str(getattr(args, flag))]
             for item in args.exposure or []:
                 build += ["--exposure", item]
+            if args.no_shape_limits:
+                build += ["--no-shape-limits"]
             main(build + (["--entries", args.entries] if args.entries else []) + common)
             picked = pd.read_csv(os.path.join(folder, "portfolio.csv"))
             slots = picked[["QB", "RB1", "RB2", "WR1", "WR2", "WR3", "TE", "FLEX", "DST"]].to_numpy().ravel()
@@ -939,6 +1046,7 @@ def cmd_week(args) -> None:
                  f"(top 1% {picked['top1_pct'].mean():.2f}% of the time, cash {picked['cash_pct'].mean():.0f}%).")
             note("  Most used: " + ", ".join(f"{name.split(' (')[0]} {100 * count / len(picked):.0f}%" for name, count in top.items()))
             note(qb_stack_summary(picked, load_simulation(sim)[0]))
+            note(build_summary(report_paths(os.path.join(folder, "portfolio.csv"))[0]))
             note(f"  Files: {folder}/portfolio.csv" + (f", {folder}/dk_upload.csv" if args.entries else ""))
             # The portfolio was picked on these slates, so its ROI above flatters it. Grade it
             # (and your own lineups) again on slates simulated afresh, which nothing was picked on.
@@ -1237,6 +1345,8 @@ def main(argv=None) -> None:
     p.add_argument("--exposure", action="append", metavar="NAME=SHARE",
                    help="a different exposure limit for one player, e.g. \"Josh Allen=1.0\"; repeatable")
     p.add_argument("--max-overlap", type=int, default=7, help="most players two portfolio lineups may share")
+    p.add_argument("--no-shape-limits", action="store_true",
+                   help="let the portfolio take any share of big game stacks (ignore candidates.shape_limits)")
     p.add_argument("--show", type=int, default=10)
     p.add_argument("--out", default="out/lineups.csv")
     p.add_argument("--portfolio-out", default="out/portfolio.csv")
@@ -1439,9 +1549,21 @@ def main(argv=None) -> None:
     for flag in ("sampled", "candidates", "optimizer-lineups", "finalists", "field"):
         p.add_argument("--" + flag, type=int, help="as for 'ffsim lineups'")
     p.add_argument("--max-dupes", type=float, help="as for 'ffsim lineups'")
+    p.add_argument("--no-shape-limits", action="store_true", help="as for 'ffsim lineups'")
     p.add_argument("--config")
     p.add_argument("--seed", type=int)
     p.set_defaults(func=cmd_week)
+
+    p = sub.add_parser("shape", help="how lineups are built: stacks, players from one game, projection and ownership, "
+                                     "for any lineup files side by side with the simulated field and real contests")
+    p.add_argument("simulation", help="simulation.npz written by 'ffsim simulate' (the slate's players)")
+    p.add_argument("lineups", nargs="+", help="lineup files: a portfolio, a DraftKings upload or entries file, or "
+                                              "nine players per row; NAME=FILE gives a column its name")
+    p.add_argument("--field", type=int, default=20000, help="simulated opponent lineups to compare with (0 for none)")
+    p.add_argument("--out", help="save the table to this CSV")
+    p.add_argument("--config")
+    p.add_argument("--seed", type=int)
+    p.set_defaults(func=cmd_shape)
 
     p = sub.add_parser("sample-slate", help="write a made-up slate for trying the tools")
     p.add_argument("out")

@@ -30,12 +30,21 @@ FIRST_TRAINING_SEASON = 2017     # the first season with an earlier one to calib
 # Pairs of roles in one game; a leading "o" means the opposing team.
 PAIRS = [("QB", "WR1"), ("QB", "WR2"), ("QB", "TE1"), ("QB", "RB1"), ("WR1", "WR2"), ("WR1", "TE1"),
          ("RB1", "WR1"), ("RB1", "RB2"), ("QB", "DST"), ("RB1", "DST"),
-         ("QB", "oQB"), ("QB", "oWR1"), ("WR1", "oWR1"), ("RB1", "oRB1"), ("QB", "oDST"), ("RB1", "oDST"), ("WR1", "oDST")]
+         ("QB", "oQB"), ("QB", "oWR1"), ("WR1", "oWR1"), ("RB1", "oRB1"), ("QB", "oDST"), ("RB1", "oDST"), ("WR1", "oDST"),
+         # a back with the other side's passing game
+         ("QB", "oRB1"), ("WR1", "oRB1"), ("TE1", "oRB1")]
 STACKS = [("QB", "WR1"), ("QB", "WR1", "WR2"), ("QB", "WR1", "TE1"), ("QB", "WR1", "WR2", "TE1"), ("QB", "WR1", "WR2", "WR3"),
           ("QB", "WR1", "oWR1"), ("QB", "WR1", "WR2", "oWR1"),
           # with the quarterback's own lead back: the whole offence has to score
           ("QB", "RB1"), ("QB", "RB1", "WR1"), ("QB", "RB1", "WR1", "WR2"), ("QB", "RB1", "WR1", "TE1"),
-          ("QB", "RB1", "WR1", "WR2", "TE1"), ("QB", "RB1", "WR1", "WR2", "WR3")]
+          ("QB", "RB1", "WR1", "WR2", "TE1"), ("QB", "RB1", "WR1", "WR2", "WR3"),
+          # game stacks as lineups hold them: four to six players from both sides, with or
+          # without a back
+          ("QB", "WR1", "oRB1"), ("QB", "WR1", "WR2", "oRB1"), ("QB", "WR1", "oWR1", "oRB1"),
+          ("QB", "WR1", "WR2", "oWR1", "oWR2"), ("QB", "WR1", "WR2", "TE1", "oWR1"),
+          ("QB", "WR1", "WR2", "oWR1", "oRB1"), ("QB", "RB1", "WR1", "WR2", "oWR1"),
+          ("QB", "RB1", "WR1", "oWR1", "oRB1"), ("QB", "WR1", "WR2", "TE1", "oWR1", "oRB1"),
+          ("QB", "RB1", "WR1", "WR2", "oWR1", "oRB1")]
 LEVELS = (0.10, 0.50, 0.90, 0.99)     # the percentiles of each player's range kept and scored
 
 
