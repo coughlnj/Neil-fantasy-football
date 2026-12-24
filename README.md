@@ -490,11 +490,33 @@ The contest replays do not yet back it up. Grading about 20,000 real Flea Flicke
 
 Swapping one half at a time shows which part costs it. Top-1% finishes among each version's top fifth, over the four weeks: default 1.00%, hybrid ranges with the default's links 0.97%, the default's ranges with hybrid links 0.87%, full hybrid 0.83%. So the ranges are not the problem (low-projected players' upside is, if anything, still too small: on the four ETR slates the lowest-projected third beat the hybrid's 99th percentile 4.3% of the time); the measured links are. They are measured over all outcomes, but real pairs move together more in their upper tails, where tournaments pay. The correlation that reproduces how often both players land above their 90th percentile is 0.36 for a quarterback and his top receiver (0.44 at the 97th) against 0.32 overall, 0.33 for a quarterback and tight end against 0.25, 0.23 for the two quarterbacks against 0.17, and 0.14 for the two lead receivers in a game against 0.03. The default's hand-set table (0.42, 0.32, 0.20, 0.08) sits close to those upper-tail figures, which is likely why it ranks stacks better.
 
-So the hybrid now links players by how often they boom together: for each pair of roles, the correlation that reproduces how often both land above their 85th-95th percentiles (around the 90th, where a projection's ceiling sits), fitted from history like everything else (quarterback and top receiver 0.38, tight end 0.35, the two quarterbacks 0.33, the two lead receivers in a game 0.12, the two lead backs +0.08 against -0.05 over all games: they boom together in blowouts). The all-games figures stay in the profile (`links: "all"`). On the walk-forward test stacks stay near calibrated (real stack scores above the simulated 90th, 95th and 99th percentiles 9.9%, 4.6% and 0.84% of the time); game stacks with a bring-back run a little wide at the 99th (0.7%), the cost of one link for the whole range.
+So the hybrid now links players by how often they boom together: for each pair of roles, the correlation that reproduces how often both land above their 85th-95th percentiles (around the 90th, where a projection's ceiling sits), fitted from history like everything else (quarterback and top receiver 0.42, tight end 0.34, the two quarterbacks 0.33, the two lead receivers in a game 0.09). The all-games figures stay in the profile (`links: "all"`).
 
-One exception: the lead back and his own quarterback and pass catchers are linked by all games (quarterback 0.10, lead receiver 0.01, tight end 0.00), not boom weeks (0.17, 0.11, 0.16). Each such pair does boom together more often than overall, since high-scoring games lift everyone, but a team's touchdowns are shared, and linking all of them by boom weeks overstated the whole offence booming at once. With boom-time links, real stacks of quarterback, lead back and pass catchers beat the hybrid's 99th percentile only 0.64-0.81% of the time over 2019-2025 (about 3,300 games each; the default 0.91-1.22%), and the hybrid's 6 December portfolio held 12 five-man team stacks against the default's 1. Linked by all games they beat it 0.84-1.15% of the time (95th: 4.7-5.5% against 4.1-4.9%), with stacks without the back unchanged. Keeping the boom-time link to the quarterback alone fixed only half of it (0.76-0.93%). In the four Flea Flickers, field lineups with a quarterback, two pass catchers and his own lead back finished top 1% 21 times against about 40 predicted, and those with five or more players from one team 0 times in 370 against about 3.5.
+Each outcome is ranked within its role before the links are measured. At first it was ranked among everyone at its position and projection level, and the roles did not reach the upper percentiles equally often: lead backs landed above the 85th-95th 12.9% of the time, top tight ends 12.1%, third backs 6.5% and fourth receivers 7.6%, where 10% is fair. The rebuilt projections cause it. They miss some changes of role, so a team's lead back projected under 8 points beat his simulated 90th percentile a third of the time, while lead backs projected 11 or more were on the mark (9-11%). A link measured from how often two players both land up there then came out too high for every pair with a lead back in it, and far too low for deep players (two third backs on a team -0.45). Upper-tail links ranked the old way and within role, 2017 to week 15 of 2026:
 
-A back facing the quarterback keeps his boom-time links. Over all games he barely moves with the other side's passing game (0.01 with its quarterback, 0.02 with its lead receiver and tight end, 2019-2025), and the boom-time links put those at 0.19-0.24, so it was checked whether game stacks with an opposing back are overstated as team stacks were (`ffsim walkforward` now reports them: four to six players from both sides, with and without a back). They are not. Real stacks of QB + WR1 + opposing RB1 beat the hybrid's 99th percentile 0.97% of the time, QB + WR1 + WR2 + opposing WR1 + opposing RB1 0.95%, and the six-player stacks 0.75-0.81% (about 3,300-3,600 games each). Linking those backs by all games instead made real stacks beat the 99th percentile 1.3-1.5% of the time, and all-games links throughout 1.5-1.7%: both too narrow. The boom-time links do invent a link in poor games that real games lack (these stacks fall below the simulated 10th percentile about 5-6% of the time, ideal 10%), which does not matter for a tournament. So the big game stacks in the portfolios are not a fault in the simulated ranges. How many of them a portfolio should hold is a separate matter (see "How the portfolio is built").
+| Pair | Before | Now | Over all games |
+|---|---|---|---|
+| Quarterback and the opposing lead back | +0.22 | +0.13 | +0.03 |
+| Lead back and the opposing top receiver | +0.20 | +0.10 | +0.01 |
+| The two lead backs | +0.15 | -0.02 | -0.02 |
+| Lead back and his own quarterback | +0.17 | +0.08 | +0.10 |
+| Lead back and his own top receiver | +0.11 | -0.01 | +0.01 |
+| Lead back and his own second receiver | +0.08 | -0.08 | -0.04 |
+| Lead back and his own tight end | +0.16 | -0.03 | -0.01 |
+| Quarterback and his tight end | +0.39 | +0.34 | +0.27 |
+| Quarterback and his top receiver | +0.42 | +0.42 | +0.35 |
+
+Two patches the old links needed went with them. The lead back's links to his own quarterback and pass catchers had been taken from all games, because the boom-time ones overstated a whole offence booming at once (real stacks of quarterback, lead back and pass catchers beat the 99th percentile 0.64-0.81% of the time, and in the four Flea Flickers of November 2026 field lineups with a quarterback, two pass catchers and his own lead back finished top 1% 21 times against about 40 predicted); measured within role those links are at or below zero by themselves. And game stacks with an opposing back had looked right (real stacks beat the 99th percentile 0.97% of the time) only because the lead backs the rebuilt projections had missed pulled the count up: with lead backs projected 11 or more, those stacks beat the old links' 99th percentile 0.72% of the time.
+
+On the walk-forward test (2019-2025, each season's links fitted on earlier seasons, lead backs projected 11 or more), real stacks above their simulated 90th, 95th and 99th percentiles, where 10 / 5 / 1 is ideal:
+
+| Stacks | Before | Now |
+|---|---|---|
+| With an opposing lead back (seven kinds, three to six players) | 8.1 / 3.4 / 0.72 | 9.2 / 4.1 / 0.99 |
+| With the quarterback's own lead back (seven kinds) | 9.2 / 4.0 / 0.61 | 9.7 / 4.4 / 0.72 |
+| Passing stacks without a lead back (nine kinds) | 9.8 / 4.6 / 0.92 | 10.2 / 4.9 / 1.06 |
+
+Stacks with the quarterback's own back are still simulated a little too wide at the very top: links between pairs cannot make a back fade only when his own receivers boom (see "Running backs' own links to their quarterbacks"). How many big game stacks a portfolio should hold is a separate matter (see "How the portfolio is built").
 
 On the four contest replays, top-1% finishes among each version's top fifth of real lineups:
 
@@ -527,18 +549,29 @@ Pairing a quarterback with his own running back is not a stack in the way a rece
 
 `rblinks.py` fits the relation from every earlier game on hand (0.00 + 0.22 x catch share over 5,558 team-games to week 15 of 2026, the slope shrunk for its uncertainty) and gives each team's lead back his own link in the default and hybrid simulators, from his catch share over his last twelve games. For 27 December 2026: Jeanty (72% from catches) +0.07 on the typical link, McCaffrey +0.03, Pollard -0.02, Henry -0.04, Tucker -0.07. The table is from 3,652 team-games simulated with only earlier games fitted (`ffsim walkforward --rb-links`). The gain in how well real pairs of scores are predicted is in the right direction and small, no more than chance could give in seven seasons. For comparison a quarterback and his top receiver are linked at +0.36, so even a pass-catching back is under half a receiver.
 
-No kind of back has a link below zero. A quarterback and his lead back together beat their simulated 99th percentile in 1.2% of real team-games, with or without these links, so the simulators do not overstate what the pair can do together. Scrimmage needs no correction: it plays each back's targets and carries, and across its simulated slates of 20 and 27 December 2026 its links rose with catch share the same way (0.02 + 0.17 x catch share over 38 lead backs).
+In the hybrid the typical lead back's link to his quarterback is +0.08 (the upper-tail figure) and each back's shift is added to it, so a back who seldom catches passes sits at about zero. A quarterback and a lead back projected 11 or more together beat their simulated 99th percentile in 0.8% of real team-games. Scrimmage needs no correction: it plays each back's targets and carries, and across its simulated slates of 20 and 27 December 2026 its links rose with catch share the same way (0.02 + 0.17 x catch share over 38 lead backs).
 
 That is the pair alone. With the quarterback's pass catchers in the lineup as well, as nearly every lineup has them, the picture changes. The table counts how often a lead back had a top-10% day (by chance 10%), in two separate measures of the same seasons:
 
-| The quarterback has a top-10% day and... | His own lead back | The opposing lead back | Scrimmage, own back | Hybrid, own back |
-|---|---|---|---|---|
-| nothing else is known | 10-12% | 13% | 11% | 13% |
-| none of his top three pass catchers does | 14-16% | 13% | 14% | 14% |
-| at least one of them does | 6.5-10% | 12-13% | 9% | 12.5% |
-| two or more of them do | 3-5.5% | 14-15% | 6% | 11% |
+| The quarterback has a top-10% day and... | Own back: past games | Scrimmage | Hybrid | Opposing back: past games | Scrimmage | Hybrid |
+|---|---|---|---|---|---|---|
+| nothing else is known | 10-12% | 11% | 12% | 13% | 13% | 14% |
+| none of his top three pass catchers does | 14-16% | 14% | 13% | 13% | 12% | 14% |
+| at least one of them does | 6.5-10% | 9% | 11% | 12-13% | 14% | 15% |
+| two or more of them do | 3-5.5% | 6% | 9.5% | 14-15% | 16.5% | 15% |
 
-When the passing game is what hits, the back is the one left out: with two pass catchers booming he booms a third to a half as often as a back from another game would. A quarterback, his top receiver and his own lead back all had top-10% days in 0.21% of team-games, against 0.29% with a back from another game and 0.48% with the opposing lead back. Scrimmage, which plays the targets and carries, reproduces this. The hybrid cannot: it links players pair by pair, and no set of pairwise links makes a back fade only when his own receivers boom, so it rates a quarterback, two of his pass catchers and his own back two to three times too likely to all hit. Its links for lead backs in the upper tail are also too high, because lead backs are measured against every back of the same projection and boom more often than those (12.9% of the time above the levels 10% should reach): the opposing quarterback and lead back are linked at +0.21 where lead backs measured among lead backs give +0.12. Neither is corrected yet, so on this question read Scrimmage's portfolio, not the hybrid's.
+When the passing game is what hits, the back is the one left out: with two pass catchers booming he booms a third to a half as often as a back from another game would. A quarterback, his top receiver and his own lead back all had top-10% days in 0.21% of team-games, against 0.29% with a back from another game and 0.48% with the opposing lead back. Scrimmage, which plays the targets and carries, comes closest. The hybrid links players pair by pair, and no set of such links makes a back fade only when his own receivers boom; with its links measured within role it has the back and his own pass catchers moving slightly against each other in the upper tail, which takes it part of the way (9.5% where it had 11%), and it no longer overrates the opposing back (15% where it had 26%). The simulators' figures are for the 27 December 2026 slate.
+
+What a lineup needs is the four players' combined score, not all four booming at once. How often a quarterback, his two top receivers and a lead back together beat the mark that the same four reach 10%, 5% and 1% of the time when the back has nothing to do with them (1.00 means the back makes no difference):
+
+| | Past games 2016-2025 | Scrimmage | Hybrid | Hybrid before |
+|---|---|---|---|---|
+| With his own lead back | 1.04 / 1.00 / 0.83 | 0.99 / 0.95 / 0.84 | 0.99 / 0.99 / 0.98 | 1.03 / 1.04 / 1.07 |
+| With the opposing lead back | 1.06 / 1.07 / 1.26 | 1.03 / 1.08 / 1.26 | 1.08 / 1.12 / 1.27 | 1.19 / 1.30 / 1.67 |
+
+Past games are 4,684 team-games, and their 1% figures could be 0.15 either way. So where tournaments are won, his own back costs a double stack somewhere between nothing and a fifth of its chance, and the opposing back adds about a quarter. Both simulators carry that, Scrimmage the own-back side more fully.
+
+Because the simulators carry it, a ban adds nothing they do not already weigh. On 27 December 2026 Scrimmage's portfolio built with `own_back_with_two_catchers` at zero graded +71% on 100,000 fresh slates, against +82% for the one built without the limit, which held 15 such lineups in 150.
 
 Real contests cannot settle it. Lineups with a quarterback and his own back reached the top 1% 0.7 times as often as the rest on 6 December 2026 and 1.5 times as often on 13 December: with a handful of slates, which back happened to score decides.
 

@@ -24,9 +24,15 @@ Tested on 2019-2025 with only earlier games fitted (3,652 team-games): the real 
 backs under 25%, 25-40%, 40-55% and over 55% from catches were +0.02, +0.09, +0.13 and
 +0.15. One link for every back simulated +0.09 for all four; these links simulated +0.05,
 +0.07, +0.10 and +0.14. The gain in how well the real pairs of scores were predicted is in
-the right direction and small (not beyond what chance could give in seven seasons). Under
-either, a quarterback and his lead back together beat their simulated 99th percentile 1.2%
-of the time, so the simulated ceiling of the pair is, if anything, slightly low.
+the right direction and small (not beyond what chance could give in seven seasons).
+
+All of that is the pair alone, over all games. Beside the quarterback's pass catchers the
+back fares worse: when a quarterback and two of his pass catchers all have top-10% days his
+lead back has one 3-5.5% of the time, against 10% for a back from another game, and a
+quarterback, his two top receivers and his own lead back reach a top-1% combined score
+about 0.83 times as often as with an unconnected back (2016-2025). The hybrid's own links
+between a lead back and his pass catchers in the upper tail carry part of that (hybrid.py);
+this module only moves the back's link to his quarterback.
 
 Scrimmage needs none of this: it plays each back's targets and carries, and across its
 simulated slates of 20 and 27 December 2026 its own links rose with catch share the same
