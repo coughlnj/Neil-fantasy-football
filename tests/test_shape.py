@@ -5,7 +5,7 @@ import pytest
 
 from ffsim.roi import pick_portfolio, pick_portfolio_for_growth
 from ffsim.shape import (REAL_CONTESTS, exposure_table, format_report, free_of, game_kind, game_table, lineup_shapes,
-                         shape_groups, shape_report, shape_summary, spread_order)
+                         pairing_by_chance, shape_groups, shape_report, shape_summary, spread_order)
 
 
 def slate() -> pd.DataFrame:
@@ -126,3 +126,25 @@ def test_entry_order_keeps_the_mix_in_every_leading_part():
     # One kind only: the ranking is left as it is.
     assert spread_order(np.full(7, 4)).tolist() == list(range(7))
     assert game_kind(pd.DataFrame({"max_game": [1, 3, 4, 5, 7]})).tolist() == [3, 3, 4, 5, 5]
+
+
+def test_pairings_are_shown_beside_what_the_exposures_alone_would_give(players):
+    # AAA's back is in every lineup, so he lands beside AAA's quarterback in both of that
+    # quarterback's lineups with no leaning at all: 50% paired, 50% by chance.
+    rest = ("CCC WR1", "CCC WR2", "DDD WR1", "EEE TE1", "FFF RB1", "EEE RB1", "EEE DST1")
+    every = np.array([pick(players, qb, "AAA RB1", *rest) for qb in ("AAA QB1", "AAA QB1", "CCC QB1", "EEE QB1")])
+    t = pairing_by_chance(every, players)
+    own = t.loc["Quarterback with his own running back"]
+    # AAA's two lineups hold their own back (2 of 4); EEE's holds EEE RB1 (1 of 4): 75% paired.
+    # By chance: AAA (2/4 of the lineups) x 100% + CCC (1/4) x 0% + EEE (1/4) x 100% = 75%.
+    assert own["paired_pct"] == 75.0 and own["by_chance_pct"] == 75.0
+    # A set that leans: the back only ever beside his own quarterback.
+    other = ("CCC WR1", "CCC WR2", "DDD WR1", "EEE TE1", "FFF RB1", "DDD RB1", "EEE DST1")
+    leaning = np.array([pick(players, "AAA QB1", "AAA RB1", *other), pick(players, "AAA QB1", "AAA RB1", *other),
+                        pick(players, "CCC QB1", "BBB RB2", *other), pick(players, "EEE QB1", "BBB RB2", *other)])
+    own = pairing_by_chance(leaning, players).loc["Quarterback with his own running back"]
+    assert own["paired_pct"] == 50.0 and own["by_chance_pct"] == 25.0
+    faced = pairing_by_chance(leaning, players).loc["Quarterback with a running back he faces"]
+    # CCC's quarterback faces DDD's back and EEE's faces FFF's, in every lineup: 50% paired (the
+    # two AAA lineups face BBB, whose back they do not hold); by chance 2/4 x 50% + 1/4 + 1/4.
+    assert faced["paired_pct"] == 50.0 and faced["by_chance_pct"] == 75.0

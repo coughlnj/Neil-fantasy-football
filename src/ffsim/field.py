@@ -447,9 +447,10 @@ def entrant_groups(settings: dict) -> list[dict]:
 def _field_key(players: pd.DataFrame, settings: dict, n: int, seed: int) -> str:
     """Fingerprint of every input a field depends on: the whole player table (salaries,
     positions, teams, projections, ownership...), all settings, the size and the seed. The
-    quarterbacks' links (qb_link) are left out: only the default and hybrid simulators read
-    them, and every simulator's slates of one projections file meet the same field."""
-    players = players.drop(columns=["qb_link"], errors="ignore")
+    quarterbacks' and lead backs' links (qb_link, rb_link) are left out: only the default and
+    hybrid simulators read them, and every simulator's slates of one projections file meet the
+    same field."""
+    players = players.drop(columns=["qb_link", "rb_link", "rb_catch_share"], errors="ignore")
     digest = hashlib.sha256()
     digest.update(pd.util.hash_pandas_object(players, index=True).to_numpy().tobytes())
     digest.update(",".join(map(str, players.columns)).encode())

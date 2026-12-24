@@ -177,6 +177,25 @@ def format_report(table: pd.DataFrame) -> str:
     return text.to_string()
 
 
+def pairing_by_chance(lineups: np.ndarray, players: pd.DataFrame) -> pd.DataFrame:
+    """For a quarterback with his own running back and with a back he faces: the share of the
+    lineups that pair them, and the share the same quarterbacks and backs would be paired in
+    if the set had no leaning either way (each quarterback meeting his own, or the opposing,
+    team's backs as often as the whole set holds them). A back in most of the lineups lands
+    beside his quarterback often with no preference at all; the gap between the two columns
+    is the set's leaning."""
+    lineups = np.atleast_2d(np.asarray(lineups, dtype=int))
+    s = lineup_shapes(lineups, players)
+    pos, team, opp = players["position"].to_numpy(), players["team"].to_numpy(), players["opponent"].to_numpy()
+    held = pd.Series({t: float(((pos[lineups] == "RB") & (team[lineups] == t)).any(axis=1).mean()) for t in set(team)})
+    qbs = s["qb"][s["qb"] >= 0].to_numpy()
+    own = float(held.reindex(team[qbs]).fillna(0).sum()) / len(lineups)
+    faced = float(held.reindex(opp[qbs]).fillna(0).sum()) / len(lineups)
+    return pd.DataFrame({"paired_pct": [100 * float((s["own_backs"] >= 1).mean()), 100 * float((s["opp_backs"] >= 1).mean())],
+                         "by_chance_pct": [100 * own, 100 * faced]},
+                        index=["Quarterback with his own running back", "Quarterback with a running back he faces"])
+
+
 def exposure_table(lineups: np.ndarray, players: pd.DataFrame, ownership: np.ndarray | None = None, top: int = 25) -> pd.DataFrame:
     """The players a set uses most: share of its lineups beside the field's projected
     ownership, and the difference (leverage: above 0, the set holds more of him than the

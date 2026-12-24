@@ -19,8 +19,8 @@ from .sample import sample_slate
 from .roi import (adjust_roi, calibrate, calibrated_roi, calibration_factor, calibration_lineups, describe_lineups,
                   evaluate, exposure_limits, pick_portfolio, pick_portfolio_for_growth, portfolio_summary)
 from .settings import load_settings
-from .shape import (exposure_table, format_report, free_of, game_kind, game_table, lineup_shapes, shape_groups, shape_report,
-                    spread_order)
+from .shape import (exposure_table, format_report, free_of, game_kind, game_table, lineup_shapes, pairing_by_chance,
+                    shape_groups, shape_report, spread_order)
 from .standings import read_standings, showdown_report, standings_report
 from .simulate import fit_report, load_simulation, save_simulation, simulate_slate
 
@@ -76,6 +76,10 @@ def cmd_simulate(args) -> None:
         from .qblinks import for_slate
 
         players = for_slate(players, log=print)
+    if args.engine != "pbp" and settings.get("rb_links", True):
+        from .rblinks import for_slate as backs_for_slate
+
+        players = backs_for_slate(players, log=print)
     if args.engine == "pbp":
         from .pbp.data import load_pbp
         from .pbp.slate import simulate_slate_pbp
@@ -315,6 +319,9 @@ def report_portfolio(args, lineups, field, players, ownership, groups, chosen, q
         print(f"Limit: at most {most} lineups with {text}; the portfolio has {int(mask[chosen].sum())}.")
     if qb_cap is not None and qb_cap < args.max_exposure:
         print(f"Limit: no quarterback in more than {100 * qb_cap:.0f}% of the lineups (his own --exposure overrides it).")
+    for pairing, row in pairing_by_chance(lineups, players).iterrows():
+        print(f"{pairing}: {row['paired_pct']:.0f}% of the lineups; the same quarterbacks and backs with no leaning "
+              f"either way would be paired in {row['by_chance_pct']:.0f}%.")
     with pd.option_context("display.width", 200):
         print("\nMost used (share of our lineups, the field's projected ownership, and the difference):\n")
         print(exposures.head(15).to_string(index=False))
@@ -1189,7 +1196,8 @@ def cmd_walkforward(args) -> None:
     if not args.report_only:
         walkforward.run(list(range(args.seasons[0], args.seasons[-1] + 1)), (args.weeks[0], args.weeks[-1]), args.out,
                         load_settings(args.config), args.sims, args.nflverse, args.data, tuple(args.engines), args.seed,
-                        qb_links=args.qb_links, team_spread=args.team_spread, projections=args.projections)
+                        qb_links=args.qb_links, team_spread=args.team_spread, projections=args.projections,
+                        rb_links=args.rb_links)
     tables = walkforward.report([args.out] + (args.also or []))
     titles = {
         "overall": "Each player's actual score against his simulated range (ideal: 10% below the 10th percentile, "
@@ -1475,6 +1483,8 @@ def main(argv=None) -> None:
     p.add_argument("--also", nargs="*", help="other output folders to include in the report")
     p.add_argument("--report-only", action="store_true", help="summarise what is already in --out")
     p.add_argument("--qb-links", action="store_true", help="give each quarterback his own link to his pass catchers")
+    p.add_argument("--rb-links", action="store_true",
+                   help="give each lead back his own link to his quarterback, by how much of his scoring is catches")
     p.add_argument("--team-spread", action="store_true",
                    help="give each team's total the spread real teams show for what they were expected to score")
     p.add_argument("--projections", help="folder of real projections files kept by `ffsim week` (DATE_vN.csv): "

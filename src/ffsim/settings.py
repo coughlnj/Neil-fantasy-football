@@ -89,6 +89,12 @@ DEFAULTS: dict = {
     # Each quarterback's links to his own pass catchers scaled by how his points have moved
     # with theirs over his recent starts (qblinks.py), for the default and hybrid simulators.
     "qb_links": True,
+    # Each lead running back's link to his own quarterback by the share of his points that came
+    # from catches over his last twelve games (rblinks.py), for the default and hybrid
+    # simulators: near zero for a back who scores on the ground, about double the typical link
+    # for one who scores mostly by catching passes. The relation is fitted from every past game
+    # on hand each time, so nothing here is set by hand.
+    "rb_links": True,
     # Each team's simulated total given the spread real teams' totals show for what they were
     # expected to score (teamspread.py), for the default and hybrid simulators. Real totals vary
     # by nearly the same amount for strong and weak offences; left alone, both simulators spread

@@ -185,7 +185,7 @@ class Replay:
                 self.log(f"{season} week {week}: {e}; replaying drawn lineups only")
         base = real_week.slate if real_week is not None else None
         slate, actual = real_slate(base if base is not None else projections, self.history, season, week,
-                                   self.nflverse_dir, qb_links=True)
+                                   self.nflverse_dir, qb_links=True, rb_links=True)
         points = actual.fillna(0.0).to_numpy(float)
         if real_week is not None:
             # The contest's own points, where it lists them (every player someone entered).

@@ -514,6 +514,23 @@ Both simulators link a quarterback to his receivers by role, the same for every 
 
 On the walk-forward test (2019-2025, each factor from starts before the week), quarterbacks rated weak beforehand (below 0.95, 250 quarterback-weeks) really moved with their own wide receivers and tight ends by 0.27. Typical ones moved by 0.30, and strong ones (above 1.05, 285) by 0.39. The standard links give every group 0.34-0.35 in the default and 0.38 in the hybrid. With the factors, the default gives 0.31, 0.34 and 0.39, and the fit of those pairs improves in both simulators (log-likelihood +2.6 for the default, +3.0 for the hybrid, with nothing fitted to the test weeks). The effect on stack tails is small: for weak quarterbacks, QB + WR1 + WR2 + WR3 beat the hybrid's 90th percentile 6.9% of the time before and 8.4% after (ideal 10%). Strong quarterbacks' stacks still beat their 90th percentile 12-14% of the time, but their receivers do the same on their own, so that comes from the test's simple projections, not the links. In 2019-2020 the factors are close to 1 for everyone: two or three seasons of starts cannot yet separate quarterbacks beyond chance.
 
+### Running backs' own links to their quarterbacks
+
+Pairing a quarterback with his own running back is not a stack in the way a receiver is, and how much the back shares depends on how he scores. Over 2016-2025 a lead back's rushing points did not move with his quarterback's passing points at all (correlation 0.00), and his big rushing days came less often on his quarterback's big passing days (a top-15% rushing day 10% of the time, against 17% on the quarterback's middling days). What he gains on those days he gains by catching passes. So a back's whole score moves with his quarterback's by an amount that depends on his catch share:
+
+| Lead back's share of points from catches | Real link to his quarterback, 2019-2025 | One link for every back | His own link (`rblinks.py`) |
+|---|---|---|---|
+| under 25% | +0.02 | +0.09 | +0.05 |
+| 25-40% | +0.09 | +0.09 | +0.07 |
+| 40-55% | +0.13 | +0.09 | +0.10 |
+| over 55% | +0.15 | +0.09 | +0.14 |
+
+`rblinks.py` fits the relation from every earlier game on hand (0.00 + 0.22 x catch share over 5,558 team-games to week 15 of 2026, the slope shrunk for its uncertainty) and gives each team's lead back his own link in the default and hybrid simulators, from his catch share over his last twelve games. For 27 December 2026: Jeanty (72% from catches) +0.07 on the typical link, McCaffrey +0.03, Pollard -0.02, Henry -0.04, Tucker -0.07. The table is from 3,652 team-games simulated with only earlier games fitted (`ffsim walkforward --rb-links`). The gain in how well real pairs of scores are predicted is in the right direction and small, no more than chance could give in seven seasons. For comparison a quarterback and his top receiver are linked at +0.36, so even a pass-catching back is under half a receiver.
+
+No kind of back has a link below zero. A quarterback and his lead back together beat their simulated 99th percentile in 1.2% of real team-games, with or without these links, so the simulators do not overstate what the pair can do together. Scrimmage needs no correction: it plays each back's targets and carries, and across its simulated slates of 20 and 27 December 2026 its links rose with catch share the same way (0.02 + 0.17 x catch share over 38 lead backs).
+
+How often a portfolio pairs a quarterback with his own back is therefore left to the grading rather than capped. The build report shows the rate beside the real field's (20.5%) and the real top 1%'s (17.6%). When it runs above those, look at the exposures first: a back in 60% of the lineups lands beside his own quarterback in about 60% of that quarterback's lineups with no preference at all.
+
 ### Team spread
 
 A lineup with five players from one offence (on 6 December, Jordan Love, Matthew Golden, Christian Watson, Tucker Kraft and Josh Jacobs) needs that offence to have a huge game. How huge, and how often real offences have one, can be measured. In the hybrid simulation, that lineup reaches the top 1% when the five score a median 127 DraftKings points. Since 2019, a team's quarterback, lead back, top two receivers and top tight end scored 127+ in 20 of 3,351 games. Those teams scored 30 to 53 points (median 41).

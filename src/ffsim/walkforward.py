@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 from scipy.special import ndtri
 
-from . import qblinks, teamspread
+from . import qblinks, rblinks, teamspread
 from .history import History
 from .simulate import simulate_slate
 
@@ -95,7 +95,7 @@ def score_week(slate: pd.DataFrame, actual: pd.Series, scores: np.ndarray, engin
     n = scores.shape[1]
     base = {"engine": engine, "season": season, "week": week}
     p = pit(scores, y)
-    extra = ["qb_link"] if "qb_link" in slate else []
+    extra = [c for c in ("qb_link", "rb_link", "rb_catch_share") if c in slate]
     levels = np.quantile(scores, LEVELS, axis=1)
     players = slate[["gsis_id", "name", "position", "team", "game", "mean", *extra]].assign(
         role=role, actual=y, crps=crps(scores, y), pit=p, sim_mean=scores.mean(axis=1), sim_sd=scores.std(axis=1),
@@ -147,12 +147,12 @@ def projection_files(folder: str, schedule_path: str) -> dict:
 
 
 def real_slate(path, history: History, season: int, week: int, nflverse_dir: str = "data/raw/nflverse",
-               qb_links: bool = False) -> tuple[pd.DataFrame, pd.Series]:
+               qb_links: bool = False, rb_links: bool = False) -> tuple[pd.DataFrame, pd.Series]:
     """A projections file (or its players, already read) as the week's slate (load_projections),
     each player matched to their NFL player ID on the week's roster (scrimmage_engine.slate_ids),
     and what each one who played scored (indexed like the slate; NaN for those who did not play).
     With qb_links, each quarterback's link to his pass catchers from his starts before the week,
-    as History.slate gives it."""
+    as History.slate gives it; with rb_links, each lead back's link to his quarterback."""
     from .projections import load_projections
     from .scrimmage_engine import slate_ids
 
@@ -161,6 +161,8 @@ def real_slate(path, history: History, season: int, week: int, nflverse_dir: str
     t = season * 100 + week
     if qb_links:
         slate["qb_link"] = slate["gsis_id"].map(qblinks.factors(history.qb_starts, t)).where(slate["position"] == "QB")
+    if rb_links:
+        slate = rblinks.assign(slate, *rblinks.links(history.rb_pairs, history.rb_shares, t))
     return slate, slate["gsis_id"].map(history.points(t))
 
 
@@ -182,7 +184,8 @@ def past_slates(history: History, seasons: list[int], log=lambda m: None) -> pd.
 
 def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict, n_sims: int = 3000,
         nflverse_dir: str = "data/raw/nflverse", pbp_dir: str = "data/raw/pbp", engines=("default", "hybrid"), seed: int = 1,
-        qb_links: bool = False, team_spread: bool = False, projections: str | None = None, log=print) -> None:
+        qb_links: bool = False, team_spread: bool = False, projections: str | None = None, log=print,
+        rb_links: bool = False) -> None:
     """Simulate every week in the range with each engine and write results to out_dir.
     Weeks already in out_dir are skipped. Each test season's simulators see only data from
     before the week being simulated. With qb_links, each quarterback's links to his pass
@@ -231,10 +234,10 @@ def run(seasons: list[int], weeks: tuple[int, int], out_dir: str, settings: dict
                 continue
             started = time.time()
             if files is not None:
-                slate, actual = real_slate(files[(season, week)], history, season, week, nflverse_dir, qb_links)
+                slate, actual = real_slate(files[(season, week)], history, season, week, nflverse_dir, qb_links, rb_links)
                 log(f"{season} week {week}: {files[(season, week)]}")
             else:
-                slate, actual = history.slate(season, week, calib, qb_links=qb_links)
+                slate, actual = history.slate(season, week, calib, qb_links=qb_links, rb_links=rb_links)
             if slate.empty:
                 continue
             results = {}

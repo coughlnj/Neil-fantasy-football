@@ -19,7 +19,7 @@ import os
 import numpy as np
 import pandas as pd
 
-from . import qblinks
+from . import qblinks, rblinks
 from .pbp.players import defence_points
 
 SKILL = ["QB", "RB", "WR", "TE"]
@@ -55,9 +55,12 @@ def load_player_games(directory: str, seasons: list[int]) -> pd.DataFrame:
         s = s[(s["season_type"] == "REG") & s["position"].isin(SKILL + ["FB"])].copy()
         s["position"] = s["position"].replace({"FB": "RB"})
         s["dk_points"] = dk_points(s)
+        r = s[["receptions", "receiving_yards", "receiving_tds", "receiving_fumbles_lost", "receiving_2pt_conversions"]].fillna(0)
+        s["rec_points"] = (r["receptions"] + 0.1 * r["receiving_yards"] + 6 * r["receiving_tds"] + 3 * (r["receiving_yards"] >= 100)
+                           - r["receiving_fumbles_lost"] + 2 * r["receiving_2pt_conversions"])
         frames.append(s.rename(columns={"player_id": "gsis_id", "player_display_name": "name", "opponent_team": "opponent"})[
             ["season", "week", "game_id", "gsis_id", "name", "position", "team", "opponent", "dk_points",
-             "attempts", "targets", "carries"]])
+             "rec_points", "attempts", "targets", "carries"]])
     out = pd.concat(frames, ignore_index=True)
     out["t"] = out["season"] * 100 + out["week"]
     return out.sort_values(["gsis_id", "t"]).reset_index(drop=True)
@@ -144,6 +147,8 @@ class History:
             columns=["season", "week", "gsis_id", "report_status"])
         self._states()
         self.qb_starts = qblinks.starts(self.games, self.schedule)
+        self.rb_pairs = rblinks.pairs(self.games, self.schedule)
+        self.rb_shares = rblinks.catch_shares(self.games)
 
     def _states(self) -> None:
         """Each player's recency-weighted average after each of his games (and of his team's
@@ -206,12 +211,14 @@ class History:
         p = rows["position"].map(prior).to_numpy(float)
         return (n * rows["pts_state"].to_numpy(float) + p) / (n + 1.0)
 
-    def slate(self, season: int, week: int, calib: dict, qb_links: bool = False) -> tuple[pd.DataFrame, pd.Series]:
+    def slate(self, season: int, week: int, calib: dict, qb_links: bool = False,
+              rb_links: bool = False) -> tuple[pd.DataFrame, pd.Series]:
         """The week as a slate in the simulators' format (name, position, team, opponent,
         salary, mean, floor, ceiling, ownership, game, gsis_id), and what each player who
         played actually scored (indexed like the slate; NaN for those who did not play).
         With qb_links, each quarterback also gets his own link to his pass catchers
-        (qblinks.py), measured from his starts before the week."""
+        (qblinks.py), measured from his starts before the week. With rb_links, each lead back
+        gets his own link to his quarterback by his catch share before the week (rblinks.py)."""
         t = season * 100 + week
         sched = self.schedule[self.schedule["t"] == t]
         roster = self.rosters[(self.rosters["season"] == season) & (self.rosters["week"] == week)
@@ -258,6 +265,8 @@ class History:
         slate = slate.sort_values(["game", "team", "position", "mean"], ascending=[True, True, True, False]).reset_index(drop=True)
         if qb_links:
             slate["qb_link"] = slate["gsis_id"].map(qblinks.factors(self.qb_starts, t)).where(slate["position"] == "QB")
+        if rb_links:
+            slate = rblinks.assign(slate, *rblinks.links(self.rb_pairs, self.rb_shares, t))
         return slate, slate["gsis_id"].map(self.points(t))
 
     def points(self, t: int) -> pd.Series:
