@@ -43,6 +43,12 @@ LIMITS = {
     "four_from_game": ("exactly four players from one game", lambda s: s["max_game"] == 4),
     "four_from_team": ("four or more players from one team", lambda s: s["max_team"] >= 4),
     "opposing_back": ("a running back facing the quarterback", lambda s: s["opp_backs"] >= 1),
+    "own_back": ("a quarterback with his own running back", lambda s: s["own_backs"] >= 1),
+    # The construction past games flag: when a quarterback and two of his pass catchers all have
+    # top-10% days, his lead back has one 3-6% of the time, against 10% for a back from another
+    # game (2016-2025), so the four can rarely all hit together.
+    "own_back_with_two_catchers": ("a quarterback with two or more of his pass catchers and his own running back",
+                                   lambda s: (s["own_backs"] >= 1) & (s["own_catchers"] >= 2)),
 }
 
 

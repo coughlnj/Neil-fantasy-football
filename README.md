@@ -529,7 +529,20 @@ Pairing a quarterback with his own running back is not a stack in the way a rece
 
 No kind of back has a link below zero. A quarterback and his lead back together beat their simulated 99th percentile in 1.2% of real team-games, with or without these links, so the simulators do not overstate what the pair can do together. Scrimmage needs no correction: it plays each back's targets and carries, and across its simulated slates of 20 and 27 December 2026 its links rose with catch share the same way (0.02 + 0.17 x catch share over 38 lead backs).
 
-How often a portfolio pairs a quarterback with his own back is therefore left to the grading rather than capped. The build report shows the rate beside the real field's (20.5%) and the real top 1%'s (17.6%). When it runs above those, look at the exposures first: a back in 60% of the lineups lands beside his own quarterback in about 60% of that quarterback's lineups with no preference at all.
+That is the pair alone. With the quarterback's pass catchers in the lineup as well, as nearly every lineup has them, the picture changes. The table counts how often a lead back had a top-10% day (by chance 10%), in two separate measures of the same seasons:
+
+| The quarterback has a top-10% day and... | His own lead back | The opposing lead back | Scrimmage, own back | Hybrid, own back |
+|---|---|---|---|---|
+| nothing else is known | 10-12% | 13% | 11% | 13% |
+| none of his top three pass catchers does | 14-16% | 13% | 14% | 14% |
+| at least one of them does | 6.5-10% | 12-13% | 9% | 12.5% |
+| two or more of them do | 3-5.5% | 14-15% | 6% | 11% |
+
+When the passing game is what hits, the back is the one left out: with two pass catchers booming he booms a third to a half as often as a back from another game would. A quarterback, his top receiver and his own lead back all had top-10% days in 0.21% of team-games, against 0.29% with a back from another game and 0.48% with the opposing lead back. Scrimmage, which plays the targets and carries, reproduces this. The hybrid cannot: it links players pair by pair, and no set of pairwise links makes a back fade only when his own receivers boom, so it rates a quarterback, two of his pass catchers and his own back two to three times too likely to all hit. Its links for lead backs in the upper tail are also too high, because lead backs are measured against every back of the same projection and boom more often than those (12.9% of the time above the levels 10% should reach): the opposing quarterback and lead back are linked at +0.21 where lead backs measured among lead backs give +0.12. Neither is corrected yet, so on this question read Scrimmage's portfolio, not the hybrid's.
+
+Real contests cannot settle it. Lineups with a quarterback and his own back reached the top 1% 0.7 times as often as the rest on 6 December 2026 and 1.5 times as often on 13 December: with a handful of slates, which back happened to score decides.
+
+How often a portfolio pairs a quarterback with his own back is left to the grading rather than capped, and two limits can be switched on (`candidates.shape_limits`): `own_back`, and `own_back_with_two_catchers` for the construction the table flags. The build report shows the rate beside what the set's exposures alone would give: a back in 60% of the lineups lands beside his own quarterback in about 60% of that quarterback's lineups with no preference at all.
 
 ### Team spread
 

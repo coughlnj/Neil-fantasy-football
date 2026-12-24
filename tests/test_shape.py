@@ -148,3 +148,14 @@ def test_pairings_are_shown_beside_what_the_exposures_alone_would_give(players):
     # CCC's quarterback faces DDD's back and EEE's faces FFF's, in every lineup: 50% paired (the
     # two AAA lineups face BBB, whose back they do not hold); by chance 2/4 x 50% + 1/4 + 1/4.
     assert faced["paired_pct"] == 50.0 and faced["by_chance_pct"] == 75.0
+
+
+def test_the_own_back_limits_name_the_right_lineups(players):
+    rest = ("CCC WR3", "DDD WR1", "EEE TE1", "FFF RB1", "EEE DST1")
+    double_with_back = pick(players, "AAA QB1", "AAA WR1", "AAA WR2", "AAA RB1", *rest)
+    single_with_back = pick(players, "AAA QB1", "AAA WR1", "BBB WR2", "AAA RB1", *rest)
+    double_no_back = pick(players, "AAA QB1", "AAA WR1", "AAA TE1", "DDD RB1", *rest)
+    shapes = lineup_shapes(np.array([double_with_back, single_with_back, double_no_back]), players)
+    groups = shape_groups(shapes, {"own_back": 0.5, "own_back_with_two_catchers": 0.0}, 10)
+    assert groups[0][0].tolist() == [True, True, False] and groups[0][1] == 5
+    assert groups[1][0].tolist() == [True, False, False] and groups[1][1] == 0

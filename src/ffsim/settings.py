@@ -196,6 +196,9 @@ DEFAULTS: dict = {
         # 28%); before these limits our portfolios took five or more 32-55% of the time. By the
         # simulator's own grading the limits cost about a tenth of the portfolio's expected ROI
         # (13 December). Set to None to let the simulator choose freely.
+        # Two more limits can be named and are off unless set: "own_back" (a quarterback with
+        # his own running back) and "own_back_with_two_catchers" (the same with two or more of
+        # his pass catchers: the four rarely all hit together, see the README). 0 leaves them out.
         "shape_limits": {"five_from_game": 0.20, "four_from_game": 0.40},
         # The largest share of a portfolio one quarterback may take (the general --max-exposure
         # limit covers everyone else); a quarterback given his own --exposure keeps that. None
