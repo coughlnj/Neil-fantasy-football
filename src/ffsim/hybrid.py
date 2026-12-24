@@ -13,8 +13,9 @@ projection a player had going in and what he scored:
   normal curve.
 - Links. Every player in a game gets a role (QB, RB1, RB2, RB3+, WR1 ... WR4+, TE1, TE2+,
   DST by projection within his team). For each pair of roles, same team or opposing, the
-  correlation of real outcomes across games, measured on the normal scale of each player's
-  own range. Pairs seen in fewer games borrow the figure for their two positions.
+  correlation of real outcomes across games, each outcome ranked among players in the same
+  role at the same projection level. Pairs seen in fewer games borrow the figure for their
+  two positions.
 """
 from __future__ import annotations
 
@@ -48,18 +49,6 @@ def pair_key(same_team: bool, a: str, b: str) -> str:
 
 def position_of(role: str) -> str:
     return role.rstrip("0123456789")
-
-
-def shares_scoring(same_team: bool, a: str, b: str) -> bool:
-    """The lead back and his own quarterback or a pass catcher. Each such pair booms together
-    more often than over all games, but the team's touchdowns are shared: linking them all
-    by boom weeks overstated the whole offence booming at once (real stacks of quarterback,
-    lead back and pass catchers beat the simulated 99th percentile 0.6-0.8% of the time
-    instead of 1%, 2019-2025). These pairs are linked by all games instead."""
-    if not same_team or "RB1" not in (a, b):
-        return False
-    other = b if a == "RB1" else a
-    return other == "QB" or position_of(other) in ("WR", "TE")
 
 
 @dataclass
@@ -97,7 +86,7 @@ class Profile:
         return table[lo] * (1 - frac) + table[hi] * frac
 
     def correlation(self, same_team: bool, a: str, b: str) -> float:
-        tail = self.links == "tail" and self.tail and not shares_scoring(same_team, a, b)
+        tail = self.links == "tail" and self.tail
         own, pooled = (self.tail, self.tail_pooled) if tail else (self.corr, self.pooled)
         key = pair_key(same_team, a, b)
         if key in own:
@@ -154,7 +143,10 @@ def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "", band
     that reproduces how often both players land above their 85th-95th percentiles
     together. Real pairs move together more in their upper tails (a quarterback and his
     top receiver 0.32 overall, 0.36-0.44 above the 90th-97th), and that is where tournament
-    lineups are won, so the hybrid simulates with the upper-tail links."""
+    lineups are won, so the hybrid simulates with the upper-tail links. Not every pair does:
+    a lead back and his own pass catchers move against each other up there (-0.03 to -0.09,
+    2017-2025) and not at all over all games, which is why a quarterback, two of his pass
+    catchers and his own back rarely all hit together."""
     rows = rows.dropna(subset=["actual", "mean", "floor", "ceiling"]).copy()
     rows["role"] = pd.concat([pd.Series(roles(part), index=part.index) for _, part in rows.groupby("game", sort=False)])
     rows["v"] = (rows["actual"] - rows["floor"]) / _width(rows["floor"].to_numpy(), rows["ceiling"].to_numpy())
@@ -174,8 +166,20 @@ def fit_profile(rows: pd.DataFrame, min_games: int = 300, source: str = "", band
         centers[pos] = [float(np.median(part["mean"].to_numpy()[band == b])) for b in range(len(cut) + 1)]
         for b in range(len(cut) + 1):
             shapes[f"{pos}:{b}"] = np.quantile(part["v"].to_numpy()[band == b], levels)
-    # Each real outcome on the normal scale of its own position and band (ties share a rank).
-    rows["z"] = rows.groupby(["position", "band"])["v"].transform(
+    # Each real outcome on the normal scale of its own role and projection level (ties share a
+    # rank). Ranked among everyone at the position instead, the roles do not reach the upper
+    # percentiles equally often: lead backs landed above the 85th-95th 12.9% of the time, top
+    # tight ends 12.1%, third backs 6.5% (10% if each role were ranked fairly), because the
+    # rebuilt projections miss some changes of role (a team's lead back projected under 8 points
+    # beat his 90th percentile a third of the time). A link measured from how often two players
+    # both land up there then comes out too high for every pair with a lead back in it (the
+    # opposing quarterback and lead back +0.21 where +0.12 is right) and far too low for deep
+    # backs and receivers (two third backs on a team -0.45 where -0.17 is right).
+    rows["level"] = 0
+    for _, part in rows.groupby("role"):
+        cut = np.quantile(part["mean"], np.arange(1, bands) / bands)
+        rows.loc[part.index, "level"] = np.searchsorted(cut, part["mean"].to_numpy())
+    rows["z"] = rows.groupby(["role", "level"])["v"].transform(
         lambda v: pd.Series(ndtri((v.rank(method="average").to_numpy() - 0.5) / len(v)), index=v.index))
 
     # Correlations of z between every pair of players in a game, by role pair.

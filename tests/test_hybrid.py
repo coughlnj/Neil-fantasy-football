@@ -125,13 +125,31 @@ def test_shapes_blend_between_projection_levels(profile):
     assert np.abs(near[0] - near[1]).max() < 0.05
 
 
-def test_lead_back_links_to_his_own_passing_game_over_all_games(profile):
-    """Touchdowns are shared: the lead back's links to his own quarterback and pass catchers
-    come from all games, every other pair's from boom weeks."""
+def test_every_pair_uses_its_upper_tail_link(profile):
     assert profile.links == "tail"
-    assert profile.correlation(True, "RB1", "WR1") == profile.corr["same:RB1-WR1"]
-    assert profile.correlation(True, "QB", "RB1") == profile.corr["same:QB-RB1"]
-    assert profile.correlation(True, "TE1", "RB1") == profile.corr["same:RB1-TE1"]
+    assert profile.correlation(True, "RB1", "WR1") == profile.tail["same:RB1-WR1"]
+    assert profile.correlation(True, "QB", "RB1") == profile.tail["same:QB-RB1"]
     assert profile.correlation(True, "RB2", "WR1") == profile.tail["same:RB2-WR1"]
-    assert profile.correlation(True, "RB1", "RB2") == profile.tail["same:RB1-RB2"]
     assert profile.correlation(False, "RB1", "WR1") == profile.tail["opp:RB1-WR1"]
+
+
+def test_links_are_measured_within_each_role():
+    """A role that booms more often than others at its position must not look linked to
+    everyone. Here both of a team's backs have the same kind of projection, and the lead back
+    alone has a much bigger day in four games of ten, on his own. Ranked among all backs he
+    would land in the upper tail about twice as often as he should, and so would seem to boom
+    together with players he has nothing to do with; ranked among lead backs he does not."""
+    rng = np.random.default_rng(3)
+    rows = []
+    for g in range(2500):
+        for team, opp in (("H", "A"), ("A", "H")):
+            lead, second = np.sort(rng.uniform(8, 12, 2))[::-1]
+            for pos, mean, boom in (("QB", 18.0, 1.0), ("RB", lead, 2.5 if rng.random() < 0.4 else 1.0), ("RB", second, 1.0),
+                                    ("WR", 14.0, 1.0), ("DST", 7.0, 1.0)):
+                med = mean * np.exp(-0.55 * 0.55 / 2)
+                rows.append(dict(game=f"g{g}", team=team, opponent=opp, position=pos, mean=mean * rng.uniform(0.99, 1.01),
+                                 floor=med * np.exp(-1.2816 * 0.55), ceiling=med * np.exp(1.2816 * 0.55),
+                                 actual=boom * med * np.exp(0.55 * rng.standard_normal())))
+    profile = fit_profile(pd.DataFrame(rows), min_games=300)
+    for pair in ("opp:QB-RB1", "same:QB-RB1", "opp:RB1-WR1", "opp:RB1-RB1", "same:RB1-RB2"):
+        assert abs(profile.tail[pair]) < 0.1, pair
