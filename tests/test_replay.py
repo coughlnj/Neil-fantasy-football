@@ -1,5 +1,7 @@
 """Scrimmage as an `ffsim simulate` engine (ffsim.scrimmage_engine) and the contest replays that
 measure every simulator against real finishes (ffsim.replay)."""
+import re
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -71,7 +73,7 @@ def test_scrimmage_engine_keeps_the_books(tmp_path, monkeypatch):
     players = load_projections(str(path))
     new, out = players.index[(players["team"] == "A01") & (players["position"] == "WR")][:2]
     players.loc[out, "mean"] = 0.0          # out, and not in Scrimmage's games either: out wins
-    settings = load_settings()
+    settings = load_settings() | {"scrimmage_level": "games"}       # points as the stub played them
     monkeypatch.setattr(E, "slate_ids", lambda p, season, week, folder: p.assign(
         gsis_id=[None if i == new else f"id{i}" for i in range(len(p))]))
     stub, logs = StubSeason(also=out), []
@@ -93,6 +95,76 @@ def test_scrimmage_engine_keeps_the_books(tmp_path, monkeypatch):
     assert any("week 14 of 2026" in m for m in logs)
     E.simulate_scrimmage(players, settings, 40, seed=3, week=(2026, 14), season_sim=stub, log=logs.append)
     assert stub.seen["plays"] == E.PLAYS and stub.seen["fit_seed"] is None
+
+
+class UnevenSeason(StubSeason):
+    """A season whose games put one team's players a fifth above their projections and the rest
+    a tenth below, every player of a team rising and falling with a draw the team shares."""
+
+    def play(self, week, slate, n, seed=0, log=None, workers=1, batch=None, out=(), plays=None, fit_seed=None,
+             listed=False):
+        rng = np.random.default_rng(seed)
+        self.unplaced = (slate["team"] == "H02").to_numpy() | (np.arange(len(slate)) == self.also)
+        level = np.where(slate["team"] == "A01", 1.2, 0.9) * slate["mean"].fillna(0.0).to_numpy()
+        teams = slate["team"].astype("category").cat.codes.to_numpy()
+        shared = rng.gamma(4.0, 0.25, size=(teams.max() + 1, n))[teams]
+        scores = (level[:, None] * shared * rng.gamma(2.0, 0.5, size=(len(slate), n))).astype(np.float32)
+        scores[self.unplaced] = 0.0
+        self.played = scores.copy()
+        return scores, pd.DataFrame({"game": ["x"]})
+
+
+def test_scrimmage_points_sit_on_the_projections(tmp_path, monkeypatch):
+    """Scrimmage's points are scaled so each player's average is their projection: a team the
+    games put a fifth above its projections comes back onto them, who scores with whom stays
+    as played, and the report keeps the games' own averages. "games" leaves them as played."""
+    path = tmp_path / "projections.csv"
+    sample_slate(games=2, seed=1).to_csv(path, index=False)
+    players = load_projections(str(path))
+    out = players.index[(players["team"] == "A01") & (players["position"] == "WR")][0]
+    players.loc[out, "mean"] = 0.0
+    monkeypatch.setattr(E, "slate_ids", lambda p, season, week, folder: p.assign(
+        gsis_id=[f"id{i}" for i in range(len(p))]))
+    stub, logs = UnevenSeason(also=out), []
+    scores, report, _ = E.simulate_scrimmage(players, load_settings(), 4000, seed=3, week=(2026, 14),
+                                             season_sim=stub, log=logs.append)
+    placed = (report["drawn_by"] == "scrimmage").to_numpy()
+    mean = players["mean"].to_numpy()
+    assert placed.sum() > 20 and not placed[out]
+    np.testing.assert_allclose(scores[placed].mean(axis=1), mean[placed], rtol=1e-4)
+    np.testing.assert_allclose(report.loc[placed, "sim_mean"], mean[placed], atol=0.01)
+    np.testing.assert_allclose(report.loc[placed, "scrimmage_own"], stub.played[placed].mean(axis=1), atol=0.01)
+    assert report.loc[~placed, "scrimmage_own"].isna().all() and (scores[out] == 0).all()
+    high = placed & (players["team"] == "A01").to_numpy()
+    assert (stub.played[high].mean(axis=1) > 1.1 * mean[high]).all()         # the games had them well above
+    a, b = np.flatnonzero(high)[:2]
+    np.testing.assert_allclose(np.corrcoef(scores[a], scores[b])[0, 1],
+                               np.corrcoef(stub.played[a], stub.played[b])[0, 1], atol=1e-4)
+    np.testing.assert_allclose(scores[a].std() / scores[a].mean(), stub.played[a].std() / stub.played[a].mean(),
+                               rtol=1e-4)                                      # his range in proportion
+    line = next(m for m in logs if "own averages against the projections" in m)
+    shown = dict(re.findall(r"(\w+) [+-][\d.]+ \(([+-]\d+)%\)", line))
+    assert "highest A01 +" in line and 15 <= int(shown["A01"]) <= 25                 # played a fifth above
+    assert len(shown) >= 2 and all(-15 <= int(v) <= -5 for t, v in shown.items() if t != "A01")
+    as_played, report, _ = E.simulate_scrimmage(players, load_settings() | {"scrimmage_level": "games"}, 4000,
+                                                seed=3, week=(2026, 14), season_sim=stub, log=logs.append)
+    np.testing.assert_array_equal(as_played[placed], stub.played[placed])
+    np.testing.assert_allclose(report.loc[placed, "scrimmage_own"], report.loc[placed, "sim_mean"], atol=0.01)
+
+
+def test_level_on_projections_leaves_alone_what_it_cannot_scale():
+    """A player the games never gave a point, one with no projection and one not in the games
+    keep their points; the rest land on their projections."""
+    rng = np.random.default_rng(0)
+    scores = rng.gamma(2.0, 4.0, size=(5, 2000)).astype(np.float32)
+    scores[1] = 0.0                                             # never scored in the games
+    mean = np.array([10.0, 3.0, 0.0, 6.0, 12.0])               # the third has no projection
+    placed = np.array([True, True, True, False, True])          # the fourth is not in the games
+    levelled, factor = E.level_on_projections(scores, mean, placed)
+    np.testing.assert_allclose(levelled[[0, 4]].mean(axis=1), [10.0, 12.0], rtol=1e-4)
+    np.testing.assert_array_equal(levelled[[1, 2, 3]], scores[[1, 2, 3]])
+    np.testing.assert_array_equal(factor[[1, 2, 3]], 1.0)
+    assert levelled.dtype == scores.dtype
 
 
 def test_a_season_readied_once_a_process(monkeypatch):

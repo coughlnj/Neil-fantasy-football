@@ -8,8 +8,9 @@ A projections file's slate is played as the walk-forward test plays a real one
   (slate_ids); a player the rosters don't have yet plays as one with no games behind them;
 - Scrimmage plays the slate's games from games before the week (scrimmage.slates.Season), in
   batches on every core. Each player's share of the ball is fitted to their projection, and their
-  points are what the games' plays give them: each team's total stays where the games put it
-  (the Scrimmage plan, phase 9 step 6). The slate lists who plays: a back, receiver or tight end
+  points are what the games' plays give them (the Scrimmage plan, phase 9 step 6), then scaled
+  so each player's average is their projection (level_on_projections; `scrimmage_level` in the
+  settings, "games" to leave each team's total where the games put it). The slate lists who plays: a back, receiver or tight end
   it leaves off is out, whatever the week's roster says. Each game is played PLAYS times at most
   and its plays dealt out into the slates (scrimmage.slates.deal): on 13 December's slate, 50,000
   slates dealt from 25,000 plays graded lineups as 50,000 slates of their own did, in three
@@ -30,6 +31,43 @@ import pandas as pd
 from .simulate import simulate_slate
 
 PLAYS = 25000           # plays of each game a run deals out into its slates, at most (Scrimmage plan, phase 7 step 2)
+PLAYED_AT_ALL = 0.05    # a player whose points average less than this in the games is not scaled to their projection
+
+
+def level_on_projections(scores: np.ndarray, mean: np.ndarray, placed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each placed player's points scaled so their average is their projection, and the factor
+    used for each player (1 where nothing moved).
+
+    The games put each team's points on its betting line, and a projections file can put the
+    same team's players well above or below that (27 December 2026: from 8 points above the
+    file for one team's players together to 8 below for another's). Left there, a portfolio
+    picked on Scrimmage's slates is picked for those gaps: that slate's graded +149% on fresh
+    Scrimmage slates and +4% on the same slates once every average was the file's, where the
+    hybrid simulator, which keeps the file's averages, had it at +2%. Scaling a player's points
+    keeps who scores with whom, and each player's range in proportion to their average.
+    """
+    own = scores.mean(axis=1)
+    mean = np.asarray(mean, dtype=float)
+    move = np.asarray(placed, dtype=bool) & (own > PLAYED_AT_ALL) & (mean > 0)
+    factor = np.ones(len(mean))
+    factor[move] = mean[move] / own[move]
+    return scores * factor[:, None].astype(scores.dtype), factor
+
+
+def describe_levels(slate: pd.DataFrame, own: np.ndarray, factor: np.ndarray, placed: np.ndarray) -> str:
+    """One line for the run: where the games' own averages sat against the projections, team
+    by team, and how many players were moved by more than a tenth."""
+    table = pd.DataFrame({"team": slate["team"].to_numpy(), "projected": slate["mean"].fillna(0.0).to_numpy(),
+                          "own": own})[placed].groupby("team").sum()
+    gap = (table["own"] - table["projected"]).sort_values(ascending=False)
+    pct = 100 * gap / table["projected"].reindex(gap.index).clip(lower=1e-9)
+    name = lambda team: f"{team} {gap[team]:+.1f} ({pct[team]:+.0f}%)"
+    top, bottom = list(gap.index[:3]), list(gap.index[::-1][:3])
+    moved = int((np.abs(factor[placed] - 1) > 0.10).sum())
+    return ("Scrimmage's own averages against the projections, each team's listed players together: highest "
+            + ", ".join(name(t) for t in top) + "; lowest " + ", ".join(name(t) for t in bottom)
+            + f". Every player's points are scaled onto their projection ({moved} of {int(placed.sum())} by more "
+            "than a tenth); the games' own averages are in simulation_report.csv (scrimmage_own).")
 
 
 def parse_week(text: str) -> tuple[int, int]:
@@ -122,7 +160,7 @@ def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed:
     """Play the slate's games n_sims times with Scrimmage (see the module's docstring). Returns
     each player's DraftKings points in each (players by n_sims, in the players' order), a
     report (simulation_report.csv: each player's projection, simulated mean and range, Scrimmage's
-    own average before the share fit, and what drew them) and the games
+    own average before the share fit and as the games played, and what drew them) and the games
     (each game's line, simulated points and chance of a home win beside the moneyline's).
     `season_sim`, a scrimmage.slates.Season for the week's season, is used instead of the
     process's (season_for). Each game is played `plays` times (by default PLAYS), or n_sims if
@@ -156,12 +194,17 @@ def simulate_scrimmage(players: pd.DataFrame, settings: dict, n_sims: int, seed:
         drawn_by = np.where(unplaced, "default simulator (not in the week's games)", drawn_by)
         log("Not in the week's games, so drawn by the default simulator: "
             + ", ".join(f"{n} ({t})" for n, t in zip(slate.loc[unplaced, "name"], slate.loc[unplaced, "team"])))
+    placed = ~out & ~unplaced
+    own = scores.mean(axis=1)
+    if settings.get("scrimmage_level", "projections") == "projections" and placed.any():
+        scores, factor = level_on_projections(scores, slate["mean"].fillna(0.0).to_numpy(), placed)
+        log(describe_levels(slate, own, factor, placed))
     lo, hi = 100 * settings["floor_percentile"], 100 * settings["ceiling_percentile"]
     report = slate[["name", "position", "team", "salary", "mean", "floor", "ceiling", "gsis_id"]].assign(
         sim_mean=scores.mean(axis=1), sim_floor=np.percentile(scores, lo, axis=1),
         sim_ceiling=np.percentile(scores, hi, axis=1), sim_p99=np.percentile(scores, 99, axis=1))
     if sim.report is not None:
-        own = sim.report.set_index(slate.index)
-        report["scrimmage_start"] = own["start"].where(drawn_by == "scrimmage")
+        report["scrimmage_start"] = sim.report.set_index(slate.index)["start"].where(drawn_by == "scrimmage")
+    report["scrimmage_own"] = pd.Series(own, index=slate.index).where(drawn_by == "scrimmage")
     report["drawn_by"] = drawn_by
     return scores, report.round(2), games

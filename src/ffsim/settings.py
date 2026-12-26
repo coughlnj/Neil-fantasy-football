@@ -100,6 +100,14 @@ DEFAULTS: dict = {
     # by nearly the same amount for strong and weak offences; left alone, both simulators spread
     # a team in proportion to its projection, giving strong offences' stacks too much upside.
     "team_spread": True,
+    # Where Scrimmage's points sit. "projections": each player's points from the games are
+    # scaled so their average is the projections file's, as the default and hybrid simulators'
+    # are. "games": left as played, each team's total on its betting line. On 27 December 2026
+    # the two differed by up to 8 points a team, and a portfolio picked on the games' own level
+    # was picked for those gaps: +149% on fresh Scrimmage slates, +4% on the same slates at the
+    # file's level, +2% on the hybrid's. Players' accuracy measured the same either way on the
+    # weeks with a projections file (docs/simulator_plan.md, phase 9 step 6).
+    "scrimmage_level": "projections",
     # DraftKings classic rules.
     "site": {
         "salary_cap": 50000,

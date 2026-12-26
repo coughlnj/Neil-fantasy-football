@@ -647,7 +647,10 @@ timed in turn four times each, step 15's code took 5.7–8.4 seconds and step 16
   back's, receiver's and tight end's targets and designed carries until their share of their
   team's points is their projection's (the starting quarterback's designed runs move too),
   each team's points left on its line. A slate's points are then its games' plays (phase 9
-  step 6): nothing scales or draws them after the games. A real slate lists who plays: on a
+  step 6): nothing scales or draws them after the games. (`ffsim simulate --engine scrimmage`
+  and the weekly run then scale each player's points onto their projection, outside the engine:
+  `ffsim.scrimmage_engine.level_on_projections`, and the README's "Scrimmage on a slate" for
+  why. The walk-forward and this plan's figures are of the games as played.) A real slate lists who plays: on a
   team it has, a back, receiver or tight end it leaves off, or projects at 0, doesn't play.
 - **Overtime.** The current rules: a 10-minute period with two timeouts each in the
   regular season, 15-minute periods in the playoffs. Both teams get the ball, and a
